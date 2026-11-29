@@ -24,7 +24,10 @@ struct RecipesView: View {
             if let recipe = selected.flatMap(recipes.recipe) {
                 Button { selected = nil } label: { Label("Recipes", systemImage: "chevron.left") }
                     .buttonStyle(.brandQuiet)
-                PanelHeader(recipe.name, symbol: recipe.symbol)
+                PanelHeader(recipe.name, symbol: recipe.symbol) {
+                    Button("Edit") { renaming = recipe }.buttonStyle(.brandQuiet)
+                    Button("Delete", role: .destructive) { deleting = recipe }.buttonStyle(.brandQuiet)
+                }
             } else {
                 PanelHeader("Recipes", symbol: "fork.knife") {
                     Menu("New recipe") {
@@ -177,11 +180,6 @@ struct RecipesView: View {
                         }
                     }
                 }
-            }
-            HStack {
-                Button("Rename or change icon") { renaming = recipe }.buttonStyle(.brandQuiet)
-                Spacer()
-                Button("Delete", role: .destructive) { deleting = recipe }.buttonStyle(.brandQuiet)
             }
         }
     }
@@ -357,7 +355,7 @@ struct RenameRecipeSheet: View {
     @State private var symbol = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Rename recipe").font(Brand.display(20, .semibold))
+            Text("Edit recipe").font(Brand.display(20, .semibold))
             TextField("Name", text: $name).textFieldStyle(.roundedBorder).font(Brand.body)
             HStack(spacing: 6) {
                 ForEach(recipeIcons, id: \.self) { s in
