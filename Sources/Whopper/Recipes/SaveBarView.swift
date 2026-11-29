@@ -61,6 +61,10 @@ struct RecipeSaveMark: View {
     @EnvironmentObject private var bar: SaveBarController
     @EnvironmentObject private var recipes: RecipeStore
     @State private var showing = false
+    #if DEBUG
+    @State private var debugRecipeName: String?
+    #endif
+    var arrowEdge: Edge = .top
 
     private var name: String { recipes.active?.name ?? "No recipe" }
     private var hasDetails: Bool {
@@ -94,7 +98,20 @@ struct RecipeSaveMark: View {
                 contents
             }
         }
-        .popover(isPresented: $showing, arrowEdge: .bottom) { RecipeChangesPopover() }
+        .popover(isPresented: $showing, arrowEdge: arrowEdge) {
+            #if DEBUG
+            RecipeChangesPopover(name: debugRecipeName)
+            #else
+            RecipeChangesPopover()
+            #endif
+        }
+        #if DEBUG
+        .onReceive(NotificationCenter.default.publisher(for: .debugShowRecipeChanges)) { notice in
+            guard arrowEdge == .trailing else { return }
+            debugRecipeName = notice.userInfo?["name"] as? String
+            showing = notice.object as? Bool ?? false
+        }
+        #endif
         .onChange(of: bar.confirmation) { _, value in
             if let value { AccessibilityNotification.Announcement(value.message).post() }
         }
@@ -119,14 +136,29 @@ struct RecipeSaveMark: View {
     }
 }
 
-private struct RecipeChangesPopover: View {
+struct RecipeChangesPopover: View {
     @EnvironmentObject private var bar: SaveBarController
     @EnvironmentObject private var recipes: RecipeStore
     @Environment(\.dismiss) private var dismiss
     @State private var name: String?
     @State private var problem: String?
 
+    init(name: String? = nil) {
+        _name = State(initialValue: name)
+    }
+
     var body: some View {
+        let limit = min(430, (NSApp.keyWindow?.screen?.visibleFrame.height ?? 550) - 60)
+        return PopoverHeightLimit(height: limit) {
+            ViewThatFits(in: .vertical) {
+                content.fixedSize(horizontal: false, vertical: true)
+                ScrollView { content }.frame(height: limit)
+            }
+        }
+        .frame(width: 360)
+    }
+
+    var content: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let active = recipes.active, bar.saveFailed {
                 VStack(alignment: .leading, spacing: 4) {
@@ -153,10 +185,7 @@ private struct RecipeChangesPopover: View {
                     Text("Changed since you opened the window")
                         .font(Brand.caption).foregroundStyle(.secondary)
                 }
-                ViewThatFits(in: .vertical) {
-                    rows(active)
-                    ScrollView { rows(active) }.frame(height: 300)
-                }
+                rows(active)
                 if let name {
                     TextField("Recipe name", text: Binding(get: { nameValue }, set: { self.name = $0 }))
                         .textFieldStyle(.roundedBorder)
@@ -179,7 +208,7 @@ private struct RecipeChangesPopover: View {
                 }
             }
         }
-        .padding(14).frame(width: 360)
+        .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     private var nameValue: String { name ?? "" }
@@ -198,12 +227,9 @@ private struct RecipeChangesPopover: View {
                     } else if fromLaunch {
                         Text("This setting already differed from \(active.name) when Whoprrr opened.").font(Brand.caption)
                     }
-                    HStack(spacing: 8) {
-                        if unadded || fromLaunch {
-                            Button(unadded ? "Add \(part) to \(active.name)" : "Keep in recipe") { bar.keepPart(key) }.buttonStyle(.brandQuiet)
-                        }
-                        Button("Put back") { bar.putBack(section.id) }.buttonStyle(.brandQuiet)
-                            .accessibilityLabel("Put back \(section.title)")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { rowActions(section, add: unadded, review: fromLaunch, part: part, recipe: active.name) }
+                        VStack(alignment: .leading, spacing: 4) { rowActions(section, add: unadded, review: fromLaunch, part: part, recipe: active.name) }
                     }
                 }
                 .foregroundStyle(unadded || fromLaunch ? StatusChip.Tone.warn.text : .primary)
@@ -211,4 +237,34 @@ private struct RecipeChangesPopover: View {
             }
         }
     }
+
+    @ViewBuilder private func rowActions(_ section: SaveBarSection, add: Bool, review: Bool, part: String, recipe: String) -> some View {
+        if add || review {
+            Button(add ? "Add \(part) to \(recipe)" : "Keep in recipe") { bar.keepPart(section.recipePart) }.buttonStyle(.brandPlain)
+        }
+        Button("Put back") { bar.putBack(section.id) }.buttonStyle(.brandPlain)
+            .accessibilityLabel("Put back \(section.title)")
+    }
 }
+
+
+/// Give ViewThatFits a finite proposal while reporting the chosen content's height to AppKit.
+private struct PopoverHeightLimit: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, anchor: .topLeading,
+                          proposal: ProposedViewSize(width: bounds.width, height: height))
+    }
+}
+
+
+#if DEBUG
+extension Notification.Name {
+    static let debugShowRecipeChanges = Self("debugShowRecipeChanges")
+}
+#endif

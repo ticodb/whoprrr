@@ -61,6 +61,37 @@ enum DebugDriver {
         case "recipe-save-change":
             Shared.windows.settings.gap = s["gap"] as? Double ?? 18
             Shared.saveBar.settingsDidChange()
+        case "recipe-save-change-many":
+            guard env["WHOPPER_NO_START"] == "1" else { return }
+            Shared.windows.settings.gap += 6
+            Shared.clipboard.settings.maxAgeDays += 1
+            Shared.input.settings.invertMouseWheel.toggle()
+            Shared.audio.settings.eq.defaultProfile.preampDB -= 2
+            Shared.audio.settings.eq.dynamics.ceilingDB -= 1
+            Shared.audio.settings.mic.gainDB += 1
+            Shared.audio.settings.inputPin.enabled.toggle()
+            Shared.audio.settings.mix.set("example", volume: 0.4, muted: false, name: "Example")
+            Shared.saveBar.settingsDidChange()
+        case "recipe-save-put-back": Shared.saveBar.putBack(str("section"))
+        case "recipe-popover-show":
+            guard env["WHOPPER_NO_START"] == "1", let window = NSApp.windows.first(where: { $0 is MainWindow }), let screen = window.screen else { return }
+            let original = window.frame
+            defer { window.setFrame(original, display: true) }
+            var frame = original
+            let visible = screen.visibleFrame
+            frame.origin = NSPoint(x: visible.maxX - frame.width, y: visible.maxY - frame.height)
+            window.setFrame(frame, display: true)
+            try? await Task.sleep(for: .milliseconds(250))
+            let before = Set(NSApp.windows.filter(\.isVisible))
+            NotificationCenter.default.post(name: .debugShowRecipeChanges, object: true, userInfo: s)
+            let found = await waitUntil(2) { NSApp.windows.contains { !before.contains($0) && $0.isVisible } }
+            if found, let popover = NSApp.windows.first(where: { !before.contains($0) && $0.isVisible }) {
+                emit("native popover \(str("shot")): window=\(popover.windowNumber) frame=\(popover.frame) fits=\(visible.contains(popover.frame))")
+                if let hold = s["hold"] as? Double { try? await Task.sleep(for: .seconds(hold)) }
+            } else {
+                emit("native popover \(str("shot")): not found")
+            }
+            NotificationCenter.default.post(name: .debugShowRecipeChanges, object: false)
         case "recipe-save-now": Shared.saveBar.save()
         case "recipe-save-state":
             emit("recipe save: \(Shared.saveBar.changedTitles.joined(separator: ", "))")
@@ -253,6 +284,11 @@ enum DebugDriver {
             }
             try? NSBitmapImageRep(cgImage: screenshot).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(file).png"))
             emit("shot \(file) \(screenshot.width)x\(screenshot.height)")
+        }
+        if name.hasPrefix("recipe-popover") {
+            let recipeName = name.hasSuffix("-new") ? "Home Office Copy" : nil
+            write(Shared.wrap(RecipeChangesPopover(name: recipeName)), name, 360, nil)
+            return
         }
         if name.hasPrefix("recipe-mark") {
             write(Shared.wrap(RecipeSaveMark().padding(12)), name, w, h)
