@@ -4,6 +4,9 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+- Sound sent to a different output (such as a notification) is no longer pulled onto the equalized one.
+- The menu-bar window shrinks back after a section, and section pages use its full width.
+- The added-pickle animation stays long enough to see. Button labels no longer end in an ellipsis.
 - Recipes save the sections you edit two seconds after you stop. Press ⌘S to save now. Use the mark in the title bar or menu-bar drawer to put back a section, add a part, retry a failed save, or make a new recipe.
 - Each recipe keeps one earlier version from before the first save of your editing visit. Presets still save on demand with Update (⌘U) or Save as new.
 - An automatic gear switch asks before it replaces a change in a part you have yet to add to the current recipe.

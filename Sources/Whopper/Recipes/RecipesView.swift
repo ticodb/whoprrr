@@ -24,13 +24,13 @@ struct RecipesView: View {
                 Button("New recipe") { creating = true }.buttonStyle(.brand)
             }
             HStack(spacing: 8) {
-                Button("Back up everything…") { backups.prepareExport() }.buttonStyle(.brandQuiet)
-                Button("Restore backup…") { backups.chooseFile() }.buttonStyle(.brandQuiet)
-                Menu("Share…") {
+                Button("Back up everything") { backups.prepareExport() }.buttonStyle(.brandQuiet)
+                Button("Restore backup") { backups.chooseFile() }.buttonStyle(.brandQuiet)
+                Menu("Share") {
                     ForEach(recipes.recipes) { recipe in
                         Menu(recipe.name) {
-                            Button("Send as a file…") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .file) }
-                            Button("Share as a picklsss…") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .share) }
+                            Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .file) }
+                            Button("Share as a picklsss") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .share) }
                         }
                     }
                 }
@@ -126,16 +126,16 @@ struct RecipesView: View {
                                 Button("Go back to \(o.madeBy.flatMap { $0.isEmpty ? nil : "\($0)’s" } ?? "the author’s") original, as fitted to my gear") { goToOriginal(r) }
                             }
                             Button("Update gear to what is connected") { recipes.setDevices(r.id, connected) }
-                            Button("Rename or change icon…") { renaming = r }
+                            Button("Rename or change icon") { renaming = r }
                             if !r.skipped.isEmpty {
                                 Menu("Switch on a skipped line") { ForEach(r.skipped) { l in Button("\(PicklsssWords.partTitle(l.part)): \(l.title)") { switchOn(l, in: r) } } }
                             }
                             Divider()
-                            Button("Share as a picklsss…") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .share) }
-                            Button("Send as a file…") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .file) }
-                            if let t = picklsss.takeRecord(forRecipe: r.id) { Button("Something is off with this shared setup…") { _ = t; flagging = r } }
+                            Button("Share as a picklsss") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .share) }
+                            Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .file) }
+                            if let t = picklsss.takeRecord(forRecipe: r.id) { Button("Something is off with this shared setup") { _ = t; flagging = r } }
                             Divider()
-                            Button("Delete…", role: .destructive) { deleting = r }
+                            Button("Delete", role: .destructive) { deleting = r }
                         } label: { Image(systemName: "ellipsis.circle").font(.system(size: 17)) }.menuStyle(.borderlessButton).fixedSize()
                     }
                     Toggle("Switch automatically", isOn: Binding(get: { r.autoApply }, set: { recipes.setAutoApply(r.id, $0) }))

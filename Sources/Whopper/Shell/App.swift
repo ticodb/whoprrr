@@ -36,6 +36,19 @@ enum Shared {
     /// The window that hosts the menu-bar drawer (set by the drawer's own view).
     weak static var drawerWindow: NSWindow?
 
+    /// Keeps the drawer's window the size of its content, with the same top edge and centre.
+    static func fitDrawer(to content: CGSize) {
+        guard let w = drawerWindow, w !== window, w.isVisible, content.width > 0, content.height > 0 else { return }
+        let size = w.frameRect(forContentRect: NSRect(origin: .zero, size: content)).size
+        let old = w.frame
+        guard abs(old.width - size.width) > 1 || abs(old.height - size.height) > 1 else { return }
+        var frame = NSRect(x: old.midX - size.width / 2, y: old.maxY - size.height, width: size.width, height: size.height)
+        if let visible = w.screen?.visibleFrame {
+            frame.origin.x = min(max(frame.origin.x, visible.minX), visible.maxX - frame.width)
+        }
+        w.setFrame(frame, display: true)
+    }
+
     /// The drawer's frame if it is open right now.
     private static func drawerFrame() -> NSRect? {
         guard let w = drawerWindow, w.isVisible, w !== window else { return nil }
@@ -376,6 +389,10 @@ struct QuickRoot: View {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        // The menu-bar window grows for a section but does not shrink by itself, which left a see-through border.
+        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
+            DispatchQueue.main.async { Shared.fitDrawer(to: size) }
+        }
         .background(DrawerWindowReader())
         .onAppear { nav.drawerOpen = true }
         .onDisappear {

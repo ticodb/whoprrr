@@ -95,7 +95,7 @@ public struct PicklsssMilestone: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    public var duration: TimeInterval { kind == .pickle ? 0.85 : 2.1 }
+    public var duration: TimeInterval { kind == .pickle ? 2.6 : 3.6 }
 }
 
 /// Monotonic counters and a persistent FIFO. The previous app stored local takes and shares but did not store cook rank.

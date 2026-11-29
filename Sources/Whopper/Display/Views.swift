@@ -372,7 +372,7 @@ struct DiagnosticsTab: View {
             }
             HStack {
                 Button("Mark blackout") { m.registry.markBlackout() }
-                Button("Export redacted…") { m.exportDiagnostics() }
+                Button("Export redacted") { m.exportDiagnostics() }
                 Button("Rescan") { m.registry.scheduleRefresh(after: 0) }
             }
             Text("Timeline (latest first, last \(DiagnosticsLog.capacity))").font(Brand.caption.bold())

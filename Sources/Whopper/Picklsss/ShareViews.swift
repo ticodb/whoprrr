@@ -191,7 +191,7 @@ struct ShareFlowView: View {
                     if let copy = s.copiedTo { Text("A copy is in \(copy.deletingLastPathComponent().lastPathComponent).").font(Brand.caption).foregroundStyle(.secondary) }
                     Text("Anyone with Whoprrr can open this file and see how it fits their gear. Nothing was uploaded.").font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                HStack { Button("Show in Finder") { if let u = s.savedFile { NSWorkspace.shared.activateFileViewerSelecting([u]) } }.buttonStyle(.brandQuiet); Button("Save a copy somewhere else…") { s.saveCopyElsewhere() }.buttonStyle(.brandQuiet); Button("Done") { c.sharing = nil }.buttonStyle(.brand) }
+                HStack { Button("Show in Finder") { if let u = s.savedFile { NSWorkspace.shared.activateFileViewerSelecting([u]) } }.buttonStyle(.brandQuiet); Button("Save a copy somewhere else") { s.saveCopyElsewhere() }.buttonStyle(.brandQuiet); Button("Done") { c.sharing = nil }.buttonStyle(.brand) }
             } else if let o = s.outcome {
                 resultCard(o)
                 HStack(spacing: 8) {

@@ -49,7 +49,7 @@ struct MainWindowView: View {
                         } else { PageContent(page: nav.page) }
                     }
                     .padding(28)
-                    .frame(maxWidth: 680, alignment: .topLeading)
+                    .frame(maxWidth: inDrawer ? .infinity : 680, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 .overlay(alignment: .top) {

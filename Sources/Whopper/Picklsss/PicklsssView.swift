@@ -194,7 +194,7 @@ struct MineView: View {
                     Button("Share the update") { c.sharing = ShareSession(controller: c, recipe: recipe, mode: .update(rec)) }.buttonStyle(.brand)
                 }
                 if st == .held || st == .checking || st == .refused { Button("See the private preview") { Task { await c.openOwn(k) } }.buttonStyle(.brandQuiet) }
-                if st != .removed { Button("Take it down…") { downFor = k }.buttonStyle(.brandQuiet) }
+                if st != .removed { Button("Take it down") { downFor = k }.buttonStyle(.brandQuiet) }
             }
         }
     }

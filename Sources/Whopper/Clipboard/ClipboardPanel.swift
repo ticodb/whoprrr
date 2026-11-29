@@ -38,7 +38,7 @@ struct ClipboardPanel: View {
             Divider()
             ignoredApps
             Divider()
-            Button("Clear history…", role: .destructive) { confirmClear = true }
+            Button("Clear history", role: .destructive) { confirmClear = true }
                 .confirmationDialog("Clear all unpinned history?", isPresented: $confirmClear) {
                     Button("Clear", role: .destructive) { c.clearHistory() }
                 }
@@ -62,7 +62,7 @@ struct ClipboardPanel: View {
     private var ignoredApps: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack { Text("NEVER RECORD COPIES FROM").font(Brand.caption).foregroundStyle(.secondary); Spacer()
-                Button("Add app…") { addApp() }.controlSize(.regular) }
+                Button("Add app") { addApp() }.controlSize(.regular) }
             ForEach(c.settings.ignoredBundles, id: \.self) { b in
                 HStack { Text(appName(b)).font(Brand.caption); Spacer()
                     Button { c.settings.ignoredBundles.removeAll { $0 == b } } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain) }

@@ -167,7 +167,7 @@ private struct RecipeChangesPopover: View {
                             .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     } else {
-                        Button("Make this a new recipe…") { name = recipes.suggestedCopyName(of: active.id) }.buttonStyle(.brandPlain)
+                        Button("Make this a new recipe") { name = recipes.suggestedCopyName(of: active.id) }.buttonStyle(.brandPlain)
                     }
                 }
             }

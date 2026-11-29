@@ -21,7 +21,7 @@ struct TriggerRecorder: View {
             Button(input.learningLogitech ? "Press the mouse button… (cancel)" : "Learn Logitech button") {
                 if input.learningLogitech { input.cancelLearn() } else { input.learnLogitech { trigger = .logi($0); mods = [] } }
             }.controlSize(.regular)
-            Menu("Pick…") {
+            Menu("Pick") {
                 if input.logiDevices.isEmpty { Text("No Logitech device found") }
                 ForEach(input.logiDevices) { d in
                     Menu(d.name) {
@@ -151,7 +151,7 @@ struct OutputEditor: View {
                 ForEach(input.commands, id: \.id) { Text($0.title).tag($0.id) }
             }.labelsHidden()
         case .openApp(let id):
-            HStack { Text(id).font(Brand.caption).lineLimit(1); Spacer(); Button("Choose…") { if let b = Self.chooseApp() { output = .openApp(b) } }.controlSize(.regular) }
+            HStack { Text(id).font(Brand.caption).lineLimit(1); Spacer(); Button("Choose") { if let b = Self.chooseApp() { output = .openApp(b) } }.controlSize(.regular) }
         case .openURL(let u):
             TextField("https://…", text: Binding(get: { u }, set: { output = .openURL($0) })).textFieldStyle(.roundedBorder)
         case .shell(let s):
