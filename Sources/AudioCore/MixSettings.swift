@@ -20,6 +20,13 @@ public struct MixSettings: Codable, Equatable, Sendable {
     public private(set) var apps: [String: Adjustment] = [:]
     public init() {}
 
+    /// Mutes and zero levels apply only to attributed audio. Limit how far a
+    /// positive level can turn down the entire shared stream.
+    var unidentifiedGainCeiling: Float {
+        let lowest = apps.values.lazy.filter { !$0.muted && $0.volume > 0 }.map(\.volume).min() ?? 1
+        return Float(max(0.10, lowest))
+    }
+
     public mutating func set(_ bundleID: String, volume: Double, muted: Bool, name: String) {
         // A level saved for system sounds by an earlier version is dropped: they only follow the system volume.
         guard bundleID != MixApp.systemID else { apps[bundleID] = nil; return }

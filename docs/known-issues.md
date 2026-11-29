@@ -13,6 +13,8 @@
 - Quit Logi Options+ and Karabiner-Elements when you use the same buttons or keys in Whoprrr.
 
 ## Audio
+- **Unidentified mixer audio.** The added ceiling is based on the lowest positive saved app level, with a 10% floor. It can turn down all audio on a shared-only route, including system sounds and shared WebKit audio, even if the app with that saved level is closed. Muting an app, setting it to 0%, or resetting it can lift only the added ceiling. Any resulting gain increase ramps up. Saved mutes and 0% levels apply to audio the mixer can attribute to that app. This protection does not help while another app has its own mixer route. New or misattributed streams can still play loudly while the mixer identifies them.
+- **Capture interruptions.** Apps can play at their native volume before capture starts, while outputs or sample rates change, after waking or losing permission, and when Whoprrr quits or cannot rebuild a route. During a rebuild, a temporary mute can fail, expire, or lift when the new route starts before all adjusted streams are covered.
 - The system equalizer and effects refuse virtual output devices. DRM-protected playback may arrive silent in the process tap.
 - **VST and VST3 plugins are not supported**, only Audio Units. A plugin with no Audio Unit version will not appear.
 - Plugins that only support mono or surround are not supported. About 15% of tested plugins need **Run inside Whoprrr** (the app then shares their risk of crashing).
