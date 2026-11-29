@@ -261,6 +261,9 @@ private struct Checker {
             if let trigger = value["trigger"]?["type"]?.string, !allowed.contains(trigger) {
                 add(join(path, "trigger"), "shape", "The button or key does not match the kind of rule being shared.", tampered: true)
             }
+            if value["trigger"]?["type"]?.string == "logi", value["trigger"]?["control"]?.integer == 0x50 {
+                add(join(path, "trigger"), "keys-primary-click", "This rule takes over the main mouse click. A shared setup cannot do that.")
+            }
         case .windowLayout:
             guard let layout = fields(value, path, required: ["action", "inDrawer", "shortcut"], what: "The window layout") else { return }
             _ = choice(layout, "action", path, T.windowActions, what: "The layout")

@@ -26,6 +26,16 @@ public enum SharedItemKind: String, CaseIterable, Codable, Sendable {
         }
     }
 
+    public var symbol: String {
+        switch self {
+        case .mouseRule: "computermouse"
+        case .keyRule: "keyboard"
+        case .windowLayout: "rectangle.split.2x2"
+        case .outputChain: "speaker.wave.2"
+        case .microphoneChain: "mic"
+        }
+    }
+
     var gearRole: String? {
         switch self {
         case .mouseRule: "mouse"
