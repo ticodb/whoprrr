@@ -4,6 +4,11 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+- Recipes save the sections you edit two seconds after you stop. Press ⌘S to save now. Use the mark in the title bar or menu-bar drawer to put back a section, add a part, retry a failed save, or make a new recipe.
+- Each recipe keeps one earlier version from before the first save of your editing visit. Presets still save on demand with Update (⌘U) or Save as new.
+- An automatic gear switch asks before it replaces a change in a part you have yet to add to the current recipe.
+- Picklsss shows when you’ve changed your copy before you take an update. Putting back a take leaves your saved recipes intact.
+
 ## 0.9.0 beta 10: setup that lets you go
 
 Released 2026-11-27.

@@ -194,6 +194,7 @@ public enum SharedSetupFit {
     public static func switchOn(_ lineID: String, in recipe: Recipe, for env: ReceiverEnvironment, overrides: [Int: GearOverride] = [:]) -> SharedSetupFitResult? {
         guard let orig = recipe.authorsOriginal, let json = JSONValue.parse(orig.setup), SharedSetupLimits.check(value: json).ok,
               let setup = SharedSetup(json: json), recipe.skipped.contains(where: { $0.id == lineID }) else { return nil }
+        var originalEnv = env
         var env = env
         for (k, v) in recipe.sections { env.sections[k] = v }                       // the recipe's own settings are the base
         let plan = SharedSetupFit.plan(setup, for: env, overrides: overrides)
@@ -201,7 +202,12 @@ public enum SharedSetupFit {
 
         var sections = Merger.base(env, parts: setup.parts)
         var display: DisplayPresetRequest?
-        Merger.apply(line, setup, plan.matches, env, into: &sections, display: &display)
+        var addedIDs: [UUID] = []
+        Merger.apply(line, setup, plan.matches, env, into: &sections, display: &display) {
+            let id = UUID()
+            addedIDs.append(id)
+            return id
+        }
         var out = recipe
         if line.kind == .typingLanguage {
             out.inputSourceID = setup.typingLanguage?.id
@@ -210,12 +216,14 @@ public enum SharedSetupFit {
         for (k, v) in sections where recipe.sections[k] != nil || k == Merger.sectionKey(line.part) { out.sections[k] = v.encoded() }
         if let display { out.sections["display"] = JSONValue.object(["preset": .string(display.name)]).encoded() }
         // Fit the same line into the comparison baseline without absorbing the taker's other edits.
-        var originalEnv = env
         originalEnv.sections.merge(orig.fittedSections) { _, original in original }
         let key = Merger.sectionKey(line.part)
         var originalSections = Merger.base(originalEnv, parts: setup.parts)
         var originalDisplay: DisplayPresetRequest?
-        Merger.apply(line, setup, plan.matches, originalEnv, into: &originalSections, display: &originalDisplay)
+        var ids = addedIDs.makeIterator()
+        Merger.apply(line, setup, plan.matches, originalEnv, into: &originalSections, display: &originalDisplay) {
+            ids.next() ?? UUID()
+        }
         if let originalDisplay {
             out.authorsOriginal?.fittedSections["display"] = JSONValue.object(["preset": .string(originalDisplay.name)]).encoded()
         } else if let original = originalSections[key], out.sections[key] != nil {
@@ -507,7 +515,7 @@ private enum Merger {
         }
     }
 
-    static func rule(_ r: J) -> J {
+    static func rule(_ r: J, id: UUID) -> J {
         let t = r["trigger"] ?? .null
         let trig: J
         switch t["type"]?.string {
@@ -516,7 +524,7 @@ private enum Merger {
         default: trig = .object(["key": .object(["_0": t["code"] ?? .int(0)])])
         }
         var o: [String: J] = [
-            "id": .string(UUID().uuidString), "name": .string(""), "enabled": r["enabled"] ?? .bool(true), "trigger": trig,
+            "id": .string(id.uuidString), "name": .string(""), "enabled": r["enabled"] ?? .bool(true), "trigger": trig,
             "requiredMods": .int(InputMods.bits((r["mods"]?.array ?? []).compactMap(\.string))), "allowExtraModifiers": r["anyExtraMods"] ?? .bool(false),
             "tap": output(r["tap"] ?? .null), "holdMs": r["holdMs"] ?? .int(200),
             "scope": .object(["mode": r["scope"]?["mode"] ?? .string("everywhere"), "bundleIDs": r["scope"]?["apps"] ?? .array([])]),
@@ -527,10 +535,10 @@ private enum Merger {
         return .object(o)
     }
 
-    static func slot(_ p: J, _ env: ReceiverEnvironment) -> J? {
+    static func slot(_ p: J, _ env: ReceiverEnvironment, makeID: () -> UUID = UUID.init) -> J? {
         guard let inst = env.plugins.first(where: { Planner.same($0.name, p["name"]?.string ?? "") && ($0.maker.isEmpty || (p["maker"]?.string ?? "").isEmpty || Planner.same($0.maker, p["maker"]?.string ?? "")) }) else { return nil }
         // The plugin is the one installed on this Mac, found by name; nothing of the author's plugin or its state comes along.
-        return .object(["id": .string(UUID().uuidString), "name": .string(inst.name), "manufacturer": .string(inst.maker), "type": .number(Double(inst.type)),
+        return .object(["id": .string(makeID().uuidString), "name": .string(inst.name), "manufacturer": .string(inst.maker), "type": .number(Double(inst.type)),
                         "subtype": .number(Double(inst.subtype)), "manufacturerCode": .number(Double(inst.manufacturerCode)),
                         "enabled": p["enabled"] ?? .bool(true), "inProcess": .bool(false)])
     }
@@ -555,7 +563,7 @@ private enum Merger {
         }
     }
 
-    static func apply(_ l: SetupLine, _ setup: SharedSetup, _ matches: [GearMatch], _ env: ReceiverEnvironment, into s: inout [String: J], display: inout DisplayPresetRequest?) {
+    static func apply(_ l: SetupLine, _ setup: SharedSetup, _ matches: [GearMatch], _ env: ReceiverEnvironment, into s: inout [String: J], display: inout DisplayPresetRequest?, makeID: () -> UUID = UUID.init) {
         let doc = setup.settings
         switch l.kind {
         case .typingLanguage: break  // stored on the recipe rather than in a settings section
@@ -575,7 +583,7 @@ private enum Merger {
                                                                   "ceilingDB": lim["ceilingDb"] ?? .number(-1), "limiterReleaseMs": lim["releaseMs"] ?? .number(80)]))
         case .outputPlugins:
             guard let au = s["audio"] else { return }
-            s["audio"] = au.setting(["eq", "plugins"], .array((doc["audio"]?["effects"]?["plugins"]?.array ?? []).compactMap { slot($0, env) }))
+            s["audio"] = au.setting(["eq", "plugins"], .array((doc["audio"]?["effects"]?["plugins"]?.array ?? []).compactMap { slot($0, env, makeID: makeID) }))
         case .keepAwake(let g):
             guard let key = receiverKey(matches, g), let au = s["audio"],
                   let k = (doc["audio"]?["keepAwake"]?.array ?? []).first(where: { $0["gear"]?.integer == g }) else { return }
@@ -599,7 +607,7 @@ private enum Merger {
             s["audio"] = au
         case .microphonePlugins:
             guard let au = s["audio"] else { return }
-            s["audio"] = au.setting(["mic", "plugins"], .array((doc["microphone"]?["plugins"]?.array ?? []).compactMap { slot($0, env) }))
+            s["audio"] = au.setting(["mic", "plugins"], .array((doc["microphone"]?["plugins"]?.array ?? []).compactMap { slot($0, env, makeID: makeID) }))
         case .windows:
             guard let w = doc["windows"], var cur = s["windows"] else { return }
             cur = cur.setting(["shortcutsEnabled"], w["shortcutsEnabled"] ?? .bool(true)).setting(["gap"], w["gapPoints"] ?? .number(0))
@@ -619,7 +627,7 @@ private enum Merger {
             guard let k = doc["keys"], let cur = s["input"] else { return }
             let isLogi = l.kind == .keysLogitech
             func logi(_ r: J) -> Bool { (r["trigger"]?["type"]?.string ?? r["trigger"]?.object?.keys.first) == "logi" }
-            let theirs = (k["rules"]?.array ?? []).filter { logi($0) == isLogi }.map(rule)
+            let theirs = (k["rules"]?.array ?? []).filter { logi($0) == isLogi }.map { rule($0, id: makeID()) }
             let mine = (cur["rules"]?.array ?? []).filter { logi($0) != isLogi }
             s["input"] = cur.setting(["rules"], .array(mine + theirs))
         case .keysMappings:

@@ -68,9 +68,7 @@ enum Shared {
         }
         if movesSpace { window?.orderOut(nil) }
         if let page { nav.page = page }
-        else if !wasVisible, let part = saveBar.takeLandingPart() {
-            nav.page = AppPage.page(forRecipePart: part, features: features)
-        }
+        if !wasVisible && drawer == nil { saveBar.noteLeaving() }
         nav.windowOpen = true
         NSApp.setActivationPolicy(.regular)
         let w: NSWindow
@@ -81,6 +79,12 @@ enum Shared {
             w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             w.titlebarAppearsTransparent = true
             w.contentView = NSHostingView(rootView: wrap(MainWindowView()))
+            let accessory = NSTitlebarAccessoryViewController()
+            accessory.layoutAttribute = .right
+            let mark = NSHostingView(rootView: wrap(RecipeSaveMark().frame(width: 270, height: 26, alignment: .trailing).padding(.trailing, 12)))
+            mark.frame.size = NSSize(width: 282, height: 26)
+            accessory.view = mark
+            w.addTitlebarAccessoryViewController(accessory)
             w.isReleasedWhenClosed = false
             w.delegate = windowDelegate
             w.setFrameAutosaveName("WhoprrrMainWindow")
@@ -139,11 +143,6 @@ enum Shared {
             }
         }
         saveBar.start(sections: SaveBarSurfaces.sections)
-        recipes.additionalDraftSections = {
-            saveBar.settingsDidChange()
-            return Dictionary(saveBar.editedSections.map { ($0.recipePart, $0.title) }, uniquingKeysWith: { $0 + ", " + $1 })
-        }
-        saveBar.noteLeaving()
         PicklsssController.shared.start()
         gearTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
             MainActor.assumeIsolated {
@@ -152,7 +151,7 @@ enum Shared {
                 let ids = now.map(\.id).sorted()
                 guard ids != lastGear else { return }
                 lastGear = ids
-                // Switches by itself when that loses nothing; with unsaved changes it asks first (the question shows in the main window).
+                // Ask only if the new recipe would replace an edited part the current recipe does not hold.
                 recipes.considerAutoSwitch(connected: now)
             }
         }
@@ -171,6 +170,7 @@ enum Shared {
         clipboard.$settings.dropFirst().sink { _ in ping() }.store(in: &bag)
         input.$settings.dropFirst().sink { _ in ping() }.store(in: &bag)
         features.$enabled.dropFirst().sink { _ in ping() }.store(in: &bag)
+        model.$states.dropFirst().sink { _ in ping() }.store(in: &bag)
         model.$lastPresetName.dropFirst().sink { _ in ping() }.store(in: &bag)
     }
 
@@ -217,7 +217,8 @@ final class MainWindow: NSWindow {
         }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "s":
-            if Shared.saveBar.save() { return true }
+            Shared.saveBar.save()
+            return true
         case "u":
             if let (surface, entry) = Shared.presetActions.editedPreset(on: Shared.nav.page, in: Shared.presets) {
                 Shared.presetActions.update(entry, on: surface)
@@ -231,7 +232,7 @@ final class MainWindow: NSWindow {
 
 @MainActor
 final class MainWindowDelegate: NSObject, NSWindowDelegate {
-    /// Closing the window asks nothing. The app keeps running, and anything unsaved stays live and is remembered as left on the stove.
+    /// Flush recipe edits and end the editing visit when the window closes.
     func windowWillClose(_ notification: Notification) {
         SetupController.shared.windowClosed()
         Shared.nav.windowOpen = false
@@ -363,6 +364,7 @@ struct QuickRoot: View {
                             Button("Permissions") { Shared.openSection(.permissions) }
                             Button("About") { Shared.openSection(.about) }
                         }.menuStyle(.borderlessButton).fixedSize()
+                        RecipeSaveMark()
                     }
                     .padding(.horizontal, 20).padding(.vertical, 12)
                     Divider()
@@ -378,7 +380,7 @@ struct QuickRoot: View {
         .onAppear { nav.drawerOpen = true }
         .onDisappear {
             nav.drawerOpen = false
-            Shared.saveBar.noteLeaving()
+            if !nav.windowOpen { Shared.saveBar.noteLeaving() }
         }
     }
 }

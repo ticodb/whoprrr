@@ -31,12 +31,13 @@ public enum RecipeWording {
 
     // MARK: Auto-switch
 
-    public static let switchQuestionTitle = "Your gear changed"
+    public static func switchQuestionTitle(candidate: String) -> String { "Switch to \(candidate)?" }
     public static func switchQuestionDetail(candidate: String, current: String, parts: [String]) -> String {
-        "\(candidate) fits what is connected now. \(current) has unsaved changes to \(list(parts))."
+        let setting = parts.count == 1 ? "setting" : "settings"
+        return "\(candidate) has its own \(list(parts)) \(setting). Yours is not saved in \(current) yet."
     }
-    public static func saveThenSwitch(current: String) -> String { "Save to \(current), then switch" }
-    public static let switchWithoutSaving = "Switch without saving"
+    public static func saveThenSwitch(current: String) -> String { "Add to \(current), then switch" }
+    public static let switchWithoutSaving = "Switch without it"
     public static func stay(current: String) -> String { "Stay on \(current)" }
 
     // MARK: Days

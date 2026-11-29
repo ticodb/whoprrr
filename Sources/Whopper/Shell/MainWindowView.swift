@@ -34,12 +34,6 @@ struct MainWindowView: View {
                 Divider()
             }
             VStack(spacing: 0) {
-                if !saveBar.changedSections.isEmpty || saveBar.confirmation != nil {
-                    SaveBarArea()
-                        .padding(.horizontal, 28)
-                        .frame(maxWidth: 680, alignment: .leading)
-                        .padding(.top, 14)
-                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         HandoverNotice()

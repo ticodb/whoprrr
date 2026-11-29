@@ -3,8 +3,7 @@ import WhopperKit
 
 // MARK: Cookin'
 
-/// The one label and indicator for every deliberate wait in the main window: while settings are still being changed, and the
-/// moment of saving. Not used in the menu-bar panel.
+/// The progress label used while preparing a shared setup.
 struct CookinLabel: View {
     var detail: String?
     var body: some View {
@@ -38,7 +37,7 @@ struct AutoSwitchSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(RecipeWording.switchQuestionTitle).font(Brand.display(20, .semibold))
+            Text(RecipeWording.switchQuestionTitle(candidate: pending.candidateName)).font(Brand.display(20, .semibold))
             Text(RecipeWording.switchQuestionDetail(candidate: pending.candidateName, current: pending.currentName, parts: pending.parts))
                 .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ViewThatFits(in: .horizontal) {
@@ -51,133 +50,158 @@ struct AutoSwitchSheet: View {
     }
 
     @ViewBuilder private var choices: some View {
+        Button(RecipeWording.stay(current: pending.currentName)) { recipes.resolveSwitch(.stay) }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+        Button(RecipeWording.switchWithoutSaving) { recipes.resolveSwitch(.switchWithoutSaving) }.buttonStyle(.brandQuiet)
         Button(RecipeWording.saveThenSwitch(current: pending.currentName)) { recipes.resolveSwitch(.saveThenSwitch) }
             .buttonStyle(.brand).keyboardShortcut(.defaultAction)
-        Button(RecipeWording.switchWithoutSaving) { recipes.resolveSwitch(.switchWithoutSaving) }.buttonStyle(.brandQuiet)
-        Button(RecipeWording.stay(current: pending.currentName)) { recipes.resolveSwitch(.stay) }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
     }
 }
 
-struct SaveBarArea: View {
+struct RecipeSaveMark: View {
     @EnvironmentObject private var bar: SaveBarController
     @EnvironmentObject private var recipes: RecipeStore
-    @EnvironmentObject private var library: PresetLibrary
-    @EnvironmentObject private var presets: PresetActions
-    @State private var creating = false
+    @State private var showing = false
 
-    private var surfaces: [PresetSurface] {
-        var keys = Set<String>()
-        return bar.changedSections.compactMap { PresetSurfaces.surface($0) }
-            .filter { keys.insert($0.key).inserted }
+    private var name: String { recipes.active?.name ?? "No recipe" }
+    private var hasDetails: Bool {
+        bar.saveFailed || !bar.changedSections.isEmpty || bar.confirmation?.canUndo == true
+    }
+    private var label: String {
+        if bar.saveFailed { return "Not saved" }
+        if bar.pending { return "Cookin'…" }
+        if let confirmation = bar.confirmation { return confirmation.message }
+        if !bar.startupParts.isEmpty { return "\(name) · Review changes" }
+        if let section = bar.unaddedSections.first { return "\(recipes.title(forPart: section.recipePart)) isn't in \(name)" }
+        let count = bar.changedSections.count
+        if count > 0 { return "\(name) · \(count) \(count == 1 ? "change" : "changes")" }
+        return name
+    }
+    private var color: Color {
+        if bar.saveFailed { return StatusChip.Tone.bad.text }
+        if bar.pending { return Brand.accentText }
+        if bar.confirmation != nil { return StatusChip.Tone.good.text }
+        if !bar.unaddedSections.isEmpty || !bar.startupParts.isEmpty { return StatusChip.Tone.warn.text }
+        return .secondary
     }
 
     var body: some View {
-        if !bar.changedSections.isEmpty || bar.confirmation != nil {
-            VStack(alignment: .leading, spacing: 8) {
-                if !bar.changedSections.isEmpty {
-                    Label("Changed: \(bar.changedTitles.joined(separator: ", "))", systemImage: "circle.fill")
-                        .font(Brand.subheadline.weight(.semibold)).foregroundStyle(Brand.accentText)
-                        .accessibilityAddTraits(.isHeader)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 8) { actions }.fixedSize()
-                        VStack(alignment: .leading, spacing: 6) { actions }
-                    }
-                }
-                if let confirmation = bar.confirmation {
-                    HStack(spacing: 10) {
-                        Label(confirmation.message, systemImage: "checkmark.circle.fill")
-                            .font(Brand.subheadline).foregroundStyle(StatusChip.Tone.good.text)
-                        Spacer()
-                        if confirmation.canUndo { Button("Undo") { bar.undoSave() }.buttonStyle(.brandPlain) }
-                    }
-                    .onAppear { AccessibilityNotification.Announcement(confirmation.message).post() }
-                }
+        Group {
+            if hasDetails {
+                Button { showing.toggle() } label: { contents }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Show recipe changes")
+            } else {
+                contents
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Brand.violet.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Brand.violetBright.opacity(0.32)))
-            .sheet(isPresented: $creating) { CreateFromChangesSheet(surfaces: surfaces) }
+        }
+        .popover(isPresented: $showing, arrowEdge: .bottom) { RecipeChangesPopover() }
+        .onChange(of: bar.confirmation) { _, value in
+            if let value { AccessibilityNotification.Announcement(value.message).post() }
+        }
+        .onChange(of: bar.saveFailed) { _, value in
+            if value { AccessibilityNotification.Announcement("Not saved").post() }
         }
     }
 
-    @ViewBuilder private var actions: some View {
-        ForEach(surfaces, id: \.key) { surface in
-            let groups = surface.groups(in: library)
-            if groups.edited, let entry = groups.inUse, !entry.isFactory {
-                Button("Update preset \(entry.name)") { presets.update(entry, on: surface) }
-                    .buttonStyle(.brandQuiet)
-            }
+    private var contents: some View {
+        HStack(spacing: 5) {
+            if bar.pending && !bar.saveFailed { CookinIndicator() }
+            else { Circle().fill(color).frame(width: 6, height: 6) }
+            Text(label).font(Brand.caption.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+            if hasDetails { Image(systemName: "chevron.down").font(Brand.caption2) }
         }
-        if let recipe = recipes.active {
-            Button("Update recipe \(recipe.name)") { bar.save() }.buttonStyle(.brand).keyboardShortcut("s", modifiers: .command)
-        }
-        Button("Create new…") { creating = true }.buttonStyle(.brandQuiet)
-        Button("Put back") { bar.putBack() }.buttonStyle(.link).font(Brand.caption)
+        .foregroundStyle(color)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(color.opacity(0.1), in: Capsule())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .help(label)
     }
 }
 
-private struct CreateFromChangesSheet: View {
-    private enum Choice { case recipe, preset(PresetSurface) }
-
-    let surfaces: [PresetSurface]
+private struct RecipeChangesPopover: View {
     @EnvironmentObject private var bar: SaveBarController
     @EnvironmentObject private var recipes: RecipeStore
-    @EnvironmentObject private var library: PresetLibrary
-    @EnvironmentObject private var presets: PresetActions
     @Environment(\.dismiss) private var dismiss
-    @State private var choice: Choice?
-    @State private var name = ""
+    @State private var name: String?
     @State private var problem: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(heading).font(Brand.display(20, .semibold)).accessibilityAddTraits(.isHeader)
-            if let choice {
-                TextField("Name", text: $name).textFieldStyle(.roundedBorder)
-                if let problem { Text(problem).font(Brand.caption).foregroundStyle(StatusChip.Tone.bad.text) }
-                HStack {
-                    Spacer()
-                    cancel
-                    Button("Save") { save(choice) }
-                        .buttonStyle(.brand).keyboardShortcut(.defaultAction).disabled(cleanName.isEmpty)
+        if let active = recipes.active {
+            VStack(alignment: .leading, spacing: 10) {
+                if bar.saveFailed {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Could not save to \(active.name)").font(Brand.subheadline.weight(.semibold))
+                        Text("Your changes are still live. Check that Whoprrr can write to the recipes file.")
+                            .font(Brand.caption).foregroundStyle(.secondary)
+                        Button("Try again") { bar.save() }.buttonStyle(.brandQuiet)
+                    }
+                    .foregroundStyle(StatusChip.Tone.bad.text)
                 }
-            } else {
-                ForEach(surfaces, id: \.key) { surface in
-                    Button("Preset · \(surface.title)") { choice = .preset(surface) }.buttonStyle(.brandQuiet)
+                if let confirmation = bar.confirmation, confirmation.canUndo {
+                    HStack {
+                        Text(confirmation.message).font(Brand.subheadline)
+                        Spacer()
+                        Button("Undo") { bar.undoSave() }.buttonStyle(.brandQuiet)
+                    }
                 }
-                Button("Recipe · all settings for your gear") {
-                    name = recipes.active.map { recipes.suggestedCopyName(of: $0.id) } ?? ""
-                    choice = .recipe
-                }.buttonStyle(.brandQuiet)
-                HStack { Spacer(); cancel }
+                if !bar.changedSections.isEmpty {
+                    Text("Changed since you opened the window")
+                        .font(Brand.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    ViewThatFits(in: .vertical) {
+                        rows(active)
+                        ScrollView { rows(active) }.frame(height: 300)
+                    }
+                    if let name {
+                        TextField("Recipe name", text: Binding(get: { nameValue }, set: { self.name = $0 }))
+                            .textFieldStyle(.roundedBorder)
+                        if let problem { Text(problem).font(Brand.caption).foregroundStyle(StatusChip.Tone.bad.text) }
+                        HStack {
+                            Spacer()
+                            Button("Cancel") { self.name = nil; problem = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                            Button("Save") {
+                                if bar.saveAsNew(name: name.trimmingCharacters(in: .whitespacesAndNewlines)) { dismiss() }
+                                else { problem = bar.problem; bar.problem = nil }
+                            }
+                            .buttonStyle(.brand).keyboardShortcut(.defaultAction)
+                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    } else {
+                        Button("Make this a new recipe…") { name = recipes.suggestedCopyName(of: active.id) }.buttonStyle(.brandPlain)
+                    }
+                }
             }
+            .padding(14).frame(width: 360)
         }
-        .padding(24).frame(width: 440)
     }
 
-    private var heading: String {
-        switch choice {
-        case nil: "Create new"
-        case .preset: "Name your preset"
-        case .recipe: "Name your recipe"
-        }
-    }
+    private var nameValue: String { name ?? "" }
 
-    private var cancel: some View { Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction) }
-    private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    private func save(_ choice: Choice) {
-        switch choice {
-        case .recipe:
-            guard bar.saveAsNew(name: cleanName, devices: Gear.current()) else { problem = bar.problem; bar.problem = nil; return }
-        case .preset(let surface):
-            guard !presetNameTaken(cleanName, groups: surface.groups(in: library)) else {
-                problem = "A preset already has that name."
-                return
+    private func rows(_ active: Recipe) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(bar.editedSections) { section in
+                let key = section.recipePart
+                let unadded = active.sections[key] == nil
+                let fromLaunch = bar.startupParts.contains(key)
+                let part = recipes.title(forPart: key)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(section.title).font(Brand.subheadline.weight(.semibold))
+                    if unadded {
+                        Text("Not part of \(active.name). Live, not saved in a recipe.").font(Brand.caption)
+                    } else if fromLaunch {
+                        Text("This setting already differed from \(active.name) when Whoprrr opened.").font(Brand.caption)
+                    }
+                    HStack(spacing: 8) {
+                        if unadded || fromLaunch {
+                            Button(unadded ? "Add \(part) to \(active.name)" : "Keep in recipe") { bar.keepPart(key) }.buttonStyle(.brand)
+                        }
+                        Button("Put back") { bar.putBack(section.id) }.buttonStyle(.brandQuiet)
+                            .accessibilityLabel("Put back \(section.title)")
+                    }
+                }
+                .foregroundStyle(unadded || fromLaunch ? StatusChip.Tone.warn.text : .primary)
+                Divider()
             }
-            guard presets.create(cleanName, on: surface) else { problem = presets.problem; presets.problem = nil; return }
         }
-        dismiss()
     }
 }

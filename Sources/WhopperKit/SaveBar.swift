@@ -18,22 +18,28 @@ public final class MainQueueScheduler: RecipeScheduler {
     }
 }
 
-/// Maps a save-bar row to a whole recipe surface. Audio, for instance, holds several independently saved sections.
+/// Maps a change row to a whole recipe surface. Audio, for instance, holds several independently saved sections.
 public struct SaveBarSection: Identifiable {
     public let id: String
     public let title: String
     public let recipePart: String
     let fingerprint: (Data) -> Data?
     let copy: (Data, Data) -> Data?
+    let isRecipeValue: (Data) -> Bool
+    let hasCheckpointValue: (Data) -> Bool
 
     public init(id: String, title: String, recipePart: String? = nil,
                 fingerprint: @escaping (Data) -> Data? = { $0 },
-                copy: @escaping (Data, Data) -> Data? = { source, _ in source }) {
+                copy: @escaping (Data, Data) -> Data? = { source, _ in source },
+                isRecipeValue: @escaping (Data) -> Bool = { _ in true },
+                hasCheckpointValue: @escaping (Data) -> Bool = { _ in true }) {
         self.id = id
         self.title = title
         self.recipePart = recipePart ?? id
         self.fingerprint = fingerprint
         self.copy = copy
+        self.isRecipeValue = isRecipeValue
+        self.hasCheckpointValue = hasCheckpointValue
     }
 }
 
@@ -78,6 +84,12 @@ public final class SaveBarController: ObservableObject {
         drafts = draftURL.map(JSONStore.init(url:)) ?? JSONStore(name: "save-draft")
         store.beforeReplacingSettings = { [weak self] in self?.flush() ?? true }
         store.afterReplacingSettings = { [weak self] in self?.resetCheckpoint() }
+        store.unaddedParts = { [weak self] in
+            self?.settingsDidChange()
+            return Set(self?.unaddedSections.map(\.recipePart) ?? [])
+        }
+        store.addParts = { [weak self] in self?.keepParts($0) ?? false }
+        store.protectedStartupParts = { [weak self] in self?.startupParts ?? [] }
     }
 
     public var editedSections: [SaveBarSection] { sections.filter { changedSections.contains($0.id) } }
@@ -94,21 +106,25 @@ public final class SaveBarController: ObservableObject {
         resetCheckpoint()
         guard let id = store.activeID else { return }
         var baseline = store.activeBaseline
-        if let old = drafts.load(default: nil), old.recipeID == id, old.landOnEdit {
-            baseline.merge(old.baseline) { current, _ in current }
+        if let old = drafts.load(default: nil) {
+            if old.recipeID == id { baseline.merge(old.baseline) { current, _ in current } }
+            _ = drafts.save(nil)
         }
-        baseline = store.canonicalSnapshot(baseline)
-        startupParts = Set(differences(baseline, lastLive).map(\.recipePart))
+        startupParts = Set(differences(baseline, lastLive).filter { section in
+            lastLive[section.recipePart].map(section.isRecipeValue) == true
+        }.map(\.recipePart))
         for key in startupParts { checkpoint[key] = baseline[key] }
         refreshRows()
     }
 
     private func snapshot() -> [String: Data] {
-        store.canonicalSnapshot(store.snapshot(store.surfaceKeys, sync: false))
+        store.snapshot(store.surfaceKeys, sync: false)
     }
 
     private func differences(_ before: [String: Data], _ after: [String: Data]) -> [SaveBarSection] {
-        sections.filter {
+        let before = store.canonicalSnapshot(before)
+        let after = store.canonicalSnapshot(after)
+        return sections.filter {
             guard let a = before[$0.recipePart].flatMap($0.fingerprint),
                   let b = after[$0.recipePart].flatMap($0.fingerprint) else { return false }
             return a != b
@@ -122,13 +138,23 @@ public final class SaveBarController: ObservableObject {
         let changed = differences(lastLive, live)
         lastLive = live
         checkpoint.merge(live) { existing, _ in existing }
+        for section in sections {
+            let key = section.recipePart
+            if let before = checkpoint[key], let latest = live[key],
+               !section.hasCheckpointValue(before), !section.isRecipeValue(latest) {
+                checkpoint[key] = latest
+            }
+        }
         guard let active = store.active else { return }
 
         refreshRows()
         guard !changed.isEmpty else { return }
+        let changedParts = Set(changed.map(\.recipePart))
+        let differingParts = Set(editedSections.map(\.recipePart))
+        startupParts.subtract(changedParts.subtracting(differingParts))
         dismissConfirmation()
         let baseline = store.activeBaseline.merging(active.sections) { applied, _ in applied }
-        let outstanding = Set(differences(store.canonicalSnapshot(baseline), live).map(\.id))
+        let outstanding = Set(differences(baseline, live).map(\.id))
         edits.formUnion(changed.filter { active.sections[$0.recipePart] != nil && !startupParts.contains($0.recipePart) }.map(\.id))
         // Keep edits to temporarily unavailable surfaces until they can be saved.
         edits = edits.filter { id in
@@ -174,9 +200,6 @@ public final class SaveBarController: ObservableObject {
         changedSections = []
     }
 
-    public func reloadDraft() { resetCheckpoint() }
-    public func takeLandingPart() -> String? { nil }
-
     public func flush() -> Bool {
         settingsDidChange()
         return edits.isEmpty && explicitParts.isEmpty ? !saveFailed : save()
@@ -197,7 +220,10 @@ public final class SaveBarController: ObservableObject {
     @discardableResult
     public func keepParts(_ keys: Set<String>) -> Bool {
         settingsDidChange()
-        let explicit = keys.filter { lastLive[$0] != nil }
+        let explicit = keys.filter { key in
+            guard let data = lastLive[key] else { return false }
+            return sections.filter { $0.recipePart == key }.allSatisfy { $0.isRecipeValue(data) }
+        }
         guard explicit == keys, !explicit.isEmpty else { return false }
         explicitParts.formUnion(explicit)
         return write(adding: explicitParts)
@@ -217,6 +243,11 @@ public final class SaveBarController: ObservableObject {
         }
         for section in sections where edits.contains(section.id) && !keys.contains(section.recipePart) {
             let key = section.recipePart
+            if let live = lastLive[key], !section.isRecipeValue(live) {
+                stored[key] = nil
+                applied[key] = nil
+                continue
+            }
             guard let live = lastLive[key], let old = stored[key], let updated = section.copy(live, old), let nextBaseline = section.copy(live, applied[key] ?? old) else {
                 saveFailed = true
                 return false
@@ -242,11 +273,14 @@ public final class SaveBarController: ObservableObject {
         guard let section = editedSections.first(where: { $0.id == id }) else { return }
         let key = section.recipePart
         guard let before = checkpoint[key], let live = lastLive[key] else { return }
+        let wasHeldAtLaunch = startupParts.contains(key)
         guard setSection(section, from: before) else { return }
         if !editedSections.contains(where: { $0.recipePart == key }) { startupParts.remove(key) }
         if !edits.isEmpty, !save() { return }
         confirm("\(section.title) put back", undo: { [weak self] in
-            guard let self, self.setSection(section, from: live) else { return false }
+            guard let self else { return false }
+            if wasHeldAtLaunch { self.startupParts.insert(key) }
+            guard self.setSection(section, from: live) else { return false }
             if !self.edits.isEmpty { _ = self.save() }
             return true
         }, expires: false)
@@ -262,9 +296,6 @@ public final class SaveBarController: ObservableObject {
         settingsDidChange()
         return true
     }
-
-    // Compatibility for callers during the transition from the save bar.
-    public func putBack() { for id in changedSections { putBack(id) } }
 
     @discardableResult
     public func saveAsNew(name: String, devices: [DeviceSignature] = []) -> Bool {

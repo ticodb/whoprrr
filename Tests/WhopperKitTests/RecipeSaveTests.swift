@@ -174,6 +174,26 @@ final class AutosaveTests: RecipeHarnessCase {
         XCTAssertEqual(reopened.store.active?.sections["audio"], RecipeStore.sections(["audio": "new bass"])["audio"])
     }
 
+    func testLegacyCrashDraftOffersAnUnaddedChangeOnce() {
+        let h = harness()
+        let desk = makeDesk(h, includes: ["audio"])
+        let draftURL = h.url.deletingLastPathComponent().appendingPathComponent("save-draft.json")
+        let drafts = JSONStore<SaveBarDraft?>(url: draftURL)
+        XCTAssertTrue(drafts.save(SaveBarDraft(recipeID: desk.id, baseline: RecipeStore.sections(["windows": "home-windows"]))))
+        let reopened = harness(url: h.url)
+        reopened.windows.value = "tiled"
+        reopened.bar.start()
+        XCTAssertEqual(reopened.bar.startupParts, ["windows"])
+        XCTAssertEqual(reopened.bar.changedSections, ["windows"])
+        XCTAssertNil(drafts.load(default: nil))
+        reopened.bar.putBack("windows")
+        XCTAssertEqual(reopened.windows.value, "home-windows")
+        reopened.bar.undoSave()
+        XCTAssertEqual(reopened.windows.value, "tiled")
+        XCTAssertEqual(reopened.bar.startupParts, ["windows"])
+        XCTAssertNil(reopened.store.active?.sections["windows"])
+    }
+
     func testFailedWriteKeepsTheLiveChangeForRetry() throws {
         let h = harness()
         let desk = makeDesk(h)
@@ -310,11 +330,10 @@ final class PreviousVersionTests: RecipeHarnessCase {
         let h = harness()
         let a = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: home, autoApply: false)
         h.audio.value = "v2"; h.store.save(a.id)
-        h.audio.value = "road-audio"
         let b = h.store.create(name: "Road", symbol: "airplane", includes: ["audio"], devices: road, autoApply: false)
         XCTAssertEqual(h.store.activeID, b.id)
         XCTAssertEqual(h.store.goBack(a.id), [])
-        XCTAssertEqual(h.audio.value, "road-audio")
+        XCTAssertEqual(h.audio.value, "v2")
         XCTAssertEqual(h.store.activeID, b.id)
         XCTAssertEqual(h.store.recipe(a.id)?.sections["audio"], RecipeJSON.encode(["v": "home-audio"]))
     }
@@ -380,127 +399,73 @@ extension RecipeStore {
     static func sections(_ values: [String: String]) -> [String: Data] { values.mapValues { RecipeJSON.encode(["v": $0])! } }
 }
 
-// MARK: Auto-switch
-
 final class AutoSwitchTests: RecipeHarnessCase {
-    /// Home is the active recipe with the road gear connected: Road wants to take over.
-    func scene() -> (Harness, Recipe, Recipe) {
+    private func scene() -> (Harness, Recipe, Recipe) {
         let h = harness()
-        h.store.beforeReplacingSettings = nil; h.store.afterReplacingSettings = nil
-        let homeR = h.store.create(name: "Desk", symbol: "house", includes: ["audio", "windows"], devices: home, autoApply: true)
-        h.audio.value = "road-audio"
-        let roadR = h.store.create(name: "Road", symbol: "airplane", includes: ["audio", "windows"], devices: road, autoApply: true)
-        h.store.apply(homeR.id)
-        return (h, homeR, roadR)
+        let desk = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: home, autoApply: true)
+        h.audio.value = "road audio"
+        h.windows.value = "road windows"
+        let car = h.store.create(name: "Road", symbol: "car", includes: ["audio", "windows"], devices: road, autoApply: true)
+        h.store.apply(desk.id)
+        h.windows.value = "home-windows"
+        h.bar.noteLeaving()
+        return (h, desk, car)
     }
 
-    func testWithNothingUnsavedItSwitchesAsBefore() {
-        let (h, _, roadR) = scene()
-        XCTAssertEqual(h.store.autoSwitchDecision(connected: road), .switchNow(roadR.id))
+    func testAnEditedPartTheRecipeHoldsSavesAndSwitchesSilently() {
+        let (h, desk, car) = scene()
+        h.audio.value = "bass+3"
+        XCTAssertEqual(h.store.considerAutoSwitch(connected: road), .switchNow(car.id))
+        XCTAssertEqual(h.store.activeID, car.id)
+        XCTAssertEqual(h.store.recipe(desk.id)?.sections, RecipeStore.sections(["audio": "bass+3"]))
+        XCTAssertNil(h.store.pendingSwitch)
+        XCTAssertNil(h.store.notice)
+    }
+
+    func testUnaddedEditPromptsWhenTheCandidateCouldReplaceIt() {
+        let (h, desk, car) = scene()
+        h.windows.value = "desk windows"
+        let expected = PendingSwitch(candidateID: car.id, candidateName: car.name, currentID: desk.id, currentName: desk.name, parts: ["Windows"])
+        XCTAssertEqual(h.store.considerAutoSwitch(connected: road), .ask(expected))
+        h.store.resolveSwitch(.stay)
+        XCTAssertEqual(h.store.activeID, desk.id)
+        XCTAssertNil(h.store.pendingSwitch)
+        XCTAssertEqual(h.windows.value, "desk windows")
         h.store.considerAutoSwitch(connected: road)
-        XCTAssertEqual(h.store.activeID, roadR.id)
-        XCTAssertEqual(h.audio.value, "road-audio")
-        XCTAssertEqual(h.store.notice, "Switched to “Road” because its gear is connected")
-        XCTAssertNil(h.store.pendingSwitch)
-    }
-
-    func testWithUnsavedChangesItAsksAndChangesNothing() {
-        let (h, homeR, roadR) = scene()
-        h.audio.value = "bass+3"
-        let d = h.store.considerAutoSwitch(connected: road)
-        let expected = PendingSwitch(candidateID: roadR.id, candidateName: "Road", currentID: homeR.id, currentName: "Desk", parts: ["Audio"])
-        XCTAssertEqual(d, .ask(expected))
-        XCTAssertEqual(h.store.pendingSwitch, expected)
-        XCTAssertEqual(h.store.activeID, homeR.id)                       // not switched
-        XCTAssertEqual(h.audio.value, "bass+3")                          // not dropped
-        XCTAssertNil(h.store.notice.flatMap { $0.hasPrefix("Switched") ? $0 : nil })
-    }
-
-    func testStayKeepsTheWorkAndTheRecipe() {
-        let (h, homeR, _) = scene()
-        h.audio.value = "bass+3"; h.store.considerAutoSwitch(connected: road)
-        h.store.resolveSwitch(.stay)
-        XCTAssertEqual(h.store.activeID, homeR.id); XCTAssertEqual(h.audio.value, "bass+3")
-        XCTAssertTrue(h.store.isModified(homeR.id)); XCTAssertNil(h.store.pendingSwitch)
-    }
-
-    func testSaveThenSwitchKeepsTheWorkInTheRecipeItWasMadeIn() {
-        let (h, homeR, roadR) = scene()
-        h.audio.value = "bass+3"; h.store.considerAutoSwitch(connected: road)
         h.store.resolveSwitch(.saveThenSwitch)
-        XCTAssertEqual(h.store.activeID, roadR.id)
-        XCTAssertEqual(h.audio.value, "road-audio")
-        XCTAssertEqual(h.store.recipe(homeR.id)?.sections["audio"], RecipeJSON.encode(["v": "bass+3"]))
-        XCTAssertEqual(h.store.recipe(homeR.id)?.previous?.sections["audio"], RecipeJSON.encode(["v": "home-audio"]))
-        h.store.apply(homeR.id)                                          // coming back to Desk, the change is in it
-        XCTAssertEqual(h.audio.value, "bass+3")
+        XCTAssertEqual(h.store.activeID, car.id)
+        XCTAssertEqual(h.store.recipe(desk.id)?.sections["windows"], RecipeStore.sections(["windows": "desk windows"])["windows"])
+        XCTAssertEqual(h.windows.value, "road windows")
     }
 
-    func testSwitchWithoutSavingLeavesTheRecipeAsItWas() {
-        let (h, homeR, roadR) = scene()
-        h.audio.value = "bass+3"; h.store.considerAutoSwitch(connected: road)
+    func testSwitchWithoutItLeavesTheUnaddedPartOut() {
+        let (h, desk, car) = scene()
+        h.windows.value = "desk windows"
+        h.store.considerAutoSwitch(connected: road)
         h.store.resolveSwitch(.switchWithoutSaving)
-        XCTAssertEqual(h.store.activeID, roadR.id)
-        XCTAssertEqual(h.store.recipe(homeR.id)?.sections["audio"], RecipeJSON.encode(["v": "home-audio"]))
-        XCTAssertNil(h.store.recipe(homeR.id)?.previous)
+        XCTAssertEqual(h.store.activeID, car.id)
+        XCTAssertNil(h.store.recipe(desk.id)?.sections["windows"])
     }
 
-    func testChangesInAPartTheRecipeDoesNotHoldAreNotUnsaved() {
-        let h = harness()
-        let a = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: home, autoApply: true)
-        h.audio.value = "r"
-        let b = h.store.create(name: "Road", symbol: "airplane", includes: ["audio"], devices: road, autoApply: true)
-        h.store.apply(a.id)
-        h.windows.value = "tweaked"                                      // Desk does not hold windows
-        XCTAssertEqual(h.store.autoSwitchDecision(connected: road), .switchNow(b.id))
+    func testWhenCandidateDoesNotHoldTheUnaddedPartItStaysLive() {
+        let (h, _, car) = scene()
+        var candidate = car
+        candidate.sections["windows"] = nil
+        h.store.replaceTaken(candidate)
+        h.windows.value = "desk windows"
+        XCTAssertEqual(h.store.considerAutoSwitch(connected: road), .switchNow(car.id))
+        XCTAssertEqual(h.windows.value, "desk windows")
     }
 
-    func testTheQuestionIsWithdrawnWhenTheGearComesBack() {
-        let (h, _, _) = scene()
-        h.audio.value = "bass+3"; h.store.considerAutoSwitch(connected: road)
-        XCTAssertNotNil(h.store.pendingSwitch)
-        h.store.considerAutoSwitch(connected: home)                      // the desk gear is back: Desk is already active
-        XCTAssertNil(h.store.pendingSwitch)
-    }
-
-    func testAnAnswerAfterThingsMovedOnIsIgnored() {
-        let (h, homeR, roadR) = scene()
-        h.audio.value = "bass+3"; h.store.considerAutoSwitch(connected: road)
-        h.store.apply(roadR.id)                                          // the person switched by hand meanwhile
-        h.store.resolveSwitch(.switchWithoutSaving)
-        XCTAssertEqual(h.store.activeID, roadR.id)
-        XCTAssertNil(h.store.recipe(homeR.id)?.previous)
-
-        h.audio.value = "x"; h.store.apply(homeR.id); h.audio.value = "bass+3"; h.store.considerAutoSwitch(connected: road)
-        h.store.delete(roadR.id)
-        h.store.resolveSwitch(.switchWithoutSaving)
-        XCTAssertEqual(h.store.activeID, homeR.id)
-    }
-
-    func testAskingTwiceOnlyKeepsTheLatestQuestion() {
-        let (h, _, roadR) = scene()
-        h.audio.value = "bass+3"
-        h.store.considerAutoSwitch(connected: road); h.store.considerAutoSwitch(connected: road)
-        XCTAssertEqual(h.store.pendingSwitch?.candidateID, roadR.id)
-        h.store.resolveSwitch(.stay)
-        XCTAssertNil(h.store.pendingSwitch)
-        h.store.resolveSwitch(.switchWithoutSaving)                      // no question, so nothing happens
-        XCTAssertNotEqual(h.store.activeID, roadR.id)
-    }
-
-    func testNoActiveRecipeSwitchesWithoutAsking() {
-        let h = harness()
-        let a = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: home, autoApply: true)
-        h.store.delete(a.id)
-        let b = h.store.create(name: "Road", symbol: "airplane", includes: ["audio"], devices: road, autoApply: true)
-        h.store.delete(b.id)
-        XCTAssertEqual(h.store.autoSwitchDecision(connected: road), .none)
-    }
-
-    func testWordingOfTheQuestion() {
-        XCTAssertEqual(RecipeWording.switchQuestionDetail(candidate: "On the road", current: "Desk", parts: ["Audio"]), "On the road fits what is connected now. Desk has unsaved changes to Audio.")
-        XCTAssertEqual(RecipeWording.saveThenSwitch(current: "Desk"), "Save to Desk, then switch")
-        XCTAssertEqual(RecipeWording.switchWithoutSaving, "Switch without saving")
-        XCTAssertEqual(RecipeWording.stay(current: "Desk"), "Stay on Desk")
+    func testAutomaticSwitchDoesNotReplaceProtectedLaunchChanges() {
+        let (h, desk, _) = scene()
+        let relaunched = harness(url: h.url)
+        relaunched.audio.value = "leftover"
+        relaunched.bar.start()
+        XCTAssertEqual(relaunched.store.considerAutoSwitch(connected: road), .none)
+        XCTAssertEqual(relaunched.store.activeID, desk.id)
+        XCTAssertEqual(relaunched.audio.value, "leftover")
+        XCTAssertTrue(relaunched.bar.keepPart("audio"))
+        guard case .switchNow = relaunched.store.considerAutoSwitch(connected: road) else { return XCTFail("Expected automatic switch") }
     }
 }
