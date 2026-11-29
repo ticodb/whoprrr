@@ -216,7 +216,11 @@ final class TakeSession: ObservableObject, Identifiable {
             catch let e as ShelfFailure { message = e.message; stage = pendingPart != nil ? .partPicker : .review; return }
             catch { message = ShelfFailure.offline.message; return }
         }
-        if let pp = pendingPart { await takePart(pp.part, tryNow: pp.tryNow, setup: setup, plan: plan, receipt: receipt); return }
+        if let pp = pendingPart {
+            if isUpdate { Shared.backups.before(.picklsss) }
+            await takePart(pp.part, tryNow: pp.tryNow, setup: setup, plan: plan, receipt: receipt)
+            return
+        }
 
         // Cookin': each part its own beat, about a second in all. Then the Mac changes.
         let parts = setup.parts.filter { p in plan.lines.contains { $0.part == p && !$0.state.isOff } }
@@ -230,6 +234,7 @@ final class TakeSession: ObservableObject, Identifiable {
             stage = .review
             return
         }
+        if isUpdate { Shared.backups.before(.picklsss) }
         let result = applyWhole(setup: setup, plan: plan, receipt: receipt, parts: parts, saveOnly: savesForLater)
         guard let result else { stage = .review; return }
         applied = result

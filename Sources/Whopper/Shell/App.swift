@@ -83,6 +83,7 @@ enum Shared {
         if let page { nav.page = page }
         if !wasVisible && drawer == nil { saveBar.noteLeaving() }
         nav.windowOpen = true
+        backups.beginEditingVisit()
         NSApp.setActivationPolicy(.regular)
         let w: NSWindow
         if let existing = window { w = existing } else {
@@ -250,6 +251,7 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
         SetupController.shared.windowClosed()
         Shared.nav.windowOpen = false
         Shared.saveBar.noteLeaving()
+        Shared.backups.endEditingVisit()
         NSApp.setActivationPolicy(.accessory)
     }
 }
@@ -267,6 +269,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         guard !backupRecoveryFailed else { return }
         Shared.saveBar.noteLeaving()
+        Shared.backups.endEditingVisit()
+        UpdateController.shared.backUpBeforeQuit()
+        BackupController.finishPendingPoints()
         // A no-start screenshot run owns no system input settings to restore.
         if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" { Shared.input.shutdown() }
     }
@@ -394,10 +399,16 @@ struct QuickRoot: View {
             DispatchQueue.main.async { Shared.fitDrawer(to: size) }
         }
         .background(DrawerWindowReader())
-        .onAppear { nav.drawerOpen = true }
+        .onAppear {
+            nav.drawerOpen = true
+            Shared.backups.beginEditingVisit()
+        }
         .onDisappear {
             nav.drawerOpen = false
-            if !nav.windowOpen { Shared.saveBar.noteLeaving() }
+            if !nav.windowOpen {
+                Shared.saveBar.noteLeaving()
+                Shared.backups.endEditingVisit()
+            }
         }
     }
 }

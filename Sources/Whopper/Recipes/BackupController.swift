@@ -82,6 +82,74 @@ final class BackupController: ObservableObject {
     @Published var review: Review?
     @Published var problem: Problem?
     @Published var status: String?
+    @Published private(set) var pointFailure: String?
+    private var failedPoint: (WhopperBackup, RestorePointStore.Reason)?
+    private var visitStart: WhopperBackup?
+    private static let pointQueue = DispatchQueue(label: "gg.tico.whoprrr.restore-points", qos: .utility)
+    private static let points = RestorePointStore(directory: directory.appendingPathComponent("Restore Points")) {
+        do { _ = try BackupContents($0) }
+        catch PresetStoreError.unsupportedVersion(let version) { throw WhopperBackup.Problem.newerVersion(version) }
+    }
+
+    func beginEditingVisit() {
+        guard visitStart == nil else { return }
+        visitStart = try? Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
+    }
+
+    func endEditingVisit() {
+        guard let start = visitStart else { return }
+        visitStart = nil
+        guard Shared.saveBar.flush() else { return }
+        do {
+            let current = try localBackup()
+            guard !current.hasSameSettings(as: start) else { return }
+            let store = Self.points
+            Self.pointQueue.async { [weak self] in
+                do { try store.keep(current, reason: .editing, now: current.createdAt) }
+                catch {
+                    Task { @MainActor in self?.reportPointFailure(error, backup: current, reason: .editing) }
+                }
+            }
+        } catch { reportPointFailure(error) }
+    }
+
+    func before(_ reason: RestorePointStore.Reason) {
+        do {
+            guard Shared.saveBar.flush() else { throw WhopperBackup.Problem.unreadable }
+            try keepPoint(localBackup(), reason: reason)
+        } catch {
+            if pointFailure == nil { reportPointFailure(error) }
+        }
+    }
+
+    func retryPoint() {
+        guard let (backup, reason) = failedPoint else { return }
+        try? keepPoint(backup, reason: reason)
+    }
+
+    private func keepPoint(_ backup: WhopperBackup, reason: RestorePointStore.Reason) throws {
+        let store = Self.points
+        do {
+            try Self.pointQueue.sync { try store.keep(backup, reason: reason, now: backup.createdAt) }
+            pointFailure = nil
+            failedPoint = nil
+        } catch {
+            reportPointFailure(error, backup: backup, reason: reason)
+            throw error
+        }
+    }
+
+    private func reportPointFailure(_ error: Error, backup: WhopperBackup? = nil,
+                                    reason: RestorePointStore.Reason = .editing) {
+        let diskFull = (error as? CocoaError)?.code == .fileWriteOutOfSpace
+        pointFailure = diskFull ? "Could not keep a restore point. The disk is full." : "Could not keep a restore point."
+        failedPoint = backup.map { ($0, reason) }
+    }
+
+    private func localBackup() throws -> WhopperBackup { try capture(WhopperBackup.localKeyID) }
+
+    static func finishPendingPoints() { pointQueue.sync {} }
+
     private var waitingForActivation: URL?
 
     private static let directory = JSONStore<WhopperBackup>.directory()
@@ -143,6 +211,7 @@ final class BackupController: ObservableObject {
         }
         Shared.showWindow(page: .recipes)
         review = nil
+        before(.opening)
         do {
             let backup = try WhopperBackup.decode(Data(contentsOf: url, options: .mappedIfSafe))
             let contents = try BackupContents(backup)
@@ -168,7 +237,8 @@ final class BackupController: ObservableObject {
         do {
             guard try Shared.recipes.replaceLiveSettings({
                 try Self.recoverInterruptedRestore()
-                let current = try capture(keyID)
+                let current = try localBackup()
+                try keepPoint(current, reason: .restore)
                 let stamp = Date.now.ISO8601Format().replacingOccurrences(of: ":", with: "-")
                 let recovery = Self.directory.appendingPathComponent("Backup Recovery", isDirectory: true)
                     .appendingPathComponent("Before restore \(stamp) \(UUID().uuidString).\(WhopperBackup.fileExtension)")
