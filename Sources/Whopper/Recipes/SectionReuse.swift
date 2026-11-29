@@ -1,0 +1,199 @@
+import AudioCore
+import Foundation
+import InputCore
+import WhopperKit
+
+/// Adapts saved copies to the recipe's section boundaries while keeping the existing preset file format.
+@MainActor
+struct SectionReuse {
+    struct Source: Identifiable {
+        let id: String
+        let name: String
+        let data: Data
+        let kind: Kind
+
+        enum Kind { case recipe, savedCopy, curve, example }
+    }
+
+    let section: SaveBarSection
+    var key: String { section.id }
+
+    init(_ key: String) {
+        section = SaveBarSurfaces.sections.first { $0.id == key }!
+    }
+
+    func otherRecipes(in store: RecipeStore) -> [Source] {
+        RecipeWording.otherRecipes(store.recipes, activeID: store.activeID).compactMap { recipe in
+            recipe.sections[section.recipePart].map { Source(id: recipe.id.uuidString, name: recipe.name, data: $0, kind: .recipe) }
+        }
+    }
+
+    func savedCopies(in library: PresetLibrary) -> [Source] {
+        if key == "display" {
+            return Shared.model.presetsForSelected().compactMap { preset in
+                RecipeJSON.encode(["preset": preset.name]).map { Source(id: preset.id.uuidString, name: preset.name, data: $0, kind: .recipe) }
+            }
+        }
+        let groups = entries(in: library)
+        let entries = groups.yours + (groups.builtIn + groups.hidden).filter(\.changed)
+        var choices = entries.map { Source(id: String(describing: $0.id), name: $0.name, data: $0.data, kind: .savedCopy) }
+        if key == "audio.mix" {
+            for old in library.presets(for: "audio.eq") {
+                guard let sound = RecipeJSON.decode(SystemSoundPreset.self, from: old.data),
+                      let data = RecipeJSON.encode(sound.mix) else { continue }
+                choices.append(Source(id: old.id.uuidString, name: old.name, data: data, kind: .savedCopy))
+            }
+        }
+        return choices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func builtIns(in library: PresetLibrary) -> [Source] {
+        if key == "input" {
+            return InputPresets.all.compactMap { example in
+                var settings = InputSettings()
+                settings.rules = example.rules
+                settings.hidMappings = example.hid
+                return RecipeJSON.encode(settings).map { Source(id: example.id, name: example.title, data: $0, kind: .example) }
+            }
+        }
+        return entries(in: library).builtIn.filter { !$0.changed }.map {
+            Source(id: String(describing: $0.id), name: $0.name, data: $0.data, kind: .curve)
+        }
+    }
+
+    private func entries(in library: PresetLibrary) -> PresetGroups {
+        let factory = key == "audio.eq" || key == "audio.mic" ? PresetSurfaces.factoryEQ : []
+        return library.groups(at: PresetLocation(key), factory: factory, live: nil) { _, _ in false }
+    }
+
+    func saveCopy(named name: String, notes: String, in library: PresetLibrary) -> Bool {
+        if key == "display" {
+            guard Shared.model.controlsEnabled, !Shared.model.busy else { return false }
+            Shared.model.savePreset(name: name, notes: notes)
+            return true
+        }
+        let snapshot = Shared.recipes.snapshot([section.recipePart])
+        guard let live = snapshot[section.recipePart], let data = personalData(live) else { return false }
+        return library.saveCopy(name, data: data, for: key)
+    }
+
+    func personalData(_ live: Data) -> Data? {
+        if section.recipePart != "audio" { return live }
+        guard let audio = RecipeJSON.decode(AudioSettings.self, from: live) else { return nil }
+        switch key {
+        case "audio.eq":
+            let curve = audio.eq.profile(for: audio.eq.targetUID ?? Shared.audio.eqDeviceUID ?? "")
+            guard let curveData = RecipeJSON.encode(curve), var fields = JSONValue.parse(curveData)?.object else { return nil }
+            var eq = audio.eq
+            eq.permissionVerified = false
+            eq.dynamics = OutputDynamicsSettings()
+            eq.plugins = []
+            guard let eqData = RecipeJSON.encode(eq), let settings = JSONValue.parse(eqData) else { return nil }
+            fields["outputSettings"] = settings
+            return JSONValue.object(fields).encoded()
+        case "audio.mic": return RecipeJSON.encode(audio.mic)
+        case "audio.mix": return RecipeJSON.encode(audio.mix)
+        case "audio.outputfx": return RecipeJSON.encode(OutputFXPayload(dynamics: audio.eq.dynamics, plugins: audio.eq.plugins))
+        case "audio.routing": return RecipeJSON.encode(RoutingPayload(inputPin: audio.inputPin, keepAlive: audio.keepAlive))
+        default: return nil
+        }
+    }
+
+    func replacing(_ current: Data, with source: Source, equalizerDevice: String? = nil) -> Data? {
+        if source.kind == .recipe { return section.copying(from: source.data, into: current) }
+        if source.kind == .example {
+            guard var to = RecipeJSON.decode(InputSettings.self, from: current),
+                  let from = RecipeJSON.decode(InputSettings.self, from: source.data) else { return nil }
+            to.rules = from.rules
+            to.hidMappings = from.hidMappings
+            return RecipeJSON.encode(to)
+        }
+        if section.recipePart != "audio" { return source.data }
+        guard var audio = RecipeJSON.decode(AudioSettings.self, from: current) else { return nil }
+        switch key {
+        case "audio.eq":
+            if let settings = JSONValue.parse(source.data)?["outputSettings"]?.encoded(),
+               let eq = RecipeJSON.decode(OutputEQSettings.self, from: settings) {
+                var from = audio
+                from.eq = eq
+                return RecipeJSON.encode(from).flatMap { section.copying(from: $0, into: current) }
+            }
+            guard let curve = RecipeJSON.decode(SystemSoundPreset.self, from: source.data)?.profile
+                    ?? RecipeJSON.decode(EQProfile.self, from: source.data) else { return nil }
+            if let equalizerDevice, audio.eq.profiles[equalizerDevice] != nil { audio.eq.profiles[equalizerDevice] = curve }
+            else { audio.eq.defaultProfile = curve }
+        case "audio.mic":
+            if var curve = RecipeJSON.decode(EQProfile.self, from: source.data) {
+                curve.enabled = audio.mic.eq.enabled
+                audio.mic.eq = curve
+            } else {
+                guard var mic = RecipeJSON.decode(MicSettings.self, from: source.data) else { return nil }
+                if JSONValue.parse(source.data)?["enabled"] == nil {
+                    mic.enabled = audio.mic.enabled
+                    mic.sourceUID = audio.mic.sourceUID
+                }
+                audio.mic = mic
+            }
+        case "audio.mix":
+            guard let mix = RecipeJSON.decode(MixSettings.self, from: source.data) else { return nil }
+            audio.mix = mix
+        case "audio.outputfx":
+            guard let effects = RecipeJSON.decode(OutputFXPayload.self, from: source.data) else { return nil }
+            audio.eq.dynamics = effects.dynamics
+            audio.eq.plugins = effects.plugins
+        case "audio.routing":
+            guard let routing = RecipeJSON.decode(RoutingPayload.self, from: source.data) else { return nil }
+            audio.inputPin = routing.inputPin
+            audio.keepAlive = routing.keepAlive
+        default: return nil
+        }
+        return RecipeJSON.encode(audio)
+    }
+
+    func confirmation(_ source: Source, recipeName: String?, current: Data?, candidate: Data?) -> String {
+        let setting: String
+        switch key {
+        case "input": setting = source.kind == .example ? "key and mouse rules and key mappings" : "keys and mouse settings"
+        case "audio.eq" where source.kind == .curve || RecipeJSON.decode(SystemSoundPreset.self, from: source.data) != nil:
+            setting = "equalizer curve"
+        case "audio.mic" where source.kind == .curve: setting = "microphone equalizer curve"
+        case "audio.mix": setting = "app volumes and mute settings"
+        case "audio.outputfx": setting = "output effects"
+        case "audio.routing": setting = "microphone input and speaker keep-awake settings"
+        default: setting = section.title.lowercased() + " settings"
+        }
+        let destination = recipeName.map { "the \(setting) in “\($0)”" } ?? "the \(setting) on this Mac"
+        var message = "Replaces \(destination)."
+        if key == "input", let old = current.flatMap({ RecipeJSON.decode(InputSettings.self, from: $0) }),
+           let new = candidate.flatMap({ RecipeJSON.decode(InputSettings.self, from: $0) }) {
+            let diff = Self.describeRules(before: old.rules, after: new.rules)
+            if !diff.isEmpty { message += " " + diff }
+        }
+        return message
+    }
+
+    static func describeRules(before: [Rule], after: [Rule]) -> String {
+        var remaining = before
+        var changed = 0
+        var added = 0
+        for rule in after {
+            if let i = remaining.firstIndex(where: { $0.id == rule.id || sameTrigger($0, rule) }) {
+                var old = remaining.remove(at: i)
+                old.id = rule.id
+                if old != rule { changed += 1 }
+            } else { added += 1 }
+        }
+        let removed = remaining.count
+        let updates = [
+            changed == 0 ? nil : "\(changed) \(changed == 1 ? "rule changes" : "rules change")",
+            added == 0 ? nil : "\(added) \(added == 1 ? "rule is added" : "rules are added")",
+            removed == 0 ? nil : "\(removed) \(removed == 1 ? "rule is removed" : "rules are removed")",
+        ].compactMap { $0 }
+        return updates.isEmpty ? "" : RecipeWording.list(updates) + "."
+    }
+
+    private static func sameTrigger(_ lhs: Rule, _ rhs: Rule) -> Bool {
+        lhs.trigger == rhs.trigger && lhs.requiredMods == rhs.requiredMods && lhs.layer == rhs.layer && lhs.scope == rhs.scope
+            && lhs.layouts == rhs.layouts && lhs.keyboardTypes == rhs.keyboardTypes
+    }
+}

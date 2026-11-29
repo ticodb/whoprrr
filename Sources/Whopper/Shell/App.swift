@@ -19,7 +19,6 @@ enum Shared {
     static let backups = BackupController()
     static let saveBar = SaveBarController(store: recipes)
     static let presets = PresetLibrary(recipes: recipes)
-    static let presetActions = PresetActions()
     private static let featuresSurface = FeaturesSurface(features)
     private static let displaySurface = DisplaySurface(model)
     private static var gearTimer: Timer?
@@ -30,7 +29,7 @@ enum Shared {
     /// Every object the views read from the environment.
     static func wrap<V: View>(_ v: V) -> some View {
         v.environmentObject(model).environmentObject(features).environmentObject(audio).environmentObject(windows)
-            .environmentObject(clipboard).environmentObject(input).environmentObject(nav).environmentObject(recipes).environmentObject(saveBar).environmentObject(presets).environmentObject(presetActions)
+            .environmentObject(clipboard).environmentObject(input).environmentObject(nav).environmentObject(recipes).environmentObject(saveBar).environmentObject(presets)
     }
 
     /// The window that hosts the menu-bar drawer (set by the drawer's own view).
@@ -233,11 +232,6 @@ final class MainWindow: NSWindow {
         case "s":
             Shared.saveBar.save()
             return true
-        case "u":
-            if let (surface, entry) = Shared.presetActions.editedPreset(on: Shared.nav.page, in: Shared.presets) {
-                Shared.presetActions.update(entry, on: surface)
-                return true
-            }
         default: break
         }
         return super.performKeyEquivalent(with: event)

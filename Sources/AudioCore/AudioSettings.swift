@@ -14,11 +14,11 @@ public struct AudioSettings: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        inputPin = try c.decode(InputPinPolicy.self, forKey: .inputPin)
-        keepAlive = try c.decode([String: KeepAliveSettings].self, forKey: .keepAlive)
-        eq = try c.decode(OutputEQSettings.self, forKey: .eq)
-        mic = try c.decode(MicSettings.self, forKey: .mic)
-        knownNames = try c.decode([String: String].self, forKey: .knownNames)
+        inputPin = try c.decodeIfPresent(InputPinPolicy.self, forKey: .inputPin) ?? InputPinPolicy(enabled: false, preferredUIDs: [])
+        keepAlive = try c.decodeIfPresent([String: KeepAliveSettings].self, forKey: .keepAlive) ?? [:]
+        eq = try c.decodeIfPresent(OutputEQSettings.self, forKey: .eq) ?? OutputEQSettings()
+        mic = try c.decodeIfPresent(MicSettings.self, forKey: .mic) ?? MicSettings()
+        knownNames = try c.decodeIfPresent([String: String].self, forKey: .knownNames) ?? [:]
         mix = try c.decodeIfPresent(MixSettings.self, forKey: .mix) ?? MixSettings()
     }
 

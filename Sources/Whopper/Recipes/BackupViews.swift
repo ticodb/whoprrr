@@ -20,7 +20,7 @@ struct BackupReviewSheet: View {
                         ForEach(item.contents.recipes) { recipe in Text(recipe.name).tag(Optional(recipe.id)) }
                     }
                 }
-                Text("Saved presets and settings for unrelated gear stay out of the shared setup.")
+                Text("Saved copies and settings for unrelated gear stay out of the shared setup.")
                     .font(Brand.caption).foregroundStyle(.secondary)
             } else {
                 summary(item.contents.summary)
@@ -29,16 +29,16 @@ struct BackupReviewSheet: View {
                         Text("Replaces current data").font(Brand.subheadline.weight(.semibold))
                         if let current = item.current {
                             Text(current.recipes == 0 && current.presets == 0 && current.devices == 0
-                                 ? "This Mac has no recipes, presets or separate device settings. The current app settings will be replaced."
+                                 ? "This Mac has no recipes, saved copies or separate device settings. The current app settings will be replaced."
                                  : "Your \(current.description), along with the current app settings.")
                         } else {
-                            Text("The current recipes, presets and app settings on this Mac.")
+                            Text("The current recipes, saved copies and app settings on this Mac.")
                         }
                         Text("Whoprrr keeps a copy before restoring.")
                     }
                     .font(Brand.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("Includes all recipes, presets and device settings. Opens on any Mac with your key.")
+                    Text("Includes all recipes, saved copies and device settings. Opens on any Mac with your key.")
                         .font(Brand.caption).foregroundStyle(.secondary)
                 }
             }
@@ -71,7 +71,7 @@ struct BackupReviewSheet: View {
     private func summary(_ value: BackupSummary) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 24, verticalSpacing: 6) {
             GridRow { Text("Recipes"); Text(value.recipes.formatted()).gridColumnAlignment(.trailing) }
-            GridRow { Text("Presets"); Text(value.presets.formatted()) }
+            GridRow { Text("Saved copies"); Text(value.presets.formatted()) }
             GridRow { Text("Devices with their own settings"); Text(value.devices.formatted()) }
         }
         .font(Brand.subheadline)

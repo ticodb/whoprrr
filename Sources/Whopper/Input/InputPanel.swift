@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import InputCore
 import LogitechCore
 import WhopperKit
@@ -18,27 +19,22 @@ struct InputPanel: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Keys and mouse", symbol: "keyboard", subtitle: "Remap, transform, layer") {
-                PresetMenu(surface: PresetSurfaces.input(c))
                 Toggle("", isOn: Binding(get: { c.settings.enabled }, set: { c.settings.enabled = $0 })).toggleStyle(.switch).labelsHidden().controlSize(.regular)
             }
+            SectionControls("input")
             statusBanner
             if let report = c.importReport { importCard(report) }
 
             HStack {
                 SectionLabel("Rules")
                 Spacer()
-                Menu {
-                    ForEach(InputPresets.all) { p in Button(p.title) { c.apply(preset: p) } }
-                    Divider()
-                    Button("Import from Karabiner") { c.importKarabiner() }
-                } label: { Text("Presets & import") }
-                    .menuStyle(.button).buttonStyle(.brandQuiet).fixedSize()
+                Button("Import from Karabiner") { c.importKarabiner() }.buttonStyle(.brandQuiet)
                 Button("Add rule") { editing = Rule(trigger: .key(0), tap: .chord(Chord(0))) }.buttonStyle(.brand)
             }
             if c.settings.rules.isEmpty {
                 BrandCard {
                     Text("No rules yet.").font(Brand.display(15, .semibold))
-                    Text("Start from a preset (numpad period, Spanish accents, Caps Lock as Esc/Ctrl…), bring your Karabiner rules over, or add your own.")
+                    Text("Use Copy from for built-in rules, import your Karabiner rules, or add your own.")
                         .font(Brand.caption).foregroundStyle(.secondary)
                 }
             }

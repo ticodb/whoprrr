@@ -22,7 +22,7 @@ struct MixerSection: View {
             $0.hasPlayedAudio
         }.map(\.id))
         return ids.map { id in
-            Row(id: id, name: apps[id]?.name ?? adjusted[id]?.name ?? id, app: apps[id])
+            Row(id: id, name: apps[id]?.name ?? adjusted[id].flatMap { $0.name.isEmpty ? nil : $0.name } ?? "An app that isn’t running", app: apps[id])
         }.sorted {
             if ($0.app == nil) != ($1.app == nil) { return $0.app != nil }
             let order = $0.name.localizedStandardCompare($1.name)
@@ -32,12 +32,8 @@ struct MixerSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                SectionLabel("Mixer")
-                Spacer(minLength: 8)
-                Text("Apps you adjust are saved with the recipe")
-                    .font(Brand.caption).foregroundStyle(.secondary)
-            }
+            SectionLabel("Mixer")
+            SectionControls("audio.mix")
             content
         }
     }

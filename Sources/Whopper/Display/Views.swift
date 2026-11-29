@@ -5,11 +5,12 @@ import DisplayCore
 struct DisplayPanel: View {
     @EnvironmentObject var m: AppModel
     @State private var tab = Tab(rawValue: ProcessInfo.processInfo.environment["SDC_TAB"] ?? "") ?? Tab.control
-    enum Tab: String, CaseIterable { case control = "Control", pattern = "Match", presets = "Presets", learn = "Learn", diagnostics = "Log" }
+    enum Tab: String, CaseIterable { case control = "Control", pattern = "Match", presets = "Saved copies", learn = "Learn", diagnostics = "Log" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            SectionControls("display")
             Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden()
             Group {
@@ -269,7 +270,7 @@ struct AutoMatchBox: View {
             if m.lastReport != nil, !m.matching, !m.matchLog.isEmpty {
                 HStack {
                     Button("Undo (restore earlier values)") { m.restoreLast() }.disabled(m.busy)
-                    Text("Then save the result from the Presets tab.").font(Brand.caption2).foregroundStyle(.secondary)
+                    Text("Then choose Save a copy to reuse.").font(Brand.caption2).foregroundStyle(.secondary)
                 }
             }
         }
@@ -280,23 +281,12 @@ struct AutoMatchBox: View {
 
 struct PresetsTab: View {
     @EnvironmentObject var m: AppModel
-    @State private var name = ""
-    @State private var notes = ""
     @State private var preview: Preset?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let e = m.presetError { Text(e).font(Brand.caption).foregroundStyle(.red) }
-            if m.target == nil { Text("Select a display to save or apply presets.").font(Brand.callout).foregroundStyle(.secondary) }
-
-            GroupBox("Save current settings") {
-                VStack(alignment: .leading) {
-                    TextField("Preset name", text: $name).textFieldStyle(.roundedBorder)
-                    TextField("Notes (e.g. OSD color tone, gamma)", text: $notes).textFieldStyle(.roundedBorder)
-                    Button("Save snapshot") { m.savePreset(name: name.isEmpty ? "Untitled" : name, notes: notes); name = ""; notes = "" }
-                        .disabled(!m.controlsEnabled || m.busy)
-                }
-            }
+            if m.target == nil { Text("Select a display to see its saved copies.").font(Brand.callout).foregroundStyle(.secondary) }
 
             ForEach(m.presetsForSelected()) { p in
                 VStack(alignment: .leading, spacing: 4) {
@@ -317,7 +307,6 @@ struct PresetsTab: View {
                                     .font(Brand.caption2).foregroundStyle(.secondary)
                             }
                         }
-                        Button("Apply to display") { m.apply(p) }.disabled(!m.controlsEnabled || m.busy)
                     }
                 }
                 Divider()

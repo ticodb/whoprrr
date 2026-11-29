@@ -127,52 +127,50 @@ private struct RecipeChangesPopover: View {
     @State private var problem: String?
 
     var body: some View {
-        if let active = recipes.active {
-            VStack(alignment: .leading, spacing: 10) {
-                if bar.saveFailed {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Could not save to \(active.name)").font(Brand.subheadline.weight(.semibold))
-                        Text("Your changes are still live. Check that Whoprrr can write to the recipes file.")
-                            .font(Brand.caption).foregroundStyle(.secondary)
-                        Button("Try again") { bar.save() }.buttonStyle(.brandQuiet)
-                    }
-                    .foregroundStyle(StatusChip.Tone.bad.text)
+        VStack(alignment: .leading, spacing: 10) {
+            if let active = recipes.active, bar.saveFailed {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Could not save to \(active.name)").font(Brand.subheadline.weight(.semibold))
+                    Text("Your changes are still live. Check that Whoprrr can write to the recipes file.")
+                        .font(Brand.caption).foregroundStyle(.secondary)
+                    Button("Try again") { bar.save() }.buttonStyle(.brandQuiet)
                 }
-                if let confirmation = bar.confirmation, confirmation.canUndo {
-                    HStack {
-                        Text(confirmation.message).font(Brand.subheadline)
-                        Spacer()
-                        Button("Undo") { bar.undoSave() }.buttonStyle(.brandQuiet)
-                    }
-                }
-                if !bar.changedSections.isEmpty {
-                    Text("Changed since you opened the window")
-                        .font(Brand.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                    ViewThatFits(in: .vertical) {
-                        rows(active)
-                        ScrollView { rows(active) }.frame(height: 300)
-                    }
-                    if let name {
-                        TextField("Recipe name", text: Binding(get: { nameValue }, set: { self.name = $0 }))
-                            .textFieldStyle(.roundedBorder)
-                        if let problem { Text(problem).font(Brand.caption).foregroundStyle(StatusChip.Tone.bad.text) }
-                        HStack {
-                            Spacer()
-                            Button("Cancel") { self.name = nil; problem = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
-                            Button("Save") {
-                                if bar.saveAsNew(name: name.trimmingCharacters(in: .whitespacesAndNewlines)) { dismiss() }
-                                else { problem = bar.problem; bar.problem = nil }
-                            }
-                            .buttonStyle(.brand).keyboardShortcut(.defaultAction)
-                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    } else {
-                        Button("Make this a new recipe") { name = recipes.suggestedCopyName(of: active.id) }.buttonStyle(.brandPlain)
-                    }
+                .foregroundStyle(StatusChip.Tone.bad.text)
+            }
+            if let confirmation = bar.confirmation, confirmation.canUndo {
+                HStack {
+                    Text(confirmation.message).font(Brand.subheadline)
+                    Spacer()
+                    Button(confirmation.undoTitle) { bar.undoSave() }.buttonStyle(.brandQuiet)
                 }
             }
-            .padding(14).frame(width: 360)
+            if let active = recipes.active, !bar.changedSections.isEmpty {
+                Text("Changed since you opened the window")
+                    .font(Brand.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                ViewThatFits(in: .vertical) {
+                    rows(active)
+                    ScrollView { rows(active) }.frame(height: 300)
+                }
+                if let name {
+                    TextField("Recipe name", text: Binding(get: { nameValue }, set: { self.name = $0 }))
+                        .textFieldStyle(.roundedBorder)
+                    if let problem { Text(problem).font(Brand.caption).foregroundStyle(StatusChip.Tone.bad.text) }
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { self.name = nil; problem = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                        Button("Save") {
+                            if bar.saveAsNew(name: name.trimmingCharacters(in: .whitespacesAndNewlines)) { dismiss() }
+                            else { problem = bar.problem; bar.problem = nil }
+                        }
+                        .buttonStyle(.brand).keyboardShortcut(.defaultAction)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } else {
+                    Button("Make this a new recipe") { name = recipes.suggestedCopyName(of: active.id) }.buttonStyle(.brandPlain)
+                }
+            }
         }
+        .padding(14).frame(width: 360)
     }
 
     private var nameValue: String { name ?? "" }

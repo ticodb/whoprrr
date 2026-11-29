@@ -263,6 +263,11 @@ public final class PresetLibrary: ObservableObject {
     }
 
     @discardableResult
+    public func saveCopy(_ name: String, data: Data, for surface: String) -> Bool {
+        change { _ = $0.save(name, data: data, for: surface, replacing: false) }
+    }
+
+    @discardableResult
     public func saveNew(_ name: String, data: Data, at location: PresetLocation) -> Bool {
         create(name, data: data, at: location) != nil
     }

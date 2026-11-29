@@ -13,11 +13,11 @@ struct BackupSummary: Equatable {
     let devices: Int
 
     var description: String {
-        "\(count(recipes, "recipe")), \(count(presets, "preset")) and settings for \(count(devices, "device"))"
+        "\(count(recipes, "recipe")), \(count(presets, "saved copy", plural: "saved copies")) and settings for \(count(devices, "device"))"
     }
 
-    private func count(_ number: Int, _ singular: String) -> String {
-        "\(number) \(singular)" + (number == 1 ? "" : "s")
+    private func count(_ number: Int, _ singular: String, plural: String? = nil) -> String {
+        "\(number) \(number == 1 ? singular : plural ?? singular + "s")"
     }
 }
 
