@@ -271,7 +271,10 @@ final class SharedSetupFitTests: XCTestCase {
         XCTAssertEqual(RecipeJSON.decode(AudioSettings.self, from: on.recipe.sections["audio"]!)?.eq.plugins.map(\.name), ["Pro-Q 3"])
         XCTAssertEqual(RecipeJSON.decode(WindowSettings.self, from: on.recipe.sections["windows"]!)?.gap, 20, "the person's own edit stays")
         XCTAssertFalse(on.recipe.skipped.contains { $0.id == "audio.plugins" })
-        XCTAssertEqual(on.recipe.authorsOriginal, r.authorsOriginal)
+        XCTAssertEqual(on.recipe.authorsOriginal?.setup, r.authorsOriginal?.setup)
+        XCTAssertEqual(on.recipe.authorsOriginal?.fittedSections["audio"], on.recipe.sections["audio"])
+        XCTAssertEqual(on.recipe.authorsOriginal?.fittedSections["windows"], r.authorsOriginal?.fittedSections["windows"])
+        XCTAssertNotEqual(on.recipe.authorsOriginal?.fittedSections["windows"], on.recipe.sections["windows"])
         XCTAssertNil(SharedSetupFit.switchOn("audio.plugins", in: on.recipe, for: installed), "it is no longer skipped")
     }
 

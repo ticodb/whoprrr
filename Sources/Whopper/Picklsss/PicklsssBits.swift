@@ -153,10 +153,13 @@ struct NoticesBar: View {
                 .foregroundStyle(isUpdate ? Brand.accentText : StatusChip.Tone.warn.color)
             VStack(alignment: .leading, spacing: 6) {
                 Text(n.message.isEmpty ? n.title : n.message).font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
+                if isUpdate, let id = c.state.take(for: n.picklsssId)?.recipeID, c.recipes.hasChangedTakenCopy(id) {
+                    Text("You changed your copy since you took it").font(Brand.caption).foregroundStyle(.secondary)
+                }
                 if isUpdate, !n.note.isEmpty { Text("“\(n.note)”").font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 HStack(spacing: 8) {
                     if isUpdate {
-                        Button("See the update") { Task { await c.seeUpdate(n) } }.buttonStyle(.brand)
+                        Button("See update") { Task { await c.seeUpdate(n) } }.buttonStyle(.brand)
                         Button("Skip") { c.dismissNotice(n.id) }.buttonStyle(.brandQuiet)
                     } else {
                         if c.canPutBack(n) { Button("Put back") { confirming = n }.buttonStyle(.brand) }

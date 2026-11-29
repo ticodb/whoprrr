@@ -162,7 +162,7 @@ enum Shared {
     private static var checkPending = false
     private static func watchSettingsForSaveBar() {
         let ping: () -> Void = {
-            guard !recipes.isCapturing, !checkPending else { return }
+            guard !recipes.isCapturing, !recipes.isReplacingSettings, !checkPending else { return }
             checkPending = true
             DispatchQueue.main.async { checkPending = false; saveBar.settingsDidChange() }
         }

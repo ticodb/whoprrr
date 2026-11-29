@@ -174,13 +174,18 @@ struct RecipesView: View {
     }
 
     /// A line that was switched off for this Mac (a plugin was missing, a permission denied) switched on later.
-    private func switchOn(_ l: SkippedLine, in r: Recipe) {
+    private func switchOn(_ l: SkippedLine, in selected: Recipe) {
+        guard Shared.saveBar.flush(), let r = recipes.recipe(selected.id) else { return }
+        let changed = recipes.hasChangedTakenCopy(r.id)
         let env = picklsss.receiverEnvironment()
         guard let out = SharedSetupFit.switchOn(l.id, in: r, for: env) else {
             recipes.notice = "“\(l.title)” cannot be switched on yet: \(l.reason)"; return
         }
-        recipes.replaceTaken(out.recipe)
-        if recipes.activeID == r.id, !recipes.isModified(r.id) { recipes.apply(r.id) }
+        guard recipes.replaceTaken(out.recipe) else {
+            recipes.notice = "Could not save the recipe."
+            return
+        }
+        if recipes.activeID == r.id, !changed { recipes.apply(r.id) }
         recipes.notice = "Switched on: \(l.title)."
     }
 
@@ -285,6 +290,7 @@ struct NewRecipeSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet)
                 Button("Save recipe") {
+                    guard Shared.saveBar.flush() else { return }
                     recipes.create(name: name.trimmingCharacters(in: .whitespaces), symbol: symbol, includes: includes,
                                    devices: connected.filter { gear.contains($0.id) }, autoApply: auto && !gear.isEmpty)
                     dismiss()

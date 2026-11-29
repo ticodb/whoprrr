@@ -191,6 +191,83 @@ final class AutosaveTests: RecipeHarnessCase {
     }
 }
 
+final class AutosaveReplacementTests: RecipeHarnessCase {
+    func testSwitchFlushesFirstAndFailedApplyDoesNotWriteBack() {
+        let h = harness()
+        let desk = h.store.create(name: "Desk", symbol: "house", includes: ["audio", "windows"], devices: [], autoApply: false)
+        h.audio.value = "road"
+        h.windows.value = "road windows"
+        let road = h.store.create(name: "Road", symbol: "car", includes: ["audio", "windows"], devices: [], autoApply: false)
+        h.store.apply(desk.id)
+        h.audio.value = "desk bass"
+        h.bar.settingsDidChange()
+        h.windows.failApply = true
+        XCTAssertEqual(h.store.apply(road.id), ["Windows"])
+        XCTAssertTrue(h.bar.changedSections.isEmpty)
+        h.audio.value = "road bass"
+        h.bar.settingsDidChange()
+        h.sched.advance(2)
+        XCTAssertEqual(h.store.recipe(desk.id)?.sections["audio"], RecipeStore.sections(["audio": "desk bass"])["audio"])
+        XCTAssertEqual(h.store.recipe(road.id)?.sections["windows"], road.sections["windows"])
+        XCTAssertEqual(h.store.recipe(road.id)?.sections["audio"], RecipeStore.sections(["audio": "road bass"])["audio"])
+        XCTAssertTrue(h.store.apply(road.id).contains("Windows"))
+        XCTAssertTrue(h.bar.changedSections.isEmpty)
+    }
+
+    func testGoingBackAndAuthorsOriginalDoNotScheduleAnotherSave() {
+        let h = harness()
+        let original = RecipeStore.sections(["audio": "author"])
+        var taken = Recipe(name: "Taken", symbol: "house", devices: [], sections: original, autoApply: false)
+        taken.authorsOriginal = AuthorsOriginal(title: "Taken", madeBy: nil, setup: Data(), fittedSections: original, takenAt: clock)
+        h.store.addTaken(taken)
+        h.store.apply(taken.id)
+        h.audio.value = "mine"
+        h.bar.settingsDidChange()
+        h.sched.advance(2)
+        XCTAssertTrue(h.store.hasChangedTakenCopy(taken.id))
+        XCTAssertFalse(h.store.isModified(taken.id))
+        XCTAssertEqual(h.store.goBack(taken.id), [])
+        XCTAssertFalse(h.store.hasChangedTakenCopy(taken.id))
+        XCTAssertEqual(h.store.goBack(taken.id), [])
+        XCTAssertEqual(h.store.goToAuthorsOriginal(taken.id), [])
+        h.bar.settingsDidChange()
+        h.sched.advance(10)
+        XCTAssertEqual(h.store.active?.sections, original)
+        XCTAssertEqual(h.store.active?.previous?.sections, RecipeStore.sections(["audio": "mine"]))
+    }
+
+    func testRestoringBeforeTakeDeactivatesADifferentRecipeAndKeepsItsSavedEdits() {
+        let h = harness()
+        let taken = h.store.create(name: "Taken", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
+        h.audio.value = "desk"
+        let desk = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
+        h.audio.value = "desk bass"
+        h.bar.settingsDidChange()
+        XCTAssertTrue(h.store.restoreBeforeTake(RecipeStore.sections(["audio": "before take"]), removing: taken.id))
+        h.bar.settingsDidChange()
+        h.sched.advance(2)
+        XCTAssertNil(h.store.activeID)
+        XCTAssertNil(h.store.recipe(taken.id))
+        XCTAssertEqual(h.audio.value, "before take")
+        XCTAssertEqual(h.store.recipe(desk.id)?.sections, RecipeStore.sections(["audio": "desk bass"]))
+    }
+
+    func testBackupReplacementEstablishesACheckpointWithoutSavingTheRestoredSettings() {
+        let h = harness()
+        let desk = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
+        h.audio.value = "edit before restore"
+        h.bar.settingsDidChange()
+        XCTAssertTrue(h.store.replaceLiveSettings {
+            h.audio.value = "restored"
+            h.bar.settingsDidChange()
+        })
+        h.bar.settingsDidChange()
+        h.sched.advance(2)
+        XCTAssertTrue(h.bar.changedSections.isEmpty)
+        XCTAssertEqual(h.store.recipe(desk.id)?.sections, RecipeStore.sections(["audio": "edit before restore"]))
+    }
+}
+
 // MARK: Previous version
 
 final class PreviousVersionTests: RecipeHarnessCase {

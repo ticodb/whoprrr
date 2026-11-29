@@ -36,7 +36,7 @@ struct WelcomeView: View {
                 case "plan": step = .plan
                 case "applied", "undone":
                     guard let plan else { return }
-                    let a = Starter.apply(plan, accepted: accepted)
+                    guard let a = Starter.apply(plan, accepted: accepted) else { return }
                     if want == "undone" { Starter.undo(a); step = .plan } else { applied = a; step = .applied }
                 default: step = .found
                 }
@@ -108,7 +108,7 @@ struct WelcomeView: View {
                 }
                 offList(plan)
                 HStack(spacing: 8) {
-                    Button("Apply \(plan.name)") { applied = Starter.apply(plan, accepted: accepted); step = .applied }.buttonStyle(.brand)
+                    Button("Apply \(plan.name)") { if let result = Starter.apply(plan, accepted: accepted) { applied = result; step = .applied } }.buttonStyle(.brand)
                     Button("Not now") { nav.page = .recipes }.buttonStyle(.brandQuiet)
                 }
             }

@@ -166,20 +166,24 @@ final class BackupController: ObservableObject {
             return
         }
         do {
-            try Self.recoverInterruptedRestore()
-            let current = try capture(keyID)
-            let stamp = Date.now.ISO8601Format().replacingOccurrences(of: ":", with: "-")
-            let recovery = Self.directory.appendingPathComponent("Backup Recovery", isDirectory: true)
-                .appendingPathComponent("Before restore \(stamp) \(UUID().uuidString).\(WhopperBackup.fileExtension)")
-            try Self.files.restore(item.contents.backup, keeping: current, at: recovery)
-            Shared.audio.reloadAfterBackup()
-            Shared.input.reloadAfterBackup()
-            Shared.windows.reloadAfterBackup()
-            Shared.clipboard.reloadAfterBackup()
-            Shared.model.reloadAfterBackup()
-            Shared.recipes.reloadAfterBackup()
-            Shared.presets.reloadAfterBackup(recipes: Shared.recipes)
-            Shared.saveBar.reloadDraft()
+            guard try Shared.recipes.replaceLiveSettings({
+                try Self.recoverInterruptedRestore()
+                let current = try capture(keyID)
+                let stamp = Date.now.ISO8601Format().replacingOccurrences(of: ":", with: "-")
+                let recovery = Self.directory.appendingPathComponent("Backup Recovery", isDirectory: true)
+                    .appendingPathComponent("Before restore \(stamp) \(UUID().uuidString).\(WhopperBackup.fileExtension)")
+                try Self.files.restore(item.contents.backup, keeping: current, at: recovery)
+                Shared.audio.reloadAfterBackup()
+                Shared.input.reloadAfterBackup()
+                Shared.windows.reloadAfterBackup()
+                Shared.clipboard.reloadAfterBackup()
+                Shared.model.reloadAfterBackup()
+                Shared.recipes.reloadAfterBackup()
+                Shared.presets.reloadAfterBackup(recipes: Shared.recipes)
+            }) else {
+                problem = .message("Could not save the current recipe. Try saving it again before restoring.")
+                return
+            }
             PicklsssController.shared.recomputeNotices()
             status = "Restored \(item.contents.summary.description). The prior settings are in Backup Recovery."
         } catch { show(error) }

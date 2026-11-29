@@ -51,7 +51,15 @@ enum GearScanner {
 enum Starter {
     struct Applied { var recipeID: UUID; var name: String; fileprivate var backup: [String: Data] }
 
-    static func apply(_ plan: StarterPlan, accepted: Set<String>, firstSetup: Bool = false, name: String? = nil) -> Applied {
+    static func apply(_ plan: StarterPlan, accepted: Set<String>, firstSetup: Bool = false, name: String? = nil) -> Applied? {
+        var applied: Applied?
+        Shared.recipes.replaceLiveSettings {
+            applied = applyPlan(plan, accepted: accepted, firstSetup: firstSetup, name: name)
+        }
+        return applied
+    }
+
+    private static func applyPlan(_ plan: StarterPlan, accepted: Set<String>, firstSetup: Bool, name: String?) -> Applied {
         let recipes = Shared.recipes
         let backup = recipes.snapshot(recipes.surfaceKeys)
         let lines = plan.lines.filter { accepted.contains($0.id) }
@@ -106,8 +114,7 @@ enum Starter {
 
     /// Removes the starter recipe and restores every setting it changed.
     static func undo(_ a: Applied) {
-        Shared.recipes.delete(a.recipeID)
-        Shared.recipes.restore(a.backup)
+        Shared.recipes.restoreBeforeTake(a.backup, removing: a.recipeID)
     }
 }
 

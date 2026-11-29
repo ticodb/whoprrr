@@ -209,6 +209,18 @@ public enum SharedSetupFit {
         }
         for (k, v) in sections where recipe.sections[k] != nil || k == Merger.sectionKey(line.part) { out.sections[k] = v.encoded() }
         if let display { out.sections["display"] = JSONValue.object(["preset": .string(display.name)]).encoded() }
+        // Fit the same line into the comparison baseline without absorbing the taker's other edits.
+        var originalEnv = env
+        originalEnv.sections.merge(orig.fittedSections) { _, original in original }
+        let key = Merger.sectionKey(line.part)
+        var originalSections = Merger.base(originalEnv, parts: setup.parts)
+        var originalDisplay: DisplayPresetRequest?
+        Merger.apply(line, setup, plan.matches, originalEnv, into: &originalSections, display: &originalDisplay)
+        if let originalDisplay {
+            out.authorsOriginal?.fittedSections["display"] = JSONValue.object(["preset": .string(originalDisplay.name)]).encoded()
+        } else if let original = originalSections[key], out.sections[key] != nil {
+            out.authorsOriginal?.fittedSections[key] = original.encoded()
+        }
         out.skippedLines = recipe.skipped.filter { $0.id != lineID }
         return SharedSetupFitResult(recipe: out, plan: plan, displayPreset: display)
     }
