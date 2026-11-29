@@ -227,7 +227,7 @@ struct TakeDownSheet: View {
             HStack {
                 Spacer()
                 Button("Keep it") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
-                Button(busy ? "Taking it down…" : "Take it down") {
+                Button(busy ? "Taking it down" : "Take it down") {
                     busy = true
                     Task {
                         do { try await c.takeDown(card.id); done(); dismiss() }

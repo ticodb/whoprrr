@@ -125,17 +125,17 @@ struct RecipesView: View {
         let newGear = recipe.newGear(connected: connected)
         return VStack(alignment: .leading, spacing: 10) {
             BrandCard {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        SectionLabel("Gear")
-                        if recipe.devices.isEmpty { Text("Not tied to any gear").font(Brand.caption) }
-                        FlowChips(items: recipe.devices.map { ($0.symbol, $0.name, gear.present.contains($0)) })
-                    }
+                VStack(alignment: .leading, spacing: 5) {
+                    SectionLabel("Gear")
+                    if recipe.devices.isEmpty { Text("Not tied to any gear").font(Brand.caption) }
+                    FlowChips(items: recipe.devices.map { ($0.symbol, $0.name, gear.present.contains($0)) })
                 }
                 if !newGear.isEmpty {
                     HStack {
-                        Text("New gear: \(RecipeWording.list(newGear.map(\.name)))")
+                        let names = RecipeWording.list(newGear.map(\.name))
+                        Text("Newly connected · \(names)")
                             .font(Brand.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .help(names)
                         Spacer()
                         Button("Update gear") { recipes.setDevices(recipe.id, connected) }.buttonStyle(.brandQuiet)
                             .help("Use the gear connected now")

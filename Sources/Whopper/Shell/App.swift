@@ -73,7 +73,7 @@ enum Shared {
         let drawer = drawerFrame()          // read before activating: activating can close the drawer
         let wasVisible = window?.isVisible == true
         let movesSpace = wasVisible && window?.isOnActiveSpace == false
-        if drawer != nil {
+        if activate || drawer != nil {
             nav.drawerOpen = false
             nav.returnToOverview()
             drawerWindow?.orderOut(nil)
