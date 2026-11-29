@@ -162,7 +162,7 @@ struct PresetSurface {
 struct MicPresetPayload: Codable {
     var gainDB: Double, highPassEnabled: Bool, highPassHz: Double, eq: EQProfile, gate: GateSettings, compressor: CompressorSettings, plugins: [PluginSlot]
 }
-private struct SystemSoundPreset: Codable {
+struct SystemSoundPreset: Codable {
     var profile: EQProfile
     var mix: MixSettings
 }
@@ -172,7 +172,7 @@ struct RoutingPayload: Codable { var inputPin: InputPinPolicy; var keepAlive: [S
 
 @MainActor
 enum PresetSurfaces {
-    private static let factoryEQ = EQProfile.presets.compactMap { preset in
+    static let factoryEQ = EQProfile.presets.compactMap { preset in
         RecipeJSON.encode(preset.profile).map { FactoryPreset(id: preset.name, name: preset.name, data: $0) }
     }
 
@@ -307,10 +307,10 @@ enum SaveBarSurfaces {
                 $1.inputPin = $0.inputPin
                 $1.keepAlive = $0.keepAlive
             },
-            SaveBarSection(id: "input", title: "Keys"),
+            SaveBarSection(id: "input", title: "Keys and mouse"),
             SaveBarSection(id: "windows", title: "Windows"),
             SaveBarSection(id: "clipboard", title: "Clipboard"),
-            SaveBarSection(id: "display", title: "Display preset", isRecipeValue: DisplaySurface.isRecipeValue,
+            SaveBarSection(id: "display", title: "Display", isRecipeValue: DisplaySurface.isRecipeValue,
                            hasCheckpointValue: { data in
                                DisplaySurface.isRecipeValue(data) ||
                                    RecipeJSON.decode(AppModel.DisplayCheckpoint.self, from: data)?.values.isEmpty == false

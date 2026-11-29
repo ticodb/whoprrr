@@ -16,7 +16,6 @@ struct MainWindowView: View {
     @EnvironmentObject var recipes: RecipeStore
     @EnvironmentObject private var saveBar: SaveBarController
     @ObservedObject private var setup = SetupController.shared
-    @EnvironmentObject private var presetActions: PresetActions
     @ObservedObject private var license = LicenseController.shared
     @ObservedObject private var backups = Shared.backups
     @ObservedObject private var picklsss = PicklsssController.shared
@@ -85,12 +84,6 @@ struct MainWindowView: View {
             if case .message(let text) = backups.problem { Text(text) }
             if backups.problem == .picklsssNeeded { Text("Taking a setup from a backup made with another key needs Picklsss.") }
         }
-        .alert("Presets", isPresented: Binding(get: { presentsSheets && presetActions.problem != nil },
-                                              set: { if presentsSheets, !$0 { presetActions.problem = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(presetActions.problem ?? "")
-        }
         .alert("Could not finish", isPresented: Binding(get: { presentsSheets && saveBar.problem != nil },
                                                       set: { if presentsSheets, !$0 { saveBar.problem = nil } })) {
             Button("OK", role: .cancel) {}
@@ -112,7 +105,8 @@ struct MainWindowView: View {
             }
             .padding(.bottom, 14)
             row(.recipes, symbol: "fork.knife", title: "Recipes")
-            row(.picklsss, symbol: "books.vertical", title: "Picklsss", caption: "shared setups").padding(.bottom, 8)
+            row(.picklsss, symbol: "books.vertical", title: "Picklsss", caption: "shared setups")
+            row(.backups, symbol: "archivebox", title: "Backups").padding(.bottom, 8)
             SectionLabel("Features").padding(.leading, 10).padding(.bottom, 2)
             ForEach(features.enabledInOrder) { f in row(.feature(f), symbol: f.symbol, title: f.shortTitle) }
             Spacer(minLength: 12)

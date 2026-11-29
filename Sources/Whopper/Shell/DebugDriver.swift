@@ -14,7 +14,6 @@ import WhopperKit
 enum DebugDriver {
     private static var env: [String: String] { ProcessInfo.processInfo.environment }
     private static var log: FileHandle?
-    private static var presetPreview: (key: String, managing: Bool, more: String)?
 
     static func startIfRequested() {
         guard let path = env["WHOPRRR_SCRIPT"], let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
@@ -56,7 +55,9 @@ enum DebugDriver {
         case "window": Shared.showWindow()   // the real window, with its title bar
         case "recipe-save-seed":
             Shared.nav.page = .feature(.windows)
-            _ = Shared.recipes.create(name: "Home Office", symbol: "house", includes: ["windows"], devices: [], autoApply: false)
+            let parts = Set(s["parts"] as? [String] ?? ["windows"])
+            let recipeName = s["name"] as? String ?? "Home Office"
+            _ = Shared.recipes.create(name: recipeName, symbol: "house", includes: parts, devices: [], autoApply: false)
         case "recipe-save-change":
             Shared.windows.settings.gap = s["gap"] as? Double ?? 18
             Shared.saveBar.settingsDidChange()
@@ -95,17 +96,9 @@ enum DebugDriver {
                 Shared.presets.saveNew("Sony XM4", data: data, at: surface.location)
             }
             _ = Shared.recipes.create(name: "Home Office", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
-        case "preset-menu-open": presetPreview = (str("key"), false, "")
-        case "preset-manage-open": presetPreview = (str("key"), true, str("more"))
-        case "preset-preview-close": presetPreview = nil
         case "preset-change-eq":
             Shared.audio.eqProfile.preampDB = s["preamp"] as? Double ?? -2
             Shared.saveBar.settingsDidChange()
-        case "preset-update":
-            if let surface = PresetSurfaces.surface(str("key")), let entry = surface.groups(in: Shared.presets).inUse {
-                Shared.presetActions.update(entry, on: surface)
-                emit("preset update: \(Shared.saveBar.confirmation?.message ?? "-")")
-            }
         case "preset-undo":
             Shared.saveBar.undoSave()
             emit("preset undo: preamp=\(Shared.audio.eqProfile.preampDB)")
@@ -181,6 +174,10 @@ enum DebugDriver {
             if let n = c.notices.first(where: { $0.kind == .removed }) { emit("put-back-notice: can=\(c.canPutBack(n))"); if c.canPutBack(n) { c.putBack(n) }; emit("recipes=\(c.recipes.recipes.map(\.name))") }
         case "mine": c.route = .mine; Shared.nav.page = .picklsss; await c.refreshMine(); emit("mine: \(c.mine?.picklsss.map { "\($0.title):\($0.state ?? "?")" } ?? []) failure=\(String(describing: c.mineFailure))")
         case "share-open":
+            if let section = SharedSection(rawValue: str("section")) {
+                ShareSession.startSharing(section, controller: c)
+                return
+            }
             guard let r = c.recipes.recipes.first(where: { $0.name == str("recipe") }) else { emit("share-open: no recipe"); return }
             let mode: ShareSession.Mode = str("mode") == "file" ? .file : .share
             c.sharing = ShareSession(controller: c, recipe: r, mode: mode)
@@ -277,16 +274,6 @@ enum DebugDriver {
                 }
             }
         write(Shared.wrap(page).tint(Brand.violetBright), name, 680 + 56, nil)
-        if let preview = presetPreview, let surface = PresetSurfaces.surface(preview.key) {
-            let groups = surface.groups(in: Shared.presets)
-            if preview.managing {
-                let more = (groups.yours + groups.builtIn).first { $0.name == preview.more }?.id
-                write(Shared.wrap(ManagePresetsView(surface: surface, previewActionsFor: more, renderAllRows: true)), "\(name)-sheet", 480, nil)
-            } else {
-                let picker = PresetPickerContents(surface: surface, groups: groups, close: {}, saveNew: {}, manage: {}, renderAllRows: true)
-                write(Shared.wrap(picker), "\(name)-menu", 268, nil)
-            }
-        }
         if let t = c.take, t.askCount { write(Shared.wrap(CountSheet(s: t)).padding(20), "\(name)-sheet", 560, nil) }
         if let sh = c.sharing { write(Shared.wrap(ShareFlowView(s: sh).content), "\(name)-share", 560, nil) }
     }

@@ -40,6 +40,10 @@ struct PicklsssView: View {
         Picker("Show", selection: $c.tab) {
             ForEach(PicklsssController.BrowseTab.allCases) { Text($0.rawValue).tag($0) }
         }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
+        ViewThatFits(in: .horizontal) {
+            kindPicker.pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
+            kindPicker.pickerStyle(.menu)
+        }
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Search by title, cook or gear", text: $c.search).textFieldStyle(.plain).font(Brand.body).onSubmit { Task { await c.loadShelf() } }
@@ -62,10 +66,9 @@ struct PicklsssView: View {
             }
         } else if c.loading && !c.loadedOnce {
             BrandCard { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking at the shelf…").font(Brand.subheadline).foregroundStyle(.secondary) } }
-        } else if c.cards.isEmpty && c.loadedOnce {
-            emptyShelf
         } else {
             let r = c.ranked
+            if r.fitting.isEmpty && r.others.isEmpty && c.loadedOnce { emptyShelf }
             ForEach(r.fitting) { card($0, dim: false) }
             if !r.others.isEmpty {
                 SectionLabel("Made for other gear").padding(.top, 6)
@@ -73,26 +76,37 @@ struct PicklsssView: View {
                 ForEach(r.others) { card($0, dim: true) }
             }
             if c.nextCursor != nil {
-                Button(c.loading ? "Loading…" : "Show more") { Task { await c.loadMore() } }.buttonStyle(.brandQuiet).disabled(c.loading)
+                Button(c.loading ? "Loading" : "Show more") { Task { await c.loadMore() } }.buttonStyle(.brandQuiet).disabled(c.loading)
             }
         }
         Text("Looking is free. Taking a picklsss puts someone else’s setup on your Mac, fitted to your gear; you review every change before anything happens, and one button puts everything back.")
             .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
+    private var kindPicker: some View {
+        Picker("Kind", selection: $c.kind) {
+            ForEach(ShelfKind.allCases) { Text($0.rawValue).tag($0) }
+        }
+    }
+
     private var emptyShelf: some View {
         BrandCard {
-            Text(c.search.isEmpty ? "Nothing on the shelf yet" : "Nothing matches “\(c.search)”").font(Brand.display(15, .semibold))
-            Text(c.search.isEmpty
-                 ? "Be the first: open one of your recipes’ menus under Recipes and choose “Share as a picklsss…”. You see exactly what would be sent before anything leaves your Mac."
-                 : "Try fewer words, or a model name such as “Shure MV7”.")
-                .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if !c.search.isEmpty { Button("Clear the search") { c.search = ""; Task { await c.loadShelf() } }.buttonStyle(.brandQuiet) }
+            if c.kind != .everything {
+                Text(c.nextCursor == nil ? "No matches in \(c.kind.rawValue)" : "No matches on this page").font(Brand.display(15, .semibold))
+                Button("Show everything") { c.kind = .everything }.buttonStyle(.brandQuiet)
+            } else if c.search.isEmpty {
+                Text("Nothing on the shelf yet").font(Brand.display(15, .semibold))
+                Text("Share a recipe or a section to get started.").font(Brand.subheadline).foregroundStyle(.secondary)
+            } else {
+                Text("Nothing matches “\(c.search)”").font(Brand.display(15, .semibold))
+                Button("Clear the search") { c.search = ""; Task { await c.loadShelf() } }.buttonStyle(.brandQuiet)
+            }
         }
     }
 
     private func card(_ r: ShelfRanking.Ranked, dim: Bool) -> some View {
         let k = r.card
+        let section = SharedSection.onlyPart(k.parts)
         let tone: StatusChip.Tone = r.summary.tone == .good ? .good : r.summary.tone == .maybe ? .warn : .neutral
         return Button { Task { await c.open(k) } } label: {
             HStack(alignment: .top, spacing: 12) {
@@ -106,7 +120,7 @@ struct PicklsssView: View {
                     }
                     Text("\(PicklsssWords.cookLine(k.cook)) · \(PicklsssWords.keeps(k.keeps)) · \(PicklsssWords.kitchenDays(k.cook.kitchenDays))")
                         .font(Brand.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
-                    Text(PicklsssWords.partList(k.parts)).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(section.map { $0 == .audio ? "Audio and equalizer" : $0.title } ?? PicklsssWords.partList(k.parts)).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
                     if !k.line.isEmpty { Text(k.line).font(Brand.caption).lineLimit(2).multilineTextAlignment(.leading) }
                     if !k.gear.isEmpty { GearTags(gear: k.gear, fits: r.summary.perItem) }
                 }

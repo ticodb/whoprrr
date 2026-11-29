@@ -328,7 +328,7 @@ final class AudioModel: ObservableObject {
 
     // MARK: Intent helpers for the view
 
-    func name(for uid: String) -> String { settings.knownNames[uid] ?? uid }
+    func name(for uid: String) -> String { settings.knownNames[uid] ?? "Audio device" }
 
     var pinnedUID: String? { settings.inputPin.preferredUIDs.first }
     func enableMic(_ on: Bool) {

@@ -15,8 +15,11 @@ struct TakeFlowView: View {
             case .detail: DetailStep(s: s)
             case .match: MatchStep(s: s)
             case .review: ReviewStep(s: s)
+            case .destination: SectionDestinationStep(s: s)
             case .cookin: CookinStep(s: s)
-            case .done: DoneStep(s: s)
+            case .done:
+                if let name = s.savedSection { SectionTakenStep(s: s, recipeName: name) }
+                else { DoneStep(s: s) }
             case .partPicker: PartStep(s: s)
             }
         }
@@ -67,7 +70,9 @@ private struct DetailStep: View {
             if let plan = s.plan { GroupedLines(s: s, plan: plan, editable: false) }
             HStack(spacing: 8) {
                 Button("Fit to my gear") { s.toMatch() }.buttonStyle(.brand).disabled(!s.canTake)
-                Button("Take one part") { s.openPartPicker() }.buttonStyle(.brandQuiet).disabled(!s.canTake)
+                if s.singleSection == nil {
+                    Button("Take one part") { s.openPartPicker() }.buttonStyle(.brandQuiet).disabled(!s.canTake)
+                }
             }
         }
     }
@@ -195,13 +200,81 @@ private struct ReviewStep: View {
             Button("Take the update") { s.requestApply() }.buttonStyle(.brand).keyboardShortcut(.defaultAction)
             Button("Keep mine") { if case .update(_, let n) = s.source { c.dismissNotice(n.id) }; c.close() }.buttonStyle(.brandQuiet)
         } else {
-            Button(s.savesForLater ? "Save it for later" : "Apply as “\(s.plan.map { _ in clipped(s.title) } ?? s.title)”") { s.requestApply() }.buttonStyle(.brand).disabled(!s.canTake)
+            if s.singleSection != nil {
+                Button("Choose a recipe") { s.requestApply() }.buttonStyle(.brand).disabled(!s.canSaveSection || !s.canTake)
+            } else {
+                Button(s.savesForLater ? "Save it for later" : "Apply as “\(s.title)”") { s.requestApply() }
+                    .buttonStyle(.brand).disabled(!s.canTake)
+            }
             Button("Back") { s.stage = .match }.buttonStyle(.brandPlain)
             Button("Not now") { c.close() }.buttonStyle(.brandPlain)
         }
     }
 
-    private func clipped(_ t: String) -> String { t.count > 28 ? String(t.prefix(27)) + "…" : t }
+}
+
+private struct SectionDestinationStep: View {
+    @ObservedObject var s: TakeSession
+    @EnvironmentObject private var recipes: RecipeStore
+    @EnvironmentObject private var nav: WindowNav
+    @State private var selected: UUID?
+
+    private var choices: [Recipe] {
+        [recipes.active].compactMap { $0 } + RecipeWording.otherRecipes(recipes.recipes, activeID: recipes.activeID)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PanelHeader("Add to which recipe?", symbol: "square.and.arrow.down", subtitle: s.title)
+            if choices.isEmpty {
+                Text("Make a recipe, then return here to add this section.").font(Brand.subheadline)
+                Button("Make a recipe") { nav.newRecipeRequested = true; Shared.openSection(.recipes) }.buttonStyle(.brand)
+            } else {
+                Picker("Recipe", selection: $selected) {
+                    ForEach(choices) { recipe in Text(recipe.name).tag(Optional(recipe.id)) }
+                }.disabled(s.busy)
+                if let recipe = selected.flatMap(recipes.recipe) {
+                    Text(s.destinationDescription(for: recipe)).font(Brand.subheadline)
+                    Button("Add to \(recipe.name)") { s.requestSection(in: recipe.id) }
+                        .buttonStyle(.brand).disabled(s.busy).keyboardShortcut(.defaultAction)
+                }
+            }
+            if s.showLock {
+                LockCard(headline: "Taking a shared section", detail: "Picklsss fits shared settings to your gear.", onUnlocked: { s.unlocked() })
+            }
+            if let message = s.message { Text(message).font(Brand.caption).foregroundStyle(.secondary) }
+            Button("Back") { s.stage = .review; s.message = nil }.buttonStyle(.brandPlain).disabled(s.busy)
+        }
+        .onAppear { selected = recipes.activeID ?? choices.first?.id }
+        .onChange(of: choices.map(\.id)) { _, available in
+            if !available.contains(where: { $0 == selected }) { selected = available.first }
+        }
+    }
+}
+
+private struct SectionTakenStep: View {
+    @ObservedObject var s: TakeSession
+    @ObservedObject private var shelf = PicklsssController.shared
+
+    let recipeName: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PanelHeader("Saved to \(recipeName)", symbol: "checkmark.circle", subtitle: s.singleSection?.title)
+            HStack(spacing: 8) {
+                if s.canPutSectionBack { Button("Put back") { s.putSectionBack() }.buttonStyle(.brandQuiet) }
+                Button("See recipes") { shelf.close(); Shared.openSection(.recipes) }.buttonStyle(.brand)
+                Button("Back to the shelf") { shelf.close() }.buttonStyle(.brandPlain)
+            }
+            if let message = s.message { Text(message).font(Brand.caption).foregroundStyle(.secondary) }
+            if s.flag == .flagged {
+                Text("Thanks. The shelf has your report.").font(Brand.caption).foregroundStyle(.secondary)
+            } else {
+                Button("Something is off") { s.markSomethingOff() }.buttonStyle(.brandQuiet).disabled(s.flag == .asking)
+                if case .failed(let message) = s.flag { Text(message).font(Brand.caption).foregroundStyle(.secondary) }
+            }
+        }
+    }
 }
 
 // MARK: 4. Cookin'
@@ -293,7 +366,7 @@ private struct PartStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelHeader("Take one part", symbol: "square.and.arrow.down", subtitle: "It lands in your presets, not in a recipe")
+            PanelHeader("Take one part", symbol: "square.and.arrow.down", subtitle: "Find it under Saved by you when you use Copy from")
             if let plan = s.plan, let setup = s.setup {
                 BrandCard {
                     ForEach(Array(setup.parts.enumerated()), id: \.element) { i, p in
@@ -330,7 +403,7 @@ private struct PartStep: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        Button("Add to my presets") { if let p = chosen { s.requestPart(p, tryNow: false) } }.buttonStyle(.brand).disabled(chosen == nil)
+        Button("Save a copy") { if let p = chosen { s.requestPart(p, tryNow: false) } }.buttonStyle(.brand).disabled(chosen == nil)
         Button("Add and try it now") { if let p = chosen { s.requestPart(p, tryNow: true) } }.buttonStyle(.brandQuiet).disabled(chosen == nil)
         Button("Back") { s.backToDetail() }.buttonStyle(.brandPlain)
     }

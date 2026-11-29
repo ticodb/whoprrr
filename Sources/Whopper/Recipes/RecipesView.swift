@@ -8,69 +8,30 @@ private let recipeIcons = ["house", "briefcase", "airplane", "laptopcomputer", "
 struct RecipesView: View {
     @EnvironmentObject var recipes: RecipeStore
     @EnvironmentObject var nav: WindowNav
-    @EnvironmentObject private var presets: PresetLibrary
-    @EnvironmentObject private var display: AppModel
-    @State private var showingRestorePoints = false
+    @State private var selected: UUID?
+    @State private var othersExpanded = false
     @State private var connected: [DeviceSignature] = []
     @State private var creating = false
     @State private var renaming: Recipe?
     @State private var deleting: Recipe?
     @State private var flagging: Recipe?
     @State private var backUndo: Recipe?
-    @ObservedObject private var backups = Shared.backups
     @ObservedObject private var picklsss = PicklsssController.shared
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        if showingRestorePoints {
-            RestorePointsView(controller: backups) { showingRestorePoints = false }
-        } else {
-            recipesPage
-        }
-    }
-
-    private var recipesPage: some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanelHeader("Recipes", symbol: "fork.knife", subtitle: "Switch your whole setup in one click") {
-                Button("Scan my gear") { nav.page = .welcome }.buttonStyle(.brandQuiet)
-                Button("New recipe") { creating = true }.buttonStyle(.brand)
-            }
-            HStack(spacing: 8) {
-                if !recipes.recipes.isEmpty || presets.hasPersonalPresets || !display.presets.isEmpty {
-                    Button("Restore points") { showingRestorePoints = true }.buttonStyle(.brand)
-                    Button("Export a backup file") { backups.prepareExport() }.buttonStyle(.brandQuiet)
+            if let recipe = selected.flatMap(recipes.recipe) {
+                Button { selected = nil } label: { Label("Recipes", systemImage: "chevron.left") }
+                    .buttonStyle(.brandQuiet)
+                PanelHeader(recipe.name, symbol: recipe.symbol)
+            } else {
+                PanelHeader("Recipes", symbol: "fork.knife") {
+                    Menu("New recipe") {
+                        Button("Save this setup as a recipe") { creating = true }
+                        Button("Scan my gear") { nav.page = .welcome }
+                    }.fixedSize()
                 }
-                Button("Open a backup file") { backups.chooseFile() }.buttonStyle(.brandQuiet)
-                Menu("Share") {
-                    ForEach(recipes.recipes) { recipe in
-                        Menu(recipe.name) {
-                            Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .file) }
-                            Button("Share as a picklsss") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .share) }
-                        }
-                    }
-                }
-                .menuStyle(.borderlessButton).fixedSize().disabled(recipes.recipes.isEmpty)
-            }
-            if let failure = backups.pointFailure {
-                BrandCard {
-                    HStack {
-                        Label(failure, systemImage: "exclamationmark.circle").font(Brand.caption)
-                        Spacer()
-                        if backups.canRetryPoint { Button("Try again") { backups.retryPoint() }.buttonStyle(.brandQuiet) }
-                    }
-                }
-            }
-            if let status = backups.status {
-                HStack {
-                    Label(status, systemImage: "checkmark.circle").font(Brand.caption)
-                    Spacer()
-                    if backups.undoBackup != nil {
-                        Button("Undo") { backups.undoRestore() }.buttonStyle(.brandQuiet)
-                    }
-                    Button { backups.status = nil } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).accessibilityLabel("Dismiss backup message")
-                }
-                .foregroundStyle(StatusChip.Tone.good.text)
             }
             if let n = recipes.notice {
                 HStack(spacing: 8) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green); Text(n).font(Brand.subheadline); Spacer()
@@ -81,32 +42,46 @@ struct RecipesView: View {
                             recipes.notice = nil
                         }.buttonStyle(.brandQuiet)
                     }
-                    Button { recipes.notice = nil; backUndo = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain) }
+                    Button { recipes.notice = nil; backUndo = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Dismiss recipe message") }
                     .padding(10).background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            gearCard
-            if recipes.recipes.isEmpty { emptyState }
-            ForEach(recipes.ranked(connected: connected)) { r in card(r) }
-            Text("A recipe remembers your settings for one set of gear: audio and effects, windows, clipboard, keys and mouse, installed features and a display preset. Applying it changes all of them at once. Turn on “Switch automatically” and Whoprrr applies it when exactly that gear is connected.")
-                .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let recipe = selected.flatMap(recipes.recipe) {
+                details(recipe)
+            } else {
+                recipeList
+            }
         }
-        .onAppear { connected = Gear.current(); if nav.newRecipeRequested { nav.newRecipeRequested = false; creating = true } }
+        .onAppear { connected = Gear.current(); openNewRecipeIfRequested() }
+        .onDisappear { selected = nil; othersExpanded = false }
+        .onChange(of: nav.newRecipeRequested) { _, _ in openNewRecipeIfRequested() }
         .onReceive(timer) { _ in connected = Gear.current() }
         .sheet(isPresented: $creating) { NewRecipeSheet(connected: connected) }
         .sheet(item: $renaming) { r in RenameRecipeSheet(recipe: r) }
         .confirmationDialog("Delete “\(deleting?.name ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { r in
-            Button("Delete recipe", role: .destructive) { recipes.delete(r.id) }
+            Button("Delete recipe", role: .destructive) { recipes.delete(r.id); selected = nil }
         } message: { _ in Text("Your current settings are not changed.") }
         .confirmationDialog("Tell the shelf something is off with “\(flagging?.name ?? "")”?", isPresented: Binding(get: { flagging != nil }, set: { if !$0 { flagging = nil } }), presenting: flagging) { r in
             Button("Something is off") { flag(r) }
         } message: { _ in Text("It carries no text and no way to say who you are. Three different people saying so take it off the shelf. Your copy is not touched.") }
     }
 
-    private var gearCard: some View {
-        BrandCard {
-            SectionLabel("Connected now")
-            if connected.isEmpty { Text("No external gear found. Built-in speakers, mic and display are not counted.").font(Brand.caption).foregroundStyle(.secondary) }
-            FlowChips(items: connected.map { ($0.symbol, $0.name, true) })
+    private func openNewRecipeIfRequested() {
+        guard nav.newRecipeRequested else { return }
+        nav.newRecipeRequested = false
+        selected = nil
+        creating = true
+    }
+
+    @ViewBuilder private var recipeList: some View {
+        if recipes.recipes.isEmpty { emptyState }
+        if let active = recipes.active { row(active, active: true) }
+        let others = RecipeWording.otherRecipes(recipes.recipes, activeID: recipes.activeID)
+        if !others.isEmpty {
+            DisclosureGroup(RecipeWording.otherRecipesTitle(others.count), isExpanded: $othersExpanded) {
+                VStack(spacing: 8) {
+                    ForEach(others) { row($0, active: false) }
+                }.padding(.top, 8)
+            }
         }
     }
 
@@ -119,64 +94,94 @@ struct RecipesView: View {
         }
     }
 
-    private func card(_ r: Recipe) -> some View {
-        let g = r.gear(connected: connected)
-        let isActive = recipes.activeID == r.id
-        let isDisplaced = recipes.activeID == nil && recipes.displacedRecipeID == r.id
-        return BrandCard {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: r.symbol).font(.system(size: 17, weight: .medium)).frame(width: 40, height: 40)
-                    .foregroundStyle(isActive ? Color.white : Brand.accentText)
-                    .background(isActive ? AnyShapeStyle(Brand.gradient) : AnyShapeStyle(Brand.violet.opacity(0.14)), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Text(r.name).font(Brand.display(17, .semibold))
-                        if isActive { StatusChip(text: "Active", tone: .good) }
-                        if isDisplaced { StatusChip(text: "Not applied right now", tone: .warn) }
+    private func row(_ recipe: Recipe, active: Bool) -> some View {
+        BrandCard {
+            HStack(spacing: 12) {
+                Button {
+                    selected = recipe.id
+                    othersExpanded = false
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: recipe.symbol).foregroundStyle(Brand.accentText).frame(width: 22)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(recipe.name).font(Brand.display(17, .semibold))
+                            Text(RecipeWording.gearStatus(recipe, connected: connected))
+                                .font(Brand.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityHint("Open recipe details")
+                if active { StatusChip(text: "Active", tone: .good) }
+                Button(active ? "Reapply" : "Apply") {
+                    recipes.apply(recipe.id)
+                    othersExpanded = false
+                }.buttonStyle(.brand)
+            }
+        }
+    }
+
+    private func details(_ recipe: Recipe) -> some View {
+        let gear = recipe.gear(connected: connected)
+        return VStack(alignment: .leading, spacing: 10) {
+            BrandCard {
+                HStack {
+                    VStack(alignment: .leading, spacing: 5) {
+                        SectionLabel("Gear")
+                        if recipe.devices.isEmpty { Text("Not tied to any gear").font(Brand.caption) }
+                        FlowChips(items: recipe.devices.map { ($0.symbol, $0.name, gear.present.contains($0)) })
                     }
-                    Text(summary(r)).font(Brand.caption).foregroundStyle(.secondary)
-                    provenance(r)
-                    if r.devices.isEmpty { Text("Not tied to any gear").font(Brand.caption).foregroundStyle(.secondary) }
-                    FlowChips(items: r.devices.map { d in (d.symbol, d.name, g.present.contains(d)) })
+                    Spacer()
+                    Button("Update gear") { recipes.setDevices(recipe.id, connected) }.buttonStyle(.brandQuiet)
+                        .help("Use the gear connected now")
                 }
-                Spacer(minLength: 6)
-                VStack(alignment: .trailing, spacing: 8) {
-                    HStack(spacing: 6) {
-                        Button(isActive || isDisplaced ? "Reapply" : "Apply") { recipes.apply(r.id) }.buttonStyle(.brand)
-                        Menu {
-                            if let prev = r.previous {
-                                Button(RecipeWording.goBackTitle(prev, now: Date())) { goBack(r) }
-                            } else {
-                                Button("Go back to the version before the last save") {}.disabled(true)
-                            }
-                            Button("Restore points") { showingRestorePoints = true }
-                            if recipes.canGoToAuthorsOriginal(r.id), let o = r.authorsOriginal {
-                                Button("Go back to \(o.madeBy.flatMap { $0.isEmpty ? nil : "\($0)’s" } ?? "the author’s") original, as fitted to my gear") { goToOriginal(r) }
-                            }
-                            Button("Update gear to what is connected") { recipes.setDevices(r.id, connected) }
-                            Button("Rename or change icon") { renaming = r }
-                            if !r.skipped.isEmpty {
-                                Menu("Switch on a skipped line") { ForEach(r.skipped) { l in Button("\(PicklsssWords.partTitle(l.part)): \(l.title)") { switchOn(l, in: r) } } }
-                            }
-                            Divider()
-                            Button("Share as a picklsss") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .share) }
-                            Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .file) }
-                            if let t = picklsss.takeRecord(forRecipe: r.id) { Button("Something is off with this shared setup") { _ = t; flagging = r } }
-                            Divider()
-                            Button("Delete", role: .destructive) { deleting = r }
-                        } label: { Image(systemName: "ellipsis.circle").font(.system(size: 17)) }.menuStyle(.borderlessButton).fixedSize()
+                Toggle("Switch automatically", isOn: Binding(get: { recipe.autoApply }, set: { recipes.setAutoApply(recipe.id, $0) }))
+                    .toggleStyle(.switch).controlSize(.small).disabled(recipe.devices.isEmpty)
+                    .help(recipe.devices.isEmpty ? "Tie the recipe to gear first" : "Apply when all of this gear is connected")
+            }
+            BrandCard { RecipeTypingLanguageRow(recipe: recipe) }
+            BrandCard {
+                SectionLabel("Sharing")
+                provenance(recipe)
+                HStack {
+                    Button("Share") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .share) }.buttonStyle(.brandQuiet)
+                    Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .file) }.buttonStyle(.brandQuiet)
+                    if picklsss.takeRecord(forRecipe: recipe.id) != nil {
+                        Button("Something is off with this shared setup") { flagging = recipe }.buttonStyle(.brandQuiet)
                     }
-                    Toggle("Switch automatically", isOn: Binding(get: { r.autoApply }, set: { recipes.setAutoApply(r.id, $0) }))
-                        .toggleStyle(.switch).controlSize(.small).font(Brand.caption).disabled(r.devices.isEmpty)
-                        .help(r.devices.isEmpty ? "Tie the recipe to gear first" : "Apply when all of this gear is connected")
-                        .accessibilityLabel("Switch to \(r.name) automatically")
                 }
             }
-            Divider()
-            RecipeTypingLanguageRow(recipe: r)
-            if !g.missing.isEmpty && !r.devices.isEmpty {
-                Text(g.present.isEmpty ? "None of this gear is connected." : "\(g.missing.count) of \(r.devices.count) not connected.")
-                    .font(Brand.caption).foregroundStyle(.orange)
+            BrandCard {
+                SectionLabel("Earlier version")
+                if let previous = recipe.previous {
+                    Button(RecipeWording.goBackTitle(previous, now: Date())) { goBack(recipe) }.buttonStyle(.brandQuiet)
+                } else {
+                    Text("No earlier version saved").font(Brand.caption).foregroundStyle(.secondary)
+                }
+                if recipes.canGoToAuthorsOriginal(recipe.id), let original = recipe.authorsOriginal {
+                    let author = original.madeBy.flatMap { $0.isEmpty ? nil : "\($0)’s" } ?? "the author’s"
+                    Button("Go back to \(author) original, as fitted to my gear") { goToOriginal(recipe) }.buttonStyle(.brandQuiet)
+                }
+            }
+            if !recipe.skipped.isEmpty {
+                BrandCard {
+                    SectionLabel("Waiting lines")
+                    ForEach(recipe.skipped) { line in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(line.title).font(Brand.subheadline)
+                                Text(line.reason).font(Brand.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Switch on") { switchOn(line, in: recipe) }.buttonStyle(.brandQuiet)
+                        }
+                    }
+                }
+            }
+            HStack {
+                Button("Rename or change icon") { renaming = recipe }.buttonStyle(.brandQuiet)
+                Spacer()
+                Button("Delete", role: .destructive) { deleting = recipe }.buttonStyle(.brandQuiet)
             }
         }
     }
@@ -185,8 +190,7 @@ struct RecipesView: View {
         guard let failed = recipes.goBack(r.id) else { return }
         if failed.isEmpty {
             backUndo = recipes.recipe(r.id)
-            let date = backUndo?.updatedAt.formatted(date: .abbreviated, time: .shortened) ?? ""
-            recipes.notice = "\(r.name) is as it was on \(date)."
+            recipes.notice = "Restored the earlier version of “\(r.name)”."
         } else {
             backUndo = nil
             recipes.notice = "Could not fully restore \(r.name). \(failed.joined(separator: ", "))"
@@ -199,10 +203,6 @@ struct RecipesView: View {
             Text("from \(t.handle) in Picklsss" + (recipes.hasChangedTakenCopy(r.id) ? " · changed by you" : "")).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
         } else if r.authorsOriginal != nil {
             Text("from a shared setup file").font(Brand.caption).foregroundStyle(.secondary)
-        }
-        if !r.skipped.isEmpty {
-            Text("\(r.skipped.count) line\(r.skipped.count == 1 ? "" : "s") waiting: \(r.skipped.map { $0.title }.prefix(2).joined(separator: ", "))\(r.skipped.count > 2 ? "…" : "")")
-                .font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text).lineLimit(2)
         }
         if let rec = picklsss.sharedRecord(forRecipe: r.id) {
             HStack(spacing: 8) {
@@ -243,10 +243,7 @@ struct RecipesView: View {
         }
     }
 
-    private func summary(_ r: Recipe) -> String {
-        let names = recipes.surfaceList.filter { r.sections[$0.key] != nil }.map(\.title)
-        return names.isEmpty ? "Empty" : names.joined(separator: " · ")
-    }
+
 }
 
 /// Chips that wrap onto several lines: (symbol, text, highlighted).

@@ -302,7 +302,7 @@ public final class RecipeStore: ObservableObject {
     }
     public var active: Recipe? { recipes.first { $0.id == activeID } }
     public func recipe(_ id: UUID) -> Recipe? { recipes.first { $0.id == id } }
-    public func title(forPart key: String) -> String { surfaces[key]?.recipeTitle ?? key }
+    public func title(forPart key: String) -> String { surfaces[key]?.recipeTitle ?? "Other settings" }
 
     private func save() {
         guard canWrite else { return }
@@ -360,6 +360,15 @@ public final class RecipeStore: ObservableObject {
         return true
     }
 
+    /// Save just one section in a recipe that is not currently applied. The expected
+    /// value also lets Put back leave newer changes to that section in place.
+    public func saveInactiveSection(_ data: Data?, key: String, recipeID: UUID, replacing expected: Data?) -> Bool {
+        guard activeID != recipeID, let current = recipe(recipeID), current.sections[key] == expected else { return false }
+        var sections = current.sections
+        sections[key] = data
+        return replaceTaken(capturedVersion(of: current, sections: sections))
+    }
+
     public func hasChangedTakenCopy(_ id: UUID) -> Bool {
         guard let recipe = recipe(id), let original = recipe.authorsOriginal else { return false }
         if canonicalSnapshot(recipe.sections) != canonicalSnapshot(original.fittedSections) { return true }
@@ -393,7 +402,7 @@ public final class RecipeStore: ObservableObject {
     private func applySections(_ r: Recipe) -> [String] {
         var failed: [String] = []
         for (key, data) in r.sections {
-            if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else { failed.append(key) }
+            if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else if !failed.contains("an unavailable section") { failed.append("an unavailable section") }
         }
         return failed
     }
@@ -423,7 +432,7 @@ public final class RecipeStore: ObservableObject {
     @discardableResult
     public func restore(_ sections: [String: Data]) -> [String] {
         var failed: [String] = []
-        for (key, data) in sections { if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else { failed.append(key) } }
+        for (key, data) in sections { if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else if !failed.contains("an unavailable section") { failed.append("an unavailable section") } }
         return failed
     }
 

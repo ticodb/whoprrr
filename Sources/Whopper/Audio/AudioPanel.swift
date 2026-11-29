@@ -7,12 +7,15 @@ struct AudioPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanelHeader("Audio", symbol: "slider.vertical.3", subtitle: "Equalizer, effects, routing")
+            PanelHeader("Audio", symbol: "slider.vertical.3", subtitle: "Equalizer, effects, routing") {
+                ShareSectionButton(section: .audio)
+            }
             MixerSection()
             eqSection
             if m.settings.eq.enabled {
                 Divider()
-                HStack { SectionLabel("System effects"); Spacer(); PresetMenu(surface: PresetSurfaces.outputFX(m)) }
+                SectionLabel("System effects")
+                SectionControls("audio.outputfx")
                 OutputDynamicsView()
                 PluginRackView(target: .output)
             }
@@ -30,9 +33,9 @@ struct AudioPanel: View {
             HStack {
                 SectionLabel("Equalizer")
                 Spacer()
-                PresetMenu(surface: PresetSurfaces.eq(m))
                 Toggle("Equalizer", isOn: Binding(get: { m.settings.eq.enabled }, set: { m.settings.eq.enabled = $0 })).toggleStyle(.switch).labelsHidden().controlSize(.regular)
             }
+            SectionControls("audio.eq")
             eqStatus
             if m.settings.eq.enabled || m.eqProfile != .flat {
                 HStack {
@@ -67,7 +70,8 @@ struct AudioPanel: View {
 
     private var micSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack { SectionLabel("Microphone input"); Spacer(); PresetMenu(surface: PresetSurfaces.routing(m)) }
+            SectionLabel("Microphone input")
+            SectionControls("audio.routing")
             Toggle("Always use this input", isOn: Binding(
                 get: { m.settings.inputPin.enabled },
                 set: { m.settings.inputPin.enabled = $0 }))

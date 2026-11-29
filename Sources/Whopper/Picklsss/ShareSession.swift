@@ -25,6 +25,8 @@ final class ShareSession: ObservableObject, Identifiable {
     unowned let controller: PicklsssController
     let recipe: Recipe
     let mode: Mode
+    let onlyPart: SharedSection?
+    private let displaySource: SharedDisplaySource?
 
     @Published var step: Step = .goes
     @Published var partsOn: Set<String> = []
@@ -47,12 +49,31 @@ final class ShareSession: ObservableObject, Identifiable {
     @Published private(set) var freeExtraNow = false
     @Published private(set) var busy = false
 
-    init(controller: PicklsssController, recipe: Recipe, mode: Mode) {
-        self.controller = controller; self.recipe = recipe; self.mode = mode
+    init(controller: PicklsssController, recipe: Recipe, mode: Mode, onlyPart: SharedSection? = nil, displaySource: SharedDisplaySource? = nil) {
+        self.controller = controller; self.recipe = recipe; self.mode = mode; self.onlyPart = onlyPart; self.displaySource = displaySource
         title = recipe.name
         if case .update(let r) = mode { title = r.title }
         handleText = controller.handle ?? ""
         rebuild(initial: true)
+    }
+
+    static func sectionRecipe(_ section: SharedSection, live: [String: Data], gear: [DeviceSignature]) -> Recipe {
+        Recipe(name: section.title, devices: gear.filter { section.usesGear($0.kind) },
+               sections: live.filter { $0.key == section.recipePart })
+    }
+
+    static func startSharing(_ section: SharedSection, controller: PicklsssController) {
+        var live = controller.recipes.snapshot([section.recipePart])
+        var source: SharedDisplaySource?
+        if section == .display {
+            let checkpoint = Shared.model.displayCheckpoint
+            if let identity = checkpoint.identity, !checkpoint.values.isEmpty {
+                live[section.recipePart] = RecipeJSON.encode(["preset": section.title])
+                source = SharedDisplaySource(model: identity.productName, values: checkpoint.values)
+            }
+        }
+        let recipe = sectionRecipe(section, live: live, gear: Gear.current())
+        controller.sharing = ShareSession(controller: controller, recipe: recipe, mode: .share, onlyPart: section, displaySource: source)
     }
 
     var needsHandle: Bool { mode == .share && controller.handle == nil }
@@ -60,10 +81,11 @@ final class ShareSession: ObservableObject, Identifiable {
     var isUpdate: Bool { if case .update = mode { return true }; return false }
     var record: SharedRecord? { if case .update(let r) = mode { return r }; return nil }
     var headline: String {
+        if let onlyPart { return "Share \(onlyPart.title)" }
         switch mode {
-        case .share: "What goes into your picklsss"
-        case .file: "What goes into the file"
-        case .update: "Share the update"
+        case .share: return "What goes into your picklsss"
+        case .file: return "What goes into the file"
+        case .update: return "Share the update"
         }
     }
 
@@ -90,16 +112,18 @@ final class ShareSession: ObservableObject, Identifiable {
     ]
 
     private func run(_ parts: Set<String>, includeLanguage: Bool) -> SharedSetupExportResult {
-        SharedSetupExport.export(title: titleOrPlaceholder, line: lineOrPlaceholder, recipe: recipe, parts: parts,
-                                 display: controller.displaySources(), includeTypingLanguage: includeLanguage)
+        let displays = displaySource.map { [SharedSection.display.title: $0] } ?? controller.displaySources()
+        return SharedSetupExport.export(title: titleOrPlaceholder, line: lineOrPlaceholder, recipe: recipe, parts: parts,
+                                        display: displays, includeTypingLanguage: includeLanguage)
     }
     private var titleOrPlaceholder: String { title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Setup" : title.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var lineOrPlaceholder: String { line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "A shared setup." : line.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     func rebuild(initial: Bool = false) {
-        let candidates = Self.candidates(recipe)
+        let candidates = onlyPart.map { [$0.rawValue] } ?? Self.candidates(recipe)
         if initial {
-            if case .update(let r) = mode { partsOn = Set(r.parts).intersection(candidates) }
+            if onlyPart != nil { partsOn = Set(candidates) }
+            else if case .update(let r) = mode { partsOn = Set(r.parts).intersection(candidates) }
             else { partsOn = Set(candidates).subtracting(["clipboard"]) }
         }
         defer { if initial { partsOn.subtract(rows.filter(\.empty).map(\.part)); rebuild() } }
@@ -116,10 +140,27 @@ final class ShareSession: ObservableObject, Identifiable {
         }
     }
 
-    func toggle(_ part: String, on: Bool) { if on { partsOn.insert(part) } else { partsOn.remove(part) }; rebuild() }
+    func toggle(_ part: String, on: Bool) {
+        guard onlyPart == nil else { return }
+        if on { partsOn.insert(part) } else { partsOn.remove(part) }
+        rebuild()
+    }
 
     /// Every violation of the parts that are switched on: the screen says which line and why, and nothing can be sent.
     var blocking: [SharedSetupViolation] { rows.filter { partsOn.contains($0.part) }.flatMap(\.violations) }
+    var alwaysLeftOut: [String] {
+        guard let onlyPart else { return SharedSetupExport.alwaysLeftOut }
+        let common = ["Your other settings and saved copies", "Serial numbers and device identifiers", "Names you gave your gear"]
+        switch onlyPart {
+        case .audio: return common + ["App volumes and the apps on your Mac", "Plugin files and settings"]
+        case .microphone: return common + ["Plugin files and settings"]
+        case .keys: return common + ["Text that rules type, app launch rules, web addresses and shell commands", "Rule names"]
+        case .clipboard: return common + ["Clipboard history and snippets", "The apps you added to the ignore list"]
+        case .display: return common + ["Saved display names and notes"]
+        case .windows: return common
+        }
+    }
+
     var leftOut: [String] {
         let language: [String]
         if recipe.inputSourceID == nil { language = [] }
@@ -184,7 +225,7 @@ final class ShareSession: ObservableObject, Identifiable {
             }
             outcome = out
             controller.rememberHandle(out.handle)
-            controller.recordShared(SharedRecord(picklsssId: out.id, recipeID: recipe.id, title: s.title, state: out.state.rawValue, version: out.version, parts: s.parts,
+            controller.recordShared(SharedRecord(picklsssId: out.id, recipeID: onlyPart == nil ? recipe.id : nil, title: s.title, state: out.state.rawValue, version: out.version, parts: s.parts,
                                                  digest: ShareDigest.of(setup: s), sharedAt: Date()))
             step = .result
             let had = controller.hasExtra
@@ -218,7 +259,7 @@ final class ShareSession: ObservableObject, Identifiable {
                 let url = SharedSetupFiles.freeURL(in: folder, fileName: fileName)
                 try data.write(to: url, options: .atomic)
                 savedFile = url; step = .result
-            } catch { message = "The file could not be saved in \(folder.path)." }
+            } catch { message = "The shared setup file could not be saved." }
         }
     }
 

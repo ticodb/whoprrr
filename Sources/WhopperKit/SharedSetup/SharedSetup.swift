@@ -96,6 +96,12 @@ public struct SharedSetupViolation: Codable, Equatable, Sendable {
         line = try c.decode(String.self, forKey: .line); limit = try c.decode(String.self, forKey: .limit); message = try c.decode(String.self, forKey: .message)
         tampered = false
     }
+
+    /// Shape errors can quote incoming field names. Show the person what to do,
+    /// without displaying field paths or identifiers from the document.
+    public var reviewMessage: String {
+        limit == "shape" ? "Whoprrr couldn’t read some of these settings." : message
+    }
 }
 
 /// What the checker found.

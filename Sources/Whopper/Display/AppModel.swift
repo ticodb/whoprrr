@@ -266,6 +266,12 @@ final class AppModel: ObservableObject {
         do { try store.save(p); loadPresets(); return n } catch { presetError = "Could not save: \(error)"; return nil }
     }
 
+    func removeSharedPreset(named name: String, displayKey key: String) {
+        guard let display = displays.first(where: { displayKey($0) == key }),
+              let preset = presets.first(where: { $0.name == name && $0.identity.matches(display.identity) }) else { return }
+        deletePreset(preset)
+    }
+
     func deletePreset(_ p: Preset) { try? store.delete(id: p.id); loadPresets() }
 
     struct DisplayCheckpoint: Codable {

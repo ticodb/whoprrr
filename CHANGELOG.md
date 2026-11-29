@@ -5,7 +5,8 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 ## Unreleased
 
 - System sounds are no longer a separate fader in the mixer. They follow the system volume.
-- Whoprrr keeps restore points on this Mac after editing visits and before restores and updates. In Recipes, choose Restore points to see what changed, restore selected settings, or undo the restore. Use Export a backup file or Open a backup file to move a backup between Macs.
+- Whoprrr keeps restore points on this Mac after editing visits and before restores and updates. In Backups, see what changed, restore selected settings, undo a restore, or move a backup between Macs.
+- Recipes puts the active recipe first and folds the others into an alphabetical list. Open a recipe for its gear, typing language, sharing, and earlier version.
 
 - The mixer keeps adjusted apps quiet while the equalizer changes audio routes.
 - The equalizer starts working as soon as you allow System Audio Recording, without reopening Whoprrr.
@@ -13,8 +14,10 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - The menu-bar window shrinks back after a section, and section pages use its full width.
 - The added-pickle animation stays long enough to see. Button labels no longer end in an ellipsis.
 - Recipes save the sections you edit two seconds after you stop. Press ⌘S to save now. Use the mark in the title bar or menu-bar drawer to put back a section, add a part, retry a failed save, or make a new recipe.
-- Each recipe keeps one earlier version from before the first save of your editing visit. Presets still save on demand with Update (⌘U) or Save as new.
+- Each recipe keeps one earlier version from before the first save of your editing visit.
+- Copy from replaces preset menus. Use another recipe, a copy you saved, or a built-in curve. Copied settings save to the current recipe and can be put back.
 - An automatic gear switch asks before it replaces a change in a part you have yet to add to the current recipe.
+- Share a section from its settings page. Filter the Picklsss shelf by kind and choose which recipe receives a section you take.
 - Picklsss shows when you’ve changed your copy before you take an update. Putting back a take leaves your saved recipes intact.
 
 ## 0.9.0 beta 10: setup that lets you go
