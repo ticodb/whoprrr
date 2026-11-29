@@ -4,8 +4,17 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 13: a ceiling for new audio
+
+Released 2026-11-29.
+
 ### Fixed
 - **Bursts on shared mixer routes.** When the mixer captures playback through a single shared tap, it reduces bursts from new audio it has yet to identify. It caps gain after effects at the lowest positive saved app level, with a 10% floor for the added ceiling. **This can turn down all audio on the shared route, including system sounds, even if the app with the saved level is closed.** Muting an app, setting it to 0%, or resetting it can lift only this added ceiling, and any resulting gain increase ramps up. This protection does not help while another app has its own mixer route.
+
+### Beta notes
+- Beta 12 said turned-down apps no longer jump to full volume when apps or tabs change. That claimed too much: it can still happen, for example while another app has its own mixer route.
+- Quitting or updating Whoprrr returns apps to their own full volume. Pause playback before you update.
+- Public beta builds remain ad-hoc signed. macOS can require permissions to be renewed after an update, and the mixer does not work until you allow System Audio Recording again.
 
 ## 0.9.0 beta 12: quiet stays quiet
 
