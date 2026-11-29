@@ -313,7 +313,7 @@ final class BackupController: ObservableObject {
                 let stamp = Date.now.ISO8601Format().replacingOccurrences(of: ":", with: "-")
                 let recovery = Self.directory.appendingPathComponent("Backup Recovery", isDirectory: true)
                     .appendingPathComponent("Before restore \(stamp) \(UUID().uuidString).\(WhopperBackup.fileExtension)")
-                try Self.files.restore(backup, keeping: current, at: recovery)
+                try Self.files.restore(backup, keeping: current, at: recovery, recoveryKeyID: keyID)
                 if backup[.audio] != current[.audio] { Shared.audio.reloadAfterBackup(preservePermission: backup.madeWithKeyID != WhopperBackup.localKeyID) }
                 if backup[.input] != current[.input] { Shared.input.reloadAfterBackup() }
                 if backup[.windows] != current[.windows] { Shared.windows.reloadAfterBackup() }

@@ -94,10 +94,18 @@ public struct WhopperBackupFiles {
     }
 
     /// Keeps a standalone copy and journals the rollback before changing any live file.
-    public func restore(_ backup: WhopperBackup, keeping current: WhopperBackup, at recovery: URL) throws {
+    public func restore(_ backup: WhopperBackup, keeping current: WhopperBackup, at recovery: URL,
+                        recoveryKeyID: String? = nil) throws {
         try recoverInterruptedRestore()
         let rollback = try current.encoded()
-        try Self.write(rollback, to: recovery)
+        let recoveryData = try recoveryKeyID.map { key in
+            let components = Dictionary(uniqueKeysWithValues: WhopperBackup.Component.allCases.compactMap { component in
+                current[component].map { (component, $0) }
+            })
+            return try WhopperBackup(madeWithKeyID: key, appVersion: current.appVersion,
+                                     createdAt: current.createdAt, files: components).encoded()
+        } ?? rollback
+        try Self.write(recoveryData, to: recovery)
         try Self.write(rollback, to: journal)
         do {
             try install(backup, changedFrom: current)

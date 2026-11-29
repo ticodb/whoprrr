@@ -17,7 +17,13 @@ final class InputController: ObservableObject {
     private(set) var active = false
 
     private var reloadingBackup = false
-    @Published var settings: InputSettings { didSet { if settings != oldValue { if !reloadingBackup { store.save(settings) }; if active { applySettings() } } } }
+    @Published var settings: InputSettings {
+        didSet {
+            guard settings != oldValue else { return }
+            if !reloadingBackup { store.save(settings) }
+            if active { applySettings() }
+        }
+    }
     @Published private(set) var status: Status = .off
     @Published private(set) var logiDevices: [LogiDevice] = []
     private let hub = LogitechHub()
