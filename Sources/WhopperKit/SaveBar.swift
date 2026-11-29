@@ -418,11 +418,11 @@ public final class SaveBarController: ObservableObject {
     }
 
     @discardableResult
-    public func savePreset(_ name: String,
+    public func savePreset(_ name: String, expires: Bool = true,
                            write: () -> (() -> Bool)?) -> Bool {
         settingsDidChange()
         guard let undo = write() else { return false }
-        confirm("Saved to preset \(name)", undo: undo, expires: true)
+        confirm("Saved to preset \(name)", undo: undo, expires: expires)
         return true
     }
 

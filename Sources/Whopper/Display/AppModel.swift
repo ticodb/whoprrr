@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import Combine
 import DisplayCore
+import WhopperKit
 
 enum ControlState: Equatable {
     case unknown
@@ -29,6 +30,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var presets: [Preset] = []
     @Published var presetError: String?
     /// Name of the last preset applied this session, so a recipe can reapply it.
+    @Published private(set) var lastSavedCopyID: UUID?
     @Published private(set) var lastPresetName: String?
     /// Whether each external display answered a read-only brightness query (by session uuid).
     enum Reach { case checking, responds, silent }
@@ -235,6 +237,7 @@ final class AppModel: ObservableObject {
     func reloadAfterBackup() {
         loadPresets()
         learned = (target?.identity ?? selected?.identity).map { learnedStore.settings(for: $0) } ?? []
+        lastSavedCopyID = nil
         lastPresetName = nil
     }
 
@@ -250,8 +253,34 @@ final class AppModel: ObservableObject {
             defer { busy = false }
             let snap = await controller.snapshot(target: t, extra: learned.map(\.control))
             let p = Preset(name: name, identity: t.identity, values: snap.values, maximums: snap.maximums, notes: notes)
-            do { try store.save(p); loadPresets(); status = "Saved “\(name)” (\(snap.values.count) values)." }
+            do { try store.save(p); loadPresets(); lastSavedCopyID = p.id; status = "Saved “\(name)” (\(snap.values.count) values)." }
             catch { presetError = "Could not save: \(error)" }
+        }
+    }
+
+    func replaceSavedCopy(_ previous: Preset, bar: SaveBarController) {
+        guard let t = target, t.identity.matches(previous.identity), controlsEnabled, !busy else { return }
+        busy = true
+        Task { [self] in
+            defer { busy = false }
+            let snap = await controller.snapshot(target: t, extra: learned.map(\.control))
+            guard target?.identity == t.identity, !snap.values.isEmpty else {
+                bar.problem = "Could not read the display settings."
+                return
+            }
+            let next = Preset(id: previous.id, name: previous.name, createdAt: previous.createdAt,
+                              identity: previous.identity, values: snap.values, maximums: snap.maximums, notes: previous.notes)
+            if !bar.savePreset(previous.name, expires: false, write: {
+                guard (try? store.replace(previous, with: next)) == true else { return nil }
+                loadPresets()
+                return { [weak self] in
+                    guard let self, (try? self.store.replace(next, with: previous)) == true else { return false }
+                    self.loadPresets()
+                    return true
+                }
+            }) {
+                bar.problem = "Could not update the saved copy."
+            }
         }
     }
 
@@ -303,6 +332,7 @@ final class AppModel: ObservableObject {
     private func applyPreset(_ p: Preset, selectedName: String?) -> Bool {
         guard controlsEnabled, let t = target else { return false }
         busy = true; lastRestore = nil; lastPresetName = selectedName
+        lastSavedCopyID = selectedName == nil ? nil : p.id
         Task {
             defer { busy = false }
             do {
