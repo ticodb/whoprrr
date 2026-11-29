@@ -9,7 +9,7 @@ import WhopperKit
 @MainActor
 final class TakeSession: ObservableObject, Identifiable {
     enum Source { case shelf(ShelfCard), file(name: String, madeBy: String?), update(TakeRecord, ShelfNotice) }
-    enum Stage: Equatable { case loading, failed(String), detail, match, review, cookin, done, partPicker }
+    enum Stage: Equatable { case loading, failed(String), detail, match, review, destination, cookin, done, partPicker }
     enum Sending: Equatable { case none, preview(TakeReport.Outcome), sending, sent, failed }
     enum Flag: Equatable { case none, asking, flagged, failed(String) }
 
@@ -46,6 +46,7 @@ final class TakeSession: ObservableObject, Identifiable {
     @Published private(set) var cookinDone = 0
     @Published private(set) var cookinParts: [String] = []
     @Published private(set) var applied: Applied?
+    @Published private(set) var savedSection: String?
     @Published var sending: Sending = .none
     @Published var flag: Flag = .none
     @Published var presetNote: String?
@@ -53,6 +54,8 @@ final class TakeSession: ObservableObject, Identifiable {
     /// The "Stays off for now" groups the person has opened (by group id).
     @Published var openGroups: Set<String> = []
     private var pendingPart: (part: String, tryNow: Bool)?
+    private var destination: UUID?
+    private var undoSection: (() -> Bool)?
 
     init(controller: PicklsssController, card: ShelfCard) { self.controller = controller; source = .shelf(card) }
     init(controller: PicklsssController, file: SharedSetup, madeBy: String?, name: String) {
@@ -91,6 +94,36 @@ final class TakeSession: ObservableObject, Identifiable {
     var fileName: String? { if case .file(let n, _) = source { return n }; return nil }
     /// A setup its own cook looks at while it is being checked cannot be taken yet.
     var canTake: Bool { !(isOwn && card?.shelfState != .public) }
+
+    var singleSection: SharedSection? {
+        guard case .shelf = source, let setup else { return nil }
+        return SharedSection.onlyPart(setup.parts)
+    }
+
+    var canSaveSection: Bool { sectionTake?.usable == true }
+    var canPutSectionBack: Bool { undoSection != nil }
+
+    private var sectionTake: SectionTake? {
+        guard let part = singleSection, let setup, let plan else { return nil }
+        return SectionTake(part: part, setup: setup, plan: plan, environment: env)
+    }
+
+    func destinationDescription(for recipe: Recipe) -> String {
+        guard let take = sectionTake else { return "" }
+        let key = take.part.recipePart
+        let active = controller.recipes.activeID == recipe.id
+        let base = active ? controller.recipes.snapshot([key], sync: false)[key] : recipe.sections[key]
+        let summary: String
+        if take.part == .keys {
+            let reuse = SectionReuse("input")
+            let source = SectionReuse.Source(id: "shelf", name: title, data: Data(), kind: .recipe)
+            summary = reuse.confirmation(source, recipeName: recipe.name, current: base,
+                                         candidate: take.fit(over: base).recipe.sections[key])
+        } else {
+            summary = "Uses the selected \(take.part.title.lowercased()) settings in “\(recipe.name)”."
+        }
+        return active ? summary : summary + " They take effect when you apply the recipe."
+    }
 
     var requirements: [RequirementRow] { setup.map { Requirements.rows($0.requirements, env: env) } ?? [] }
 
@@ -175,8 +208,21 @@ final class TakeSession: ObservableObject, Identifiable {
 
     /// Applying is the first action that changes the Mac. Without the extra the lock card shows; with it, the first take asks
     /// whether to count what the person keeps.
-    func requestApply() { pendingPart = nil; gate() }
-    func requestPart(_ part: String, tryNow: Bool) { pendingPart = (part, tryNow); gate() }
+    func requestApply() {
+        pendingPart = nil
+        destination = nil
+        if singleSection != nil { stage = .destination; message = nil }
+        else { gate() }
+    }
+
+    func requestSection(in recipe: UUID) {
+        guard canSaveSection, controller.recipes.recipe(recipe) != nil else { return }
+        destination = recipe
+        pendingPart = nil
+        gate()
+    }
+
+    func requestPart(_ part: String, tryNow: Bool) { destination = nil; pendingPart = (part, tryNow); gate() }
 
     private func gate() {
         message = nil
@@ -207,14 +253,37 @@ final class TakeSession: ObservableObject, Identifiable {
         guard let setup, let plan, !busy else { return }
         busy = true
         defer { busy = false }
-        let part = pendingPart?.part
+        let selectedRecipe = destination
+        let section = sectionTake
+        if let selectedRecipe {
+            guard canSaveSection, controller.recipes.recipe(selectedRecipe) != nil else {
+                message = "Choose a recipe that’s still available."
+                return
+            }
+            guard Shared.saveBar.flush() else {
+                message = "Could not save the current recipe. Try again before using this section."
+                return
+            }
+        }
+        let part = pendingPart?.part ?? (selectedRecipe == nil ? nil : section?.part.rawValue)
+        let retryStage: Stage = selectedRecipe != nil ? .destination : pendingPart != nil ? .partPicker : .review
         var receipt: TakeReceipt?
         if !isFile, let id = card?.id ?? { if case .update(let t, _) = source { return t.picklsssId }; return nil }() {
             let counted = controller.countChoice.counted
             do { receipt = try await controller.withPass { c, p in try await c.take(pass: p, id: id, counted: counted, part: part) } }
-            catch ShelfFailure.needsExtra { showLock = true; stage = pendingPart != nil ? .partPicker : .review; return }
-            catch let e as ShelfFailure { message = e.message; stage = pendingPart != nil ? .partPicker : .review; return }
+            catch ShelfFailure.needsExtra { showLock = true; stage = retryStage; return }
+            catch let e as ShelfFailure { message = e.message; stage = retryStage; return }
             catch { message = ShelfFailure.offline.message; return }
+        }
+        if let selectedRecipe, let section {
+            guard let name = save(section, in: selectedRecipe) else {
+                message = "Could not save this section to the recipe. Check your settings and try again."
+                return
+            }
+            recordSectionTake(receipt)
+            savedSection = name
+            stage = .done
+            return
         }
         if let pp = pendingPart {
             if isUpdate { Shared.backups.before(.picklsss) }
@@ -331,6 +400,67 @@ final class TakeSession: ObservableObject, Identifiable {
         replan()
     }
 
+    private func save(_ take: SectionTake, in id: UUID) -> String? {
+        let store = controller.recipes
+        let bar = Shared.saveBar
+        guard let recipe = store.recipe(id) else { return nil }
+        let key = take.part.recipePart
+        let old = recipe.sections[key]
+        let active = store.activeID == id
+        undoSection = nil
+        var displayCopy: (name: String, key: String)?
+        if take.part == .display {
+            guard let display = take.fit(over: old).displayPreset,
+                  let gear = take.setup.settings["display"]?["monitor"]?.integer,
+                  let device = take.plan.matches.first(where: { $0.authorIndex == gear })?.receiver,
+                  let name = Shared.model.addSharedPreset(name: display.name, displayKey: device.key, values: display.values) else { return nil }
+            displayCopy = (name, device.key)
+        }
+        func replacement(_ current: Data?) -> Data? {
+            if let displayCopy { return RecipeJSON.encode(["preset": displayCopy.name]) }
+            return take.fit(over: current).recipe.sections[key]
+        }
+        let saved: Bool
+        if active {
+            let priorConfirmation = bar.confirmation?.id
+            saved = bar.copySection(take.saveBarSection, expectedRecipe: id) { replacement($0) }
+            if saved, let confirmation = bar.confirmation, priorConfirmation != confirmation.id {
+                undoSection = { bar.confirmation?.id == confirmation.id && bar.undoSave() }
+            }
+        } else if let next = replacement(old) {
+            saved = store.saveInactiveSection(next, key: key, recipeID: id, replacing: old)
+            if saved, next != old {
+                undoSection = { store.saveInactiveSection(old, key: key, recipeID: id, replacing: next) }
+            }
+        } else {
+            saved = false
+        }
+        if !saved, let displayCopy { Shared.model.removeSharedPreset(named: displayCopy.name, displayKey: displayCopy.key) }
+        return saved ? recipe.name : nil
+    }
+
+    private func recordSectionTake(_ receipt: TakeReceipt?) {
+        guard let card else { return }
+        // A section goes into an existing recipe. Whole-recipe updates must never replace it.
+        controller.record(TakeRecord(picklsssId: card.id, title: card.title, handle: card.cook.handle,
+                                     version: card.version, recipeID: nil, takenAt: Date(),
+                                     counted: receipt?.again == true ? false : receipt?.counted ?? false,
+                                     takeToken: receipt?.again == true ? nil : receipt?.takeToken,
+                                     askFrom: receipt?.askFrom, askUntil: receipt?.askUntil))
+    }
+
+    func putSectionBack() {
+        guard let undoSection else { return }
+        guard undoSection() else {
+            message = "Could not put the section back. The recipe may have changed since you took it."
+            return
+        }
+        self.undoSection = nil
+        savedSection = nil
+        message = "Put back your earlier settings."
+        stage = .destination
+    }
+
     // MARK: One part on its own
 
     private func takePart(_ part: String, tryNow: Bool, setup: SharedSetup, plan: FitPlan, receipt: TakeReceipt?) async {
@@ -356,7 +486,7 @@ final class TakeSession: ObservableObject, Identifiable {
                 Shared.presets.select(.personal(saved.id), at: surface.location)
             }
         }
-        presetNote = landed.isEmpty ? "Nothing in that part could be added to this Mac." : "Added to your presets: " + landed.joined(separator: ", ") + (tryNow ? ". It is on now." : ".")
+        presetNote = landed.isEmpty ? "Nothing in that part could be added to this Mac." : "Added to Saved by you: " + landed.joined(separator: ", ") + (tryNow ? ". It is on now." : ".")
         if !isFile, let c = card, !landed.isEmpty {
             var rec = TakeRecord(picklsssId: c.id, title: c.title, handle: c.cook.handle, version: c.version, recipeID: nil, takenAt: Date(), counted: receipt?.counted ?? false,
                                  takeToken: receipt?.takeToken, askFrom: receipt?.askFrom, askUntil: receipt?.askUntil)

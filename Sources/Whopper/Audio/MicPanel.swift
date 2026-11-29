@@ -7,7 +7,7 @@ struct MicPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Microphone", symbol: "mic", subtitle: "Effects for every app")
-            SectionControls("audio.mic")
+            SectionControls("audio.mic", share: .microphone)
             driverSection
             Divider()
             Toggle("Process my mic and send it to Whoprrr Mic", isOn: Binding(get: { m.settings.mic.enabled }, set: { m.enableMic($0) }))

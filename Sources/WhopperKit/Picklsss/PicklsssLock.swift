@@ -53,7 +53,7 @@ public enum PicklsssWords {
         case "typingLanguage": "Typing language"
         case "clipboard": "Clipboard"
         case "display": "External displays"
-        default: key.prefix(1).uppercased() + key.dropFirst()
+        default: "Other settings"
         }
     }
 

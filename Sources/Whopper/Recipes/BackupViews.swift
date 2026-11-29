@@ -190,7 +190,7 @@ struct RestorePointsView: View {
                         do {
                             review = try controller.compare(point)
                             picked = Set(review?.comparison.lines.map(\.id) ?? [])
-                        } catch { controller.problem = .message(error.localizedDescription) }
+                        } catch { controller.problem = .message("Could not compare this restore point with your current settings.") }
                     }.buttonStyle(.brandQuiet)
                 case .newer:
                     Button("Update Whoprrr") { updates.checkForUpdates() }

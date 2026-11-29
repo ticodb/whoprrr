@@ -9,7 +9,7 @@ struct WindowPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Windows", symbol: "rectangle.split.2x2", subtitle: "Snap, move, resize")
-            SectionControls("windows")
+            SectionControls("windows", share: .windows)
             if !m.trusted { accessBanner }
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Keyboard shortcuts", isOn: bind(\.shortcutsEnabled))

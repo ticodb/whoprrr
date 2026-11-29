@@ -13,7 +13,7 @@ struct ClipboardPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Clipboard", symbol: "doc.on.clipboard", subtitle: "\(c.itemCount) items saved")
-            SectionControls("clipboard")
+            SectionControls("clipboard", share: .clipboard)
             Toggle("Record clipboard history", isOn: bind(\.enabled))
             HStack {
                 Text("Open history")

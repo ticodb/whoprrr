@@ -17,6 +17,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - Each recipe keeps one earlier version from before the first save of your editing visit.
 - Copy from replaces preset menus. Use another recipe, a copy you saved, or a built-in curve. Copied settings save to the current recipe and can be put back.
 - An automatic gear switch asks before it replaces a change in a part you have yet to add to the current recipe.
+- Share a section from its settings page. Filter the Picklsss shelf by kind and choose which recipe receives a section you take.
 - Picklsss shows when you’ve changed your copy before you take an update. Putting back a take leaves your saved recipes intact.
 
 ## 0.9.0 beta 10: setup that lets you go

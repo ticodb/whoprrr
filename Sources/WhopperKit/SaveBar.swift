@@ -55,6 +55,7 @@ struct SaveBarDraft: Codable, Sendable {
 @MainActor
 public final class SaveBarController: ObservableObject {
     public struct Confirmation: Equatable, Sendable {
+        public let id: UUID
         public let message: String
         public let canUndo: Bool
         public let undoTitle: String
@@ -304,9 +305,13 @@ public final class SaveBarController: ObservableObject {
     /// An explicit copy has its own undo, even when there is no active recipe.
     @discardableResult
     public func copySection(_ id: String, expectedRecipe: UUID?, replacing: (Data) -> Data?) -> Bool {
-        guard store.activeID == expectedRecipe, flush(), let section = sections.first(where: { $0.id == id }) else {
-            return false
-        }
+        guard let section = sections.first(where: { $0.id == id }) else { return false }
+        return copySection(section, expectedRecipe: expectedRecipe, replacing: replacing)
+    }
+
+    @discardableResult
+    public func copySection(_ section: SaveBarSection, expectedRecipe: UUID?, replacing: (Data) -> Data?) -> Bool {
+        guard store.activeID == expectedRecipe, flush() else { return false }
         let key = section.recipePart
         let previousRecipe = store.active
         let previousBaseline = store.activeBaseline
@@ -395,16 +400,19 @@ public final class SaveBarController: ObservableObject {
         return true
     }
 
-    public func undoSave() {
-        guard let undo else { return }
+    @discardableResult
+    public func undoSave() -> Bool {
+        guard let undo else { return false }
         dismissConfirmation()
-        if !undo() { problem = "Could not undo the changes." }
+        if undo() { return true }
+        problem = "Could not undo the changes."
+        return false
     }
 
     private func confirm(_ message: String, undoTitle: String = "Undo", undo: (() -> Bool)? = nil, expires: Bool = true) {
         dismissConfirmation()
         self.undo = undo
-        confirmation = Confirmation(message: message, canUndo: undo != nil, undoTitle: undoTitle)
+        confirmation = Confirmation(id: UUID(), message: message, canUndo: undo != nil, undoTitle: undoTitle)
         if expires {
             cancelConfirmation = scheduler.schedule(after: 4) { [weak self] in self?.dismissConfirmation() }
         }

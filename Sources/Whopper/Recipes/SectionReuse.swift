@@ -150,11 +150,11 @@ struct SectionReuse {
         return RecipeJSON.encode(audio)
     }
 
-    func confirmation(_ source: Source, recipeName: String?, current: Data?, candidate: Data?) -> String {
+    func confirmation(_ source: Source, recipeName: String?, alreadySaved: Bool = true, current: Data?, candidate: Data?) -> String {
         let setting: String
         switch key {
         case "input": setting = source.kind == .example ? "key and mouse rules and key mappings" : "keys and mouse settings"
-        case "audio.eq" where source.kind == .curve || RecipeJSON.decode(SystemSoundPreset.self, from: source.data) != nil:
+        case "audio.eq" where source.kind != .recipe && JSONValue.parse(source.data)?["outputSettings"] == nil:
             setting = "equalizer curve"
         case "audio.mic" where source.kind == .curve: setting = "microphone equalizer curve"
         case "audio.mix": setting = "app volumes and mute settings"
@@ -162,8 +162,13 @@ struct SectionReuse {
         case "audio.routing": setting = "microphone input and speaker keep-awake settings"
         default: setting = section.title.lowercased() + " settings"
         }
-        let destination = recipeName.map { "the \(setting) in “\($0)”" } ?? "the \(setting) on this Mac"
-        var message = "Replaces \(destination)."
+        var message: String
+        if let recipeName {
+            message = alreadySaved ? "Replaces the \(setting) in “\(recipeName)”."
+                : "Replaces the \(setting) on this Mac. Saves the result in “\(recipeName)”."
+        } else {
+            message = "Replaces the \(setting) on this Mac."
+        }
         if key == "input", let old = current.flatMap({ RecipeJSON.decode(InputSettings.self, from: $0) }),
            let new = candidate.flatMap({ RecipeJSON.decode(InputSettings.self, from: $0) }) {
             let diff = Self.describeRules(before: old.rules, after: new.rules)

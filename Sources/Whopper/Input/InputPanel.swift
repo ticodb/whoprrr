@@ -21,7 +21,7 @@ struct InputPanel: View {
             PanelHeader("Keys and mouse", symbol: "keyboard", subtitle: "Remap, transform, layer") {
                 Toggle("", isOn: Binding(get: { c.settings.enabled }, set: { c.settings.enabled = $0 })).toggleStyle(.switch).labelsHidden().controlSize(.regular)
             }
-            SectionControls("input")
+            SectionControls("input", share: .keys)
             statusBanner
             if let report = c.importReport { importCard(report) }
 

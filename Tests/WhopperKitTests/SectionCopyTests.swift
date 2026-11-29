@@ -38,3 +38,21 @@ final class SectionCopyTests: RecipeHarnessCase {
         XCTAssertEqual(h.windows.value, "home-windows")
     }
 }
+
+extension SectionCopyTests {
+    func testTakingIntoAnInactiveRecipeLeavesTheLiveRecipeAndOtherSectionsAlone() throws {
+        let h = harness()
+        let road = h.store.create(name: "On the road", symbol: "airplane", includes: ["audio", "windows"], devices: [], autoApply: false)
+        let desk = h.store.create(name: "Desk", symbol: "house", includes: ["audio", "windows"], devices: home, autoApply: false)
+        let key = "windows"
+        let taken = RecipeStore.sections([key: "Split screen"])[key]
+        XCTAssertTrue(h.store.saveInactiveSection(taken, key: key, recipeID: road.id, replacing: road.sections[key]))
+        XCTAssertEqual(h.store.recipe(road.id)?.previous?.sections, road.sections)
+        XCTAssertEqual(h.store.recipe(road.id)?.sections["audio"], road.sections["audio"])
+        XCTAssertEqual(h.store.active, desk)
+        XCTAssertEqual(h.windows.value, "home-windows")
+        XCTAssertFalse(h.store.saveInactiveSection(taken, key: key, recipeID: desk.id, replacing: desk.sections[key]))
+        XCTAssertTrue(h.store.saveInactiveSection(road.sections[key], key: key, recipeID: road.id, replacing: taken))
+        XCTAssertEqual(h.store.recipe(road.id)?.sections, road.sections)
+    }
+}

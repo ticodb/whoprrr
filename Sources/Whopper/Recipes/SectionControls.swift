@@ -12,8 +12,12 @@ struct SectionControls: View {
     @State private var name = ""
     @State private var notes = ""
     private let reuse: SectionReuse
+    private let sharedSection: SharedSection?
 
-    init(_ section: String) { reuse = SectionReuse(section) }
+    init(_ section: String, share: SharedSection? = nil) {
+        reuse = SectionReuse(section)
+        sharedSection = share
+    }
 
     private struct CopyRequest: Identifiable {
         var id: String { source.id }
@@ -36,10 +40,11 @@ struct SectionControls: View {
                 let builtIns = reuse.builtIns(in: library)
                 if !builtIns.isEmpty { choices(reuse.key == "input" ? "Built-in rules" : "Built-in curves", builtIns) }
                 Section("From the shelf") {
-                    Button("Browse Picklsss") { Shared.openSection(.picklsss) }
+                    Button("Browse Picklsss") { PicklsssController.shared.browse(section: shelfSection) }
                 }
             }
             .fixedSize()
+            if let sharedSection { ShareSectionButton(section: sharedSection) }
             Menu {
                 Button("Save a copy to reuse") { name = ""; notes = ""; saving = true }.disabled(!canSaveCopy)
                 if recipes.active == nil {
@@ -82,6 +87,11 @@ struct SectionControls: View {
         }
     }
 
+    private var shelfSection: SharedSection? {
+        if let sharedSection { return sharedSection }
+        return reuse.section.recipePart == "audio" ? .audio : nil
+    }
+
     private var canSaveCopy: Bool { reuse.key != "display" || display.controlsEnabled && !display.busy }
     private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var nameTaken: Bool {
@@ -97,7 +107,8 @@ struct SectionControls: View {
         let candidate = current.flatMap { reuse.replacing($0, with: source, equalizerDevice: device) }
         guard candidate != nil else { bar.problem = "Could not read “\(source.name)”."; return }
         let destination = recipes.active?.name
-        let message = reuse.confirmation(source, recipeName: destination, current: current, candidate: candidate)
+        let message = reuse.confirmation(source, recipeName: destination, alreadySaved: recipes.active?.sections[part] != nil,
+                                         current: current, candidate: candidate)
         request = CopyRequest(source: source, recipeID: recipes.activeID,
                               title: "Use “\(source.name)” in \(destination ?? "your settings")?",
                               message: message, device: device)
@@ -119,5 +130,15 @@ struct SectionControls: View {
                 : "Could not save the copy."
             return
         }
+    }
+}
+
+struct ShareSectionButton: View {
+    let section: SharedSection
+
+    var body: some View {
+        Button("Share") { ShareSession.startSharing(section, controller: PicklsssController.shared) }
+            .buttonStyle(.brandQuiet)
+            .accessibilityLabel("Share \(section.title)")
     }
 }

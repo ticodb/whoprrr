@@ -55,7 +55,9 @@ enum DebugDriver {
         case "window": Shared.showWindow()   // the real window, with its title bar
         case "recipe-save-seed":
             Shared.nav.page = .feature(.windows)
-            _ = Shared.recipes.create(name: "Home Office", symbol: "house", includes: ["windows"], devices: [], autoApply: false)
+            let parts = Set(s["parts"] as? [String] ?? ["windows"])
+            let recipeName = s["name"] as? String ?? "Home Office"
+            _ = Shared.recipes.create(name: recipeName, symbol: "house", includes: parts, devices: [], autoApply: false)
         case "recipe-save-change":
             Shared.windows.settings.gap = s["gap"] as? Double ?? 18
             Shared.saveBar.settingsDidChange()
@@ -172,6 +174,10 @@ enum DebugDriver {
             if let n = c.notices.first(where: { $0.kind == .removed }) { emit("put-back-notice: can=\(c.canPutBack(n))"); if c.canPutBack(n) { c.putBack(n) }; emit("recipes=\(c.recipes.recipes.map(\.name))") }
         case "mine": c.route = .mine; Shared.nav.page = .picklsss; await c.refreshMine(); emit("mine: \(c.mine?.picklsss.map { "\($0.title):\($0.state ?? "?")" } ?? []) failure=\(String(describing: c.mineFailure))")
         case "share-open":
+            if let section = SharedSection(rawValue: str("section")) {
+                ShareSession.startSharing(section, controller: c)
+                return
+            }
             guard let r = c.recipes.recipes.first(where: { $0.name == str("recipe") }) else { emit("share-open: no recipe"); return }
             let mode: ShareSession.Mode = str("mode") == "file" ? .file : .share
             c.sharing = ShareSession(controller: c, recipe: r, mode: mode)

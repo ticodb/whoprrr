@@ -7,7 +7,9 @@ struct AudioPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanelHeader("Audio", symbol: "slider.vertical.3", subtitle: "Equalizer, effects, routing")
+            PanelHeader("Audio", symbol: "slider.vertical.3", subtitle: "Equalizer, effects, routing") {
+                ShareSectionButton(section: .audio)
+            }
             MixerSection()
             eqSection
             if m.settings.eq.enabled {

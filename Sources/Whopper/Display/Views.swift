@@ -10,7 +10,7 @@ struct DisplayPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            SectionControls("display")
+            SectionControls("display", share: .display)
             Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden()
             Group {

@@ -194,7 +194,7 @@ final class BackupController: ObservableObject {
         do {
             try item.contents.backup.encoded().write(to: url, options: .atomic)
             review = nil
-            status = "Backup saved to \(url.deletingLastPathComponent().lastPathComponent). It opens on Macs with your key."
+            status = "Backup saved. It opens on Macs with your key."
         } catch {
             review = nil
             show(error)
@@ -212,10 +212,10 @@ final class BackupController: ObservableObject {
     func open(_ url: URL) {
         guard LicenseController.shared.isLicensed else {
             waitingForActivation = url
-            Shared.showWindow(page: .recipes)
+            Shared.showWindow(page: .backups)
             return
         }
-        Shared.showWindow(page: .recipes)
+        Shared.showWindow(page: .backups)
         review = nil
         before(.opening)
         do {
@@ -375,6 +375,12 @@ final class BackupController: ObservableObject {
     private func show(_ error: Error) {
         if case .newerVersion = error as? WhopperBackup.Problem { problem = .newer; return }
         if case .unsupportedVersion = error as? PresetStoreError { problem = .newer; return }
-        problem = .message(error.localizedDescription)
+        if let failure = error as? RestoreFailure, let message = failure.errorDescription {
+            problem = .message(message)
+        } else if let failure = error as? WhopperBackup.Problem, let message = failure.errorDescription {
+            problem = .message(message)
+        } else {
+            problem = .message("Whoprrr couldn’t finish working with this backup. Check that the file and its folder are available.")
+        }
     }
 }

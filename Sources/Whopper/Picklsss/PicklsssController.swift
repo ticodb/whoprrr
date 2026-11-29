@@ -24,6 +24,7 @@ final class PicklsssController: ObservableObject {
 
     // The shelf
     @Published var tab: BrowseTab = .forGear
+    @Published var kind: ShelfKind = .everything
     @Published var search = ""
     @Published var route: Route = .shelf
     @Published private(set) var cards: [ShelfCard] = []
@@ -33,6 +34,7 @@ final class PicklsssController: ObservableObject {
     @Published private(set) var shelfFailure: ShelfFailure?
     @Published private(set) var gear: [DeviceSignature] = []
     private var loadGeneration = 0
+    private var shelfQuery = ""
     /// For your gear is ranked on this Mac, so it reads as many pages as that takes, up to this many cards.
     private static let rankingCap = 500
 
@@ -180,12 +182,14 @@ final class PicklsssController: ObservableObject {
         let gen = loadGeneration
         loading = true; shelfFailure = nil
         defer { if gen == loadGeneration { loading = false; loadedOnce = true } }
+        let query = search
+        shelfQuery = query
         var all: [ShelfCard] = []
         var cursor: String?
         let apiTab: ShelfTab = tab == .new ? .new : .popular
         do {
             repeat {
-                let page = try await client.list(tab: apiTab, search: search, cursor: cursor)
+                let page = try await client.list(tab: apiTab, search: query, cursor: cursor)
                 all += page.items; cursor = page.next
                 if tab != .forGear { break }
             } while cursor != nil && all.count < Self.rankingCap
@@ -201,17 +205,30 @@ final class PicklsssController: ObservableObject {
     }
 
     func loadMore() async {
-        guard let c = nextCursor, !loading, tab != .forGear else { return }
+        guard let c = nextCursor, !loading else { return }
+        let generation = loadGeneration
         loading = true
-        defer { loading = false }
+        defer { if generation == loadGeneration { loading = false } }
         do {
-            let page = try await client.list(tab: tab == .new ? .new : .popular, search: search, cursor: c)
+            let page = try await client.list(tab: tab == .new ? .new : .popular, search: shelfQuery, cursor: c)
+            guard generation == loadGeneration else { return }
             cards += page.items; nextCursor = page.next
-        } catch let e as ShelfFailure { shelfFailure = e } catch {}
+        } catch let e as ShelfFailure {
+            if generation == loadGeneration { shelfFailure = e }
+        } catch {}
     }
 
     var ranked: (fitting: [ShelfRanking.Ranked], others: [ShelfRanking.Ranked]) {
-        tab == .forGear ? ShelfRanking.forYourGear(cards, gear: gear) : (ShelfRanking.inShelfOrder(cards, gear: gear), [])
+        let filtered = cards.filter(kind.includes)
+        return tab == .forGear ? ShelfRanking.forYourGear(filtered, gear: gear) : (ShelfRanking.inShelfOrder(filtered, gear: gear), [])
+    }
+
+    func browse(section: SharedSection?) {
+        take = nil
+        fileProblem = nil
+        route = .shelf
+        kind = section.map(ShelfKind.init(section:)) ?? .everything
+        Shared.openSection(.picklsss)
     }
 
     // MARK: Opening one
@@ -241,7 +258,7 @@ final class PicklsssController: ObservableObject {
         let opened = SharedSetupFile.decode(data)
         guard let setup = opened.setup else {
             let tampered = opened.report.tampered
-            let lines = opened.report.violations.map(\.message)
+            let lines = opened.report.violations.map(\.reviewMessage)
             let why = tampered ? PicklsssWords.tamperedWhy : (opened.problem?.message ?? "This setup breaks Whoprrr’s limits.")
             fileProblem = FileProblem(name: name, title: PicklsssWords.tamperedTitle, why: why, violations: lines, tampered: tampered)
             take = nil      // a setup already open must not stay on screen as if it were this file

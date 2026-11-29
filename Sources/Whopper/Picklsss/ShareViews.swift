@@ -53,20 +53,21 @@ struct ShareFlowView: View {
     private var goes: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(s.headline).font(Brand.display(20, .semibold))
-            Text(s.recipe.name).font(Brand.subheadline).foregroundStyle(.secondary)
+            if s.onlyPart == nil { Text(s.recipe.name).font(Brand.subheadline).foregroundStyle(.secondary) }
             BrandCard {
                 ForEach(Array(s.rows.enumerated()), id: \.element.id) { i, r in
                     HStack(alignment: .top, spacing: 10) {
-                        Toggle("", isOn: Binding(get: { s.partsOn.contains(r.part) }, set: { s.toggle(r.part, on: $0) }))
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(r.empty).accessibilityLabel(PicklsssWords.partTitle(r.part))
+                        if s.onlyPart == nil {
+                            Toggle("", isOn: Binding(get: { s.partsOn.contains(r.part) }, set: { s.toggle(r.part, on: $0) }))
+                                .labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(r.empty).accessibilityLabel(PicklsssWords.partTitle(r.part))
+                        }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(PicklsssWords.partTitle(r.part)).font(Brand.headline)
-                            Text(r.empty ? "Nothing in this part can be shared from this recipe." : r.detail).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Text(r.empty ? "There are no settings in this section to share." : r.detail).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                             if !r.left.isEmpty { Text("\(r.left.count) \(r.left.count == 1 ? "thing" : "things") left out of this part (listed below)").font(Brand.caption).foregroundStyle(.secondary) }
                             ForEach(Array(r.violations.enumerated()), id: \.offset) { _, v in
                                 VStack(alignment: .leading, spacing: 1) {
-                                    Text(v.message).font(Brand.caption).foregroundStyle(StatusChip.Tone.bad.text).fixedSize(horizontal: false, vertical: true)
-                                    Text(v.line).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                                    Text(v.reviewMessage).font(Brand.caption).foregroundStyle(StatusChip.Tone.bad.text).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                         }
@@ -79,8 +80,8 @@ struct ShareFlowView: View {
                 }
                 if s.rows.isEmpty { Text("This recipe holds nothing that can be shared.").font(Brand.subheadline).foregroundStyle(.secondary) }
             }
-            if s.canIncludeTypingLanguage, let sourceID = s.recipe.inputSourceID {
-                Toggle("Include typing language · \(s.recipe.inputSourceName ?? sourceID)", isOn: $s.includeTypingLanguage)
+            if s.canIncludeTypingLanguage, s.recipe.inputSourceID != nil {
+                Toggle("Include typing language · \(s.recipe.inputSourceName ?? "Selected language")", isOn: $s.includeTypingLanguage)
                     .toggleStyle(.switch).controlSize(.small).font(Brand.subheadline)
                     .onChange(of: s.includeTypingLanguage) { _, _ in s.rebuild() }
                 ForEach(Array(s.typingLanguageProblems.enumerated()), id: \.offset) { _, problem in
@@ -88,13 +89,13 @@ struct ShareFlowView: View {
                 }
             }
             if !s.blocking.isEmpty {
-                Text("A setting past a limit cannot be shared, so nothing can be sent yet. Switch that part off, or change the setting in your recipe. Your own recipe keeps its values; only the shared copy is limited.")
+                Text(s.onlyPart == nil ? "Switch off the affected part or adjust the setting before sharing." : "Adjust the setting and open Share again.")
                     .font(Brand.caption).foregroundStyle(Brand.accentText).fixedSize(horizontal: false, vertical: true)
             }
             BrandCard {
                 DisclosureGroup(isExpanded: $showLeftOut) {
                     VStack(alignment: .leading, spacing: 3) {
-                        ForEach(SharedSetupExport.alwaysLeftOut, id: \.self) { Text("• \($0)").font(Brand.caption).foregroundStyle(.secondary) }
+                        ForEach(s.alwaysLeftOut, id: \.self) { Text("• \($0)").font(Brand.caption).foregroundStyle(.secondary) }
                     }.padding(.top, 4)
                 } label: { Text("Always left out").font(Brand.headline) }
                 if !s.leftOut.isEmpty {
@@ -138,8 +139,7 @@ struct ShareFlowView: View {
                     SectionLabel("Fix these and try again")
                     ForEach(Array(s.errors.enumerated()), id: \.offset) { _, v in
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(v.message).font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
-                            Text("\(v.line) · \(v.limit)").font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(v.reviewMessage).font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
