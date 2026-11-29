@@ -93,6 +93,12 @@ struct MixTapPlan: Equatable {
     }
     let apps: [App]
 
+    init(apps: [App]) { self.apps = apps }
+
+    func adjusted(by mix: MixSettings) -> MixTapPlan {
+        MixTapPlan(apps: apps.filter { mix.apps[$0.id] != nil })
+    }
+
     init(mix: MixSettings, live: [MixApp]) {
         apps = live.filter { ($0.hasPlayedAudio || mix.apps[$0.id] != nil) && !$0.processIDs.isEmpty }
             .map { App(id: $0.id, processes: $0.processIDs.sorted()) }
