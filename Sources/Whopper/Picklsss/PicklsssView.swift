@@ -25,6 +25,9 @@ struct PicklsssView: View {
             if c.route == .shelf, c.take == nil { await c.loadShelf() }
         }
         .onChange(of: c.tab) { _, _ in Task { await c.loadShelf() } }
+        .onChange(of: c.kind.itemParts) { _, _ in
+            if c.take == nil, c.route == .shelf { Task { await c.loadShelf() } }
+        }
     }
 
     private var header: some View {
@@ -79,7 +82,7 @@ struct PicklsssView: View {
                 Button(c.loading ? "Loading" : "Show more") { Task { await c.loadMore() } }.buttonStyle(.brandQuiet).disabled(c.loading)
             }
         }
-        Text("Looking is free. Taking a picklsss puts someone else’s setup on your Mac, fitted to your gear; you review every change before anything happens, and one button puts everything back.")
+        Text("Browsing is free. Picklsss is needed to take shared settings.")
             .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
@@ -91,7 +94,10 @@ struct PicklsssView: View {
 
     private var emptyShelf: some View {
         BrandCard {
-            if c.kind != .everything {
+            if !c.kind.itemParts.isEmpty, c.shelfSupportsItems == false {
+                Text("Single items will appear when the shelf is updated.").font(Brand.subheadline)
+                Button("Show everything") { c.kind = .everything }.buttonStyle(.brandQuiet)
+            } else if c.kind != .everything {
                 Text(c.nextCursor == nil ? "No matches in \(c.kind.rawValue)" : "No matches on this page").font(Brand.display(15, .semibold))
                 Button("Show everything") { c.kind = .everything }.buttonStyle(.brandQuiet)
             } else if c.search.isEmpty {
@@ -108,12 +114,15 @@ struct PicklsssView: View {
         let k = r.card
         return Button { Task { await c.open(k) } } label: {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "fork.knife").font(.system(size: 16, weight: .medium)).frame(width: 38, height: 38)
+                Image(systemName: SharedItemKind.only(k.parts)?.symbol ?? "fork.knife").font(.system(size: 16, weight: .medium)).frame(width: 38, height: 38)
                     .foregroundStyle(Brand.accentText).background(Brand.violet.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(k.title).font(Brand.display(16, .semibold)).lineLimit(2).multilineTextAlignment(.leading)
                         Spacer(minLength: 6)
+                        if SharedItemKind.only(k.parts) != nil {
+                            Label("Open", systemImage: "chevron.right").labelStyle(.iconOnly).foregroundStyle(Brand.accentText)
+                        }
                     }
                     Text("\(PicklsssWords.cookLine(k.cook)) · \(PicklsssWords.keeps(k.keeps)) · \(PicklsssWords.kitchenDays(k.cook.kitchenDays))")
                         .font(Brand.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)

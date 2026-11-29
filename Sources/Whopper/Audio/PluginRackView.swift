@@ -12,12 +12,15 @@ struct PluginRackView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            let slots = m.plugins(target)
             HStack {
                 SectionLabel("Effect plugins")
                 Spacer()
                 addMenu
+                if !slots.isEmpty {
+                    RecipeItemMenu(item: .chain(target == .mic ? .microphoneChain : .outputChain, slots))
+                }
             }
-            let slots = m.plugins(target)
             if slots.isEmpty {
                 Text("None yet. Add compressors, de-essers, EQs, reverbs: any Audio Unit effect installed on this Mac, including Apple’s own.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

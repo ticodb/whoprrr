@@ -1,0 +1,364 @@
+import AppKit
+import AudioCore
+import Foundation
+import InputCore
+import LogitechCore
+import WhopperKit
+import WindowCore
+
+struct LayoutItem: Codable, Equatable {
+    let action: WindowAction
+    let inDrawer: Bool
+    let shortcut: Shortcut?
+
+    init(_ action: WindowAction, in settings: WindowSettings) {
+        self.action = action
+        inDrawer = settings.drawer.contains(action)
+        shortcut = settings.disabled.contains(action.rawValue) ? nil : settings.custom[action.rawValue] ?? action.defaultShortcut
+    }
+
+    init(action: WindowAction, inDrawer: Bool, shortcut: Shortcut?) {
+        self.action = action
+        self.inDrawer = inDrawer
+        self.shortcut = shortcut
+    }
+
+    var summary: String {
+        let drawer = inDrawer ? "In the menu-bar drawer" : "Hidden from the menu-bar drawer"
+        return "\(shortcut.map(ItemWords.shortcut) ?? "No shortcut") · \(drawer)"
+    }
+
+    func setDrawer(in settings: inout WindowSettings) {
+        var drawer = settings.drawerActions ?? WindowSettings.drawerDefault
+        if inDrawer { drawer.insert(action.rawValue) } else { drawer.remove(action.rawValue) }
+        settings.drawerActions = drawer == WindowSettings.drawerDefault ? nil : drawer
+    }
+
+    func set(in settings: inout WindowSettings) {
+        let key = action.rawValue
+        if let shortcut {
+            settings.custom[key] = shortcut == action.defaultShortcut ? nil : shortcut
+            settings.disabled.remove(key)
+        } else {
+            settings.custom[key] = nil
+            settings.disabled.insert(key)
+        }
+        setDrawer(in: &settings)
+    }
+}
+
+enum RecipeItem {
+    case rule(Rule)
+    case layout(LayoutItem)
+    case chain(SharedItemKind, [PluginSlot])
+
+    var kind: SharedItemKind {
+        switch self {
+        case .rule(let rule):
+            if case .key = rule.trigger { return .keyRule }
+            return .mouseRule
+        case .layout: return .windowLayout
+        case .chain(let kind, _): return kind
+        }
+    }
+
+    var sectionKey: String {
+        switch self {
+        case .rule: "input"
+        case .layout: "windows"
+        case .chain: "audio"
+        }
+    }
+
+    var defaultSection: Data? {
+        switch self {
+        case .rule:
+            var settings = InputSettings()
+            settings.defaultsVersion = InputSettings.currentDefaultsVersion
+            return RecipeJSON.encode(settings)
+        case .layout: return RecipeJSON.encode(WindowSettings())
+        case .chain: return RecipeJSON.encode(AudioSettings())
+        }
+    }
+
+    @MainActor var title: String {
+        switch self {
+        case .rule(let rule): ItemWords.rule(rule)
+        case .layout(let layout): layout.action.title
+        case .chain: kind.title
+        }
+    }
+
+    @MainActor var details: [String] {
+        switch self {
+        case .rule(let rule):
+            var lines = [rule.enabled ? "Rule is on" : "Rule is off"]
+            if rule.hold != nil { lines.append("Hold for \(rule.holdMs) ms") }
+            if rule.allowExtraModifiers { lines.append("Allows extra modifiers") }
+            if !rule.scope.bundleIDs.isEmpty {
+                let apps = rule.scope.bundleIDs.map(ItemWords.app).joined(separator: ", ")
+                switch rule.scope.mode {
+                case .only: lines.append("Only in \(apps)")
+                case .except: lines.append("Except in \(apps)")
+                case .everywhere: lines.append("Saved app list: \(apps)")
+                }
+            } else if rule.scope.mode == .only {
+                lines.append("Only runs in selected apps")
+            }
+            if !rule.layouts.isEmpty { lines.append(rule.layouts.map { $0.rawValue.uppercased() }.joined(separator: ", ") + " keyboards") }
+            if !rule.keyboardTypes.isEmpty { lines.append("Limited to specific keyboard types") }
+            if let layer = rule.layer { lines.append("Runs in layer “\(layer)”") }
+            return lines
+        case .layout(let layout): return [layout.summary]
+        case .chain(_, let slots):
+            return slots.map { slot in
+                let name = slot.manufacturer.isEmpty ? slot.name : "\(slot.name) by \(slot.manufacturer)"
+                return slot.enabled ? name : "\(name) · Bypassed"
+            }
+        }
+    }
+
+    @MainActor func export(title: String, line: String, gear: SharedGear?) -> SharedSetupExportResult? {
+        let value: JSONValue?
+        switch self {
+        case .rule(let rule): value = .of(rule)
+        case .layout(let layout):
+            value = .object(["action": .string(layout.action.rawValue), "inDrawer": .bool(layout.inDrawer),
+                             "shortcut": layout.shortcut.flatMap { JSONValue.of($0) } ?? .null])
+        case .chain(_, let plugins): value = .of(plugins)
+        }
+        return value.map { SharedSetupExport.item(kind, settings: $0, title: title, line: line, gear: gear) }
+    }
+
+    static func incoming(_ setup: SharedSetup, env: ReceiverEnvironment) -> RecipeItem? {
+        guard let kind = setup.itemKind, let value = setup.settings[kind.rawValue] else { return nil }
+        switch kind {
+        case .mouseRule, .keyRule: return SharedSetupFit.itemRule(value).decode(Rule.self).map(Self.rule)
+        case .windowLayout:
+            guard let action = value["action"]?.string.flatMap(WindowAction.init(rawValue:)), let drawer = value["inDrawer"]?.bool else { return nil }
+            let shortcut = value["shortcut"].flatMap(SharedSetupFit.itemShortcut)
+            return .layout(LayoutItem(action: action, inDrawer: drawer, shortcut: shortcut))
+        case .outputChain, .microphoneChain:
+            guard let values = SharedSetupFit.itemPlugins(value, for: env) else { return nil }
+            let plugins = values.compactMap { $0.decode(PluginSlot.self) }
+            return plugins.count == values.count ? .chain(kind, plugins) : nil
+        }
+    }
+
+    /// The labels match even when a Logitech button and its ordinary mouse trigger are saved separately.
+    static func sameButton(_ lhs: Trigger, _ rhs: Trigger) -> Bool {
+        func normalized(_ trigger: Trigger) -> Trigger {
+            switch trigger {
+            case .logi(0x50): .mouse(0)
+            case .logi(0x51): .mouse(1)
+            case .logi(0x52): .mouse(2)
+            case .logi(0x53): .mouse(3)
+            case .logi(0x56): .mouse(4)
+            default: trigger
+            }
+        }
+        return normalized(lhs) == normalized(rhs)
+    }
+
+    private func rules(in data: Data) -> [Rule]? {
+        guard case .rule(let rule) = self,
+              let settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
+        return settings.rules.filter { Self.sameButton($0.trigger, rule.trigger) }
+    }
+
+    static func plugins(_ kind: SharedItemKind, in audio: AudioSettings) -> [PluginSlot] {
+        kind == .microphoneChain ? audio.mic.plugins : audio.eq.plugins
+    }
+
+    func fingerprint(_ data: Data) -> Data? {
+        switch self {
+        case .rule: return rules(in: data).flatMap { RecipeJSON.encode($0) }
+        case .layout(let layout):
+            guard let settings = RecipeJSON.decode(WindowSettings.self, from: data) else { return nil }
+            let key = layout.action.rawValue
+            return JSONValue.object([
+                "drawer": .bool(settings.drawer.contains(layout.action)),
+                "disabled": .bool(settings.disabled.contains(key)),
+                "custom": settings.custom[key].flatMap { JSONValue.of($0) } ?? .null,
+            ]).encoded()
+        case .chain(let kind, _):
+            return RecipeJSON.decode(AudioSettings.self, from: data).flatMap { RecipeJSON.encode(Self.plugins(kind, in: $0)) }
+        }
+    }
+
+    /// Transplant only the selected rule slot, layout or rack. Rules that share a trigger stay in their original order on undo.
+    func copy(from source: Data, into target: Data) -> Data? {
+        switch self {
+        case .rule(let incoming):
+            guard let source = RecipeJSON.decode(InputSettings.self, from: source),
+                  var target = RecipeJSON.decode(InputSettings.self, from: target) else { return nil }
+            let matches = source.rules.enumerated().filter { Self.sameButton($0.element.trigger, incoming.trigger) }
+            target.rules.removeAll { Self.sameButton($0.trigger, incoming.trigger) }
+            for (index, rule) in matches { target.rules.insert(rule, at: min(index, target.rules.count)) }
+            return RecipeJSON.encode(target)
+        case .layout(let layout):
+            guard let source = RecipeJSON.decode(WindowSettings.self, from: source),
+                  var target = RecipeJSON.decode(WindowSettings.self, from: target) else { return nil }
+            let key = layout.action.rawValue
+            target.custom[key] = source.custom[key]
+            if source.disabled.contains(key) { target.disabled.insert(key) } else { target.disabled.remove(key) }
+            LayoutItem(layout.action, in: source).setDrawer(in: &target)
+            return RecipeJSON.encode(target)
+        case .chain(let kind, _):
+            guard let source = RecipeJSON.decode(AudioSettings.self, from: source),
+                  var target = RecipeJSON.decode(AudioSettings.self, from: target) else { return nil }
+            if kind == .microphoneChain { target.mic.plugins = source.mic.plugins }
+            else { target.eq.plugins = source.eq.plugins }
+            return RecipeJSON.encode(target)
+        }
+    }
+
+    func inserting(in data: Data) -> Data? {
+        switch self {
+        case .rule(var rule):
+            guard var settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
+            let index = settings.rules.firstIndex { Self.sameButton($0.trigger, rule.trigger) } ?? settings.rules.count
+            settings.rules.removeAll { Self.sameButton($0.trigger, rule.trigger) }
+            rule.id = UUID()
+            settings.rules.insert(rule, at: index)
+            return RecipeJSON.encode(settings)
+        case .layout(let layout):
+            guard var settings = RecipeJSON.decode(WindowSettings.self, from: data) else { return nil }
+            layout.set(in: &settings)
+            return RecipeJSON.encode(settings)
+        case .chain(let kind, let plugins):
+            guard var audio = RecipeJSON.decode(AudioSettings.self, from: data) else { return nil }
+            let copy = plugins.map { plugin in var p = plugin; p.id = UUID(); return p }
+            if kind == .microphoneChain { audio.mic.plugins = copy } else { audio.eq.plugins = copy }
+            return RecipeJSON.encode(audio)
+        }
+    }
+
+    @MainActor func occupied(_ data: Data) -> [String] {
+        switch self {
+        case .rule: return (rules(in: data) ?? []).map { ItemWords.rule($0) + ($0.enabled ? "" : " · Off") }
+        case .layout(let layout):
+            guard let settings = RecipeJSON.decode(WindowSettings.self, from: data) else { return [] }
+            let old = LayoutItem(layout.action, in: settings)
+            let key = layout.action.rawValue
+            return old.inDrawer || old.shortcut != nil || settings.disabled.contains(key) ? [old.summary] : []
+        case .chain(let kind, _):
+            guard let audio = RecipeJSON.decode(AudioSettings.self, from: data) else { return [] }
+            return Self.chain(kind, Self.plugins(kind, in: audio)).details
+        }
+    }
+
+    @MainActor func block(in data: Data, fromShelf: Bool) -> String? {
+        switch self {
+        case .layout(let layout):
+            guard let settings = RecipeJSON.decode(WindowSettings.self, from: data) else { return "These window settings could not be read." }
+            if layout.inDrawer, !settings.drawer.contains(layout.action), settings.drawer.count >= WindowSettings.drawerLimit {
+                return "This recipe’s menu-bar drawer is full. Remove a layout from the drawer before adding this one."
+            }
+            if let shortcut = layout.shortcut, let other = WindowAction.allCases.first(where: {
+                $0 != layout.action && LayoutItem($0, in: settings).shortcut == shortcut
+            }) {
+                return "\(ItemWords.shortcut(shortcut)) is already used by \(other.title). Change that shortcut in the recipe before adding this layout."
+            }
+        case .chain(.outputChain, _) where fromShelf:
+            let dynamics = RecipeJSON.decode(AudioSettings.self, from: data)?.eq.dynamics
+            if dynamics?.limiterEnabled != true || (dynamics?.ceilingDB ?? 0) > SharedSetupTable.limiterCeilingMaxDB {
+                return "Choose a recipe with the system output limiter on and its ceiling set to −1 dB or lower."
+            }
+        default: break
+        }
+        return nil
+    }
+
+    func location(in data: Data, recipeID: UUID) -> TakenItemLocation? {
+        switch self {
+        case .rule:
+            guard let rule = rules(in: data)?.first else { return nil }
+            return TakenItemLocation(recipeID: recipeID, kind: kind, marker: rule.id.uuidString)
+        case .layout(let layout):
+            guard let settings = RecipeJSON.decode(WindowSettings.self, from: data),
+                  let value = JSONValue.of(LayoutItem(layout.action, in: settings)) else { return nil }
+            return TakenItemLocation(recipeID: recipeID, kind: kind, marker: ShareDigest.of(value), slot: layout.action.rawValue)
+        case .chain(let kind, _):
+            guard let audio = RecipeJSON.decode(AudioSettings.self, from: data) else { return nil }
+            return TakenItemLocation(recipeID: recipeID, kind: kind, marker: Self.chainMarker(Self.plugins(kind, in: audio)))
+        }
+    }
+
+    static func isPresent(_ location: TakenItemLocation, in recipe: Recipe) -> Bool {
+        switch location.kind {
+        case .keyRule, .mouseRule:
+            return recipe.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) }?
+                .rules.contains { $0.id.uuidString == location.marker } == true
+        case .windowLayout:
+            guard let data = recipe.sections["windows"], let action = location.slot.flatMap(WindowAction.init(rawValue:)),
+                  let settings = RecipeJSON.decode(WindowSettings.self, from: data),
+                  let value = JSONValue.of(LayoutItem(action, in: settings)) else { return false }
+            return ShareDigest.of(value) == location.marker
+        case .outputChain, .microphoneChain:
+            guard let data = recipe.sections["audio"], let audio = RecipeJSON.decode(AudioSettings.self, from: data) else { return false }
+            return chainMarker(plugins(location.kind, in: audio)) == location.marker
+        }
+    }
+
+    private static func chainMarker(_ plugins: [PluginSlot]) -> String {
+        ShareDigest.of(.strings(plugins.map { $0.id.uuidString }))
+    }
+}
+
+enum ItemWords {
+    static func trigger(_ trigger: Trigger) -> String {
+        switch trigger {
+        case .key(let code): return key(code)
+        case .logi(let code):
+            guard let value = UInt16(exactly: code) else { return "Logitech button" }
+            let name = Reprog.name(of: value)
+            if name.hasPrefix("Control ") { return "Logitech button" }
+            return name.components(separatedBy: " (0x")[0]
+        case .mouse: return trigger.label
+        }
+    }
+
+    @MainActor static func app(_ identifier: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else { return "an app" }
+        return FileManager.default.displayName(atPath: url.path)
+    }
+
+    static func key(_ code: Int) -> String {
+        guard let value = UInt32(exactly: code), value <= 127 else { return "Unlabelled key" }
+        let label = KeyNames.name(for: value)
+        return label.hasPrefix("Key ") ? "Unlabelled key" : label
+    }
+
+    static func shortcut(_ shortcut: Shortcut) -> String {
+        Mods(carbon: shortcut.modifiers).symbols + key(Int(shortcut.keyCode))
+    }
+
+    @MainActor static func rule(_ rule: Rule) -> String {
+        let trigger = mods(rule.requiredMods, empty: "") + trigger(rule.trigger)
+        if let hold = rule.hold { return "\(trigger) · Tap: \(output(rule.tap)) · Hold: \(output(hold))" }
+        return "\(trigger) → \(output(rule.tap))"
+    }
+
+    private static func mods(_ mods: Mods, empty: String) -> String {
+        if mods.isEmpty { return empty }
+        return (mods.contains(.fn) ? "Fn " : "") + mods.symbols
+    }
+
+    @MainActor static func output(_ output: Output) -> String {
+        switch output {
+        case .command(let id):
+            if id == "clipboard.open" { return "Open clipboard history" }
+            if id.hasPrefix("window."), let window = WindowAction(rawValue: String(id.dropFirst("window.".count))) { return window.title }
+            return CommonActions.all.first { $0.id == id }?.title ?? SystemActions.all.first { $0.id == id }?.title ?? "Whoprrr action"
+        case .chord(let chord): return mods(chord.mods, empty: "") + key(chord.key)
+        case .modifiers(let modifiers): return mods(modifiers, empty: "No modifiers")
+        case .sequence(let chords): return chords.isEmpty ? "Do nothing" : chords.map { Self.output(.chord($0)) }.joined(separator: " then ")
+        case .openApp: return "Open an app"
+        case .openURL: return "Open a web address"
+        case .shell: return "Run a shell command"
+        case .text: return "Type text"
+        default: return output.summary
+        }
+    }
+}

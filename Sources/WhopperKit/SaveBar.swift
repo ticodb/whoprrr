@@ -336,7 +336,7 @@ public final class SaveBarController: ObservableObject {
     }
 
     @discardableResult
-    public func copySection(_ section: SaveBarSection, expectedRecipe: UUID?, replacing: (Data) -> Data?) -> Bool {
+    public func copySection(_ section: SaveBarSection, expectedRecipe: UUID?, newPartBase: Data? = nil, replacing: (Data) -> Data?) -> Bool {
         guard store.activeID == expectedRecipe, flush() else { return false }
         let key = section.recipePart
         let previousRecipe = store.active
@@ -347,7 +347,7 @@ public final class SaveBarController: ObservableObject {
            previousRecipe == nil || previousRecipe?.sections[key] != nil { return true }
         guard store.restore([key: candidate]).isEmpty else { return false }
         let afterSnapshot = snapshot()
-        guard let after = afterSnapshot[key], saveCopy(section, live: after, recipe: previousRecipe, baseline: previousBaseline) else {
+        guard let after = afterSnapshot[key], saveCopy(section, live: after, recipe: previousRecipe, baseline: previousBaseline, newPartBase: newPartBase) else {
             _ = store.restore([key: before])
             return false
         }
@@ -365,6 +365,15 @@ public final class SaveBarController: ObservableObject {
                 if let old = previousRecipe?.sections[key], let now = stored[key] {
                     stored[key] = section.copy(old, now)
                     baseline[key] = section.copy(previousBaseline[key] ?? old, baseline[key] ?? now)
+                } else if let newPartBase, let now = stored[key], let withoutItem = section.copy(newPartBase, now),
+                          withoutItem != newPartBase {
+                    // Other settings were added to the new section after the item was saved.
+                    guard let base = baseline[key], let restoredBase = section.copy(before, base) else {
+                        _ = self.store.restore([key: current])
+                        return false
+                    }
+                    stored[key] = withoutItem
+                    baseline[key] = restoredBase
                 } else {
                     stored[key] = nil
                     baseline[key] = nil
@@ -385,7 +394,7 @@ public final class SaveBarController: ObservableObject {
         store.canonicalSnapshot([section.recipePart: value])[section.recipePart].flatMap(section.fingerprint)
     }
 
-    private func saveCopy(_ section: SaveBarSection, live: Data, recipe: Recipe?, baseline: [String: Data]) -> Bool {
+    private func saveCopy(_ section: SaveBarSection, live: Data, recipe: Recipe?, baseline: [String: Data], newPartBase: Data? = nil) -> Bool {
         guard let recipe else { return true }
         let key = section.recipePart
         var stored = recipe.sections
@@ -395,8 +404,15 @@ public final class SaveBarController: ObservableObject {
             stored[key] = new
             applied[key] = newBaseline
         } else {
-            guard section.isRecipeValue(live) else { return false }
-            stored[key] = live
+            let new: Data
+            if let newPartBase {
+                guard let item = section.copy(live, newPartBase) else { return false }
+                new = item
+            } else {
+                new = live
+            }
+            guard section.isRecipeValue(new) else { return false }
+            stored[key] = new
             applied[key] = live
         }
         guard store.saveSections(stored, applied: applied, keepingPrevious: versionTaken) else { return false }

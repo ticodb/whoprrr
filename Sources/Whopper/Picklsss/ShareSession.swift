@@ -26,6 +26,8 @@ final class ShareSession: ObservableObject, Identifiable {
     let recipe: Recipe
     let mode: Mode
     let onlyPart: SharedSection?
+    let onlyItem: RecipeItem?
+    private let itemGear: SharedGear?
     private let displaySource: SharedDisplaySource?
 
     @Published var step: Step = .goes
@@ -49,9 +51,15 @@ final class ShareSession: ObservableObject, Identifiable {
     @Published private(set) var freeExtraNow = false
     @Published private(set) var busy = false
 
-    init(controller: PicklsssController, recipe: Recipe, mode: Mode, onlyPart: SharedSection? = nil, displaySource: SharedDisplaySource? = nil) {
+    init(controller: PicklsssController, recipe: Recipe, mode: Mode, onlyPart: SharedSection? = nil, displaySource: SharedDisplaySource? = nil, onlyItem: RecipeItem? = nil, itemGear: SharedGear? = nil) {
         self.controller = controller; self.recipe = recipe; self.mode = mode; self.onlyPart = onlyPart; self.displaySource = displaySource
+        self.onlyItem = onlyItem; self.itemGear = itemGear
         title = recipe.name
+        if let onlyItem {
+            title = String(onlyItem.title.prefix(SharedSetupTable.titleMax))
+            if title.utf16.count > SharedSetupTable.titleMax { title = onlyItem.kind.title }
+            line = "One \(onlyItem.kind.title.lowercased())."
+        }
         if case .update(let r) = mode { title = r.title }
         handleText = controller.handle ?? ""
         rebuild(initial: true)
@@ -76,11 +84,24 @@ final class ShareSession: ObservableObject, Identifiable {
         controller.presentShare(ShareSession(controller: controller, recipe: recipe, mode: mode, onlyPart: section, displaySource: source))
     }
 
+    static func startSharing(_ item: RecipeItem, controller: PicklsssController, gear: [DeviceSignature]? = nil) {
+        let models = (gear ?? Gear.current()).filter { device in
+            if case .rule(let rule) = item, case .logi = rule.trigger {
+                return device.kind == .logitech && device.role == .mouse
+            }
+            return false
+        }
+        let model = models.count == 1 ? models.first.map(SharedGear.init) : nil
+        controller.presentShare(ShareSession(controller: controller, recipe: Recipe(name: item.kind.title),
+                                            mode: .share, onlyItem: item, itemGear: model))
+    }
+
     var needsHandle: Bool { mode == .share && controller.handle == nil }
     var canIncludeTypingLanguage: Bool { mode == .file }
     var isUpdate: Bool { if case .update = mode { return true }; return false }
     var record: SharedRecord? { if case .update(let r) = mode { return r }; return nil }
     var headline: String {
+        if let onlyItem { return "Share “\(onlyItem.title)”" }
         if mode != .file, let onlyPart { return "Share \(onlyPart.title)" }
         switch mode {
         case .share: return "What goes into your picklsss"
@@ -120,6 +141,10 @@ final class ShareSession: ObservableObject, Identifiable {
     private var lineOrPlaceholder: String { line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "A shared setup." : line.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     func rebuild(initial: Bool = false) {
+        if let onlyItem {
+            export = onlyItem.export(title: titleOrPlaceholder, line: lineOrPlaceholder, gear: itemGear)
+            return
+        }
         let candidates = onlyPart.map { [$0.rawValue] } ?? Self.candidates(recipe)
         if initial {
             if onlyPart != nil { partsOn = Set(candidates) }
@@ -147,7 +172,10 @@ final class ShareSession: ObservableObject, Identifiable {
     }
 
     /// Every violation of the parts that are switched on: the screen says which line and why, and nothing can be sent.
-    var blocking: [SharedSetupViolation] { rows.filter { partsOn.contains($0.part) }.flatMap(\.violations) }
+    var blocking: [SharedSetupViolation] {
+        if onlyItem != nil { return export?.violations ?? [] }
+        return rows.filter { partsOn.contains($0.part) }.flatMap(\.violations)
+    }
     var alwaysLeftOut: [String] {
         guard let onlyPart else { return SharedSetupExport.alwaysLeftOut }
         let common = ["Your other settings and saved copies", "Serial numbers and device identifiers", "Names you gave your gear"]
@@ -169,7 +197,7 @@ final class ShareSession: ObservableObject, Identifiable {
         return (export?.removed.map(\.summary) ?? []) + (export?.adjusted ?? []) + language
     }
     var gearTags: [String] { export?.setup?.relevantGear.map(\.model) ?? [] }
-    var canContinue: Bool { !partsOn.isEmpty && blocking.isEmpty && export?.setup != nil }
+    var canContinue: Bool { (onlyItem != nil || !partsOn.isEmpty) && blocking.isEmpty && export?.setup != nil }
     var fieldProblems: [String] {
         var p: [String] = []
         if let t = ShareFields.titleProblem(title) { p.append(t) }
@@ -225,7 +253,7 @@ final class ShareSession: ObservableObject, Identifiable {
             }
             outcome = out
             controller.rememberHandle(out.handle)
-            controller.recordShared(SharedRecord(picklsssId: out.id, recipeID: onlyPart == nil ? recipe.id : nil, title: s.title, state: out.state.rawValue, version: out.version, parts: s.parts,
+            controller.recordShared(SharedRecord(picklsssId: out.id, recipeID: onlyPart == nil && onlyItem == nil ? recipe.id : nil, title: s.title, state: out.state.rawValue, version: out.version, parts: s.parts,
                                                  digest: ShareDigest.of(setup: s), sharedAt: Date()))
             step = .result
             let had = controller.hasExtra

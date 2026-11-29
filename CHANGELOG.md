@@ -4,6 +4,9 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+### Added
+- Share one mouse button or key rule, window layout, or plugin chain to Picklsss. Filter the shelf by kind and add one item to the recipe you choose, with a choice if it would replace something and Put back after it saves.
+
 ## 0.9.0 beta 11: it saves itself
 
 Released 2026-11-29.

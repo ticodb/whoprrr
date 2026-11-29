@@ -1,0 +1,150 @@
+import AudioCore
+import InputCore
+import WhopperKit
+import WindowCore
+import XCTest
+@testable import Whopper
+
+final class RecipeItemTests: XCTestCase {
+    @MainActor
+    func testOnlyTheChosenRuleIsSharedAndItsReviewUsesPlainNames() throws {
+        var rule = Rule(name: "Private name", trigger: .logi(0xED), tap: .command("clipboard.open"))
+        rule.scope = Scope(mode: .except, bundleIDs: ["com.apple.Terminal"])
+        rule.keyboardTypes = [42]
+        let item = RecipeItem.rule(rule)
+        let setup = try XCTUnwrap(item.export(title: item.title, line: "A shortcut for my desk.",
+                                              gear: SharedGear(role: "mouse", model: "MX Ergo"))?.setup)
+        let wire = String(decoding: setup.encoded(), as: UTF8.self)
+        let review = ([item.title] + item.details).joined(separator: "\n")
+        XCTAssertEqual(setup.parts, ["mouse-rule"])
+        XCTAssertFalse(wire.contains("Private name"))
+        XCTAssertFalse(wire.contains(rule.id.uuidString))
+        XCTAssertTrue(review.contains("Precision button → Open clipboard history"))
+        XCTAssertFalse(review.contains("0x00ED"))
+        XCTAssertFalse(review.contains("clipboard.open"))
+        XCTAssertFalse(review.contains("com.apple.Terminal"))
+        XCTAssertFalse(review.contains("42"))
+    }
+
+    @MainActor
+    func testCopyAndPutBackRestoreSameButtonRulesOnly() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recipes = RecipeStore(url: dir.appendingPathComponent("recipes.json"))
+        let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+        let changes = RecipeItemStore(recipes: recipes, saveBar: bar)
+        var input = InputSettings()
+        input.rules = [
+            Rule(trigger: .logi(0x52), tap: .command("system.missionControl")),
+            Rule(trigger: .mouse(3), tap: .command("common.back")),
+            Rule(trigger: .mouse(2), requiredMods: .shift, tap: .command("system.showDesktop")),
+        ]
+        input.invertMouseWheel = true
+        let original = try XCTUnwrap(RecipeJSON.encode(input))
+        let recipe = recipes.addTaken(Recipe(name: "Desk", sections: ["input": original]))
+        let item = RecipeItem.rule(Rule(trigger: .mouse(2), tap: .command("clipboard.open")))
+        let target = try XCTUnwrap(changes.target(for: item, in: recipe.id, fromShelf: true))
+        XCTAssertEqual(target.occupied.count, 2)
+        XCTAssertTrue(target.occupied[0].contains("Mission Control"))
+        XCTAssertNil(target.problem)
+        let saved = try XCTUnwrap(changes.save(item, in: target, fromShelf: true))
+        let current = try XCTUnwrap(recipes.recipe(recipe.id))
+        let section = try XCTUnwrap(current.sections["input"])
+        var applied = try XCTUnwrap(RecipeJSON.decode(InputSettings.self, from: section))
+        XCTAssertEqual(applied.rules.map(\.tap), [.command("clipboard.open"), .command("common.back")])
+        XCTAssertTrue(applied.invertMouseWheel)
+        XCTAssertTrue(RecipeItem.isPresent(saved.location, in: current))
+
+        applied.enabled = false
+        XCTAssertTrue(recipes.saveInactiveSection(RecipeJSON.encode(applied), key: "input", recipeID: recipe.id, replacing: section))
+        XCTAssertTrue(saved.undo())
+        let restored = try XCTUnwrap(recipes.recipe(recipe.id))
+        let decoded = try XCTUnwrap(restored.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) })
+        XCTAssertEqual(decoded.rules, input.rules)
+        XCTAssertTrue(decoded.invertMouseWheel)
+        XCTAssertFalse(decoded.enabled)
+        XCTAssertFalse(RecipeItem.isPresent(saved.location, in: restored))
+    }
+
+    @MainActor
+    func testAddingAnItemToTheActiveRecipeDoesNotCaptureUnrelatedLiveSettings() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recipes = RecipeStore(url: dir.appendingPathComponent("recipes.json"))
+        let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+        let live = InputSurface()
+        live.settings.defaultsVersion = InputSettings.currentDefaultsVersion
+        live.settings.rules = [Rule(trigger: .mouse(3), tap: .command("common.back"))]
+        live.settings.invertMouseWheel = true
+        recipes.register(live)
+        let desk = recipes.addTaken(Recipe(name: "Desk"))
+        XCTAssertEqual(recipes.apply(desk.id), [])
+        bar.start()
+        let item = RecipeItem.rule(Rule(trigger: .mouse(2), tap: .command("clipboard.open")))
+        let changes = RecipeItemStore(recipes: recipes, saveBar: bar)
+        let target = try XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true))
+        let saved = try XCTUnwrap(changes.save(item, in: target, fromShelf: true))
+        let stored = try XCTUnwrap(recipes.active?.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) })
+        XCTAssertEqual(stored.rules.map(\.trigger), [.mouse(2)])
+        XCTAssertEqual(live.settings.rules.map(\.trigger), [.mouse(3), .mouse(2)])
+        XCTAssertFalse(stored.invertMouseWheel)
+        XCTAssertTrue(live.settings.invertMouseWheel)
+        XCTAssertTrue(saved.undo())
+        XCTAssertNil(recipes.active?.sections["input"])
+        XCTAssertEqual(live.settings.rules.map(\.trigger), [.mouse(3)])
+    }
+
+    @MainActor
+    func testLayoutPreservesGlobalsAndOtherLayoutsAndRejectsShortcutCollision() throws {
+        var windows = WindowSettings()
+        windows.gap = 18
+        windows.shortcutsEnabled = false
+        windows.custom[WindowAction.center.rawValue] = Shortcut(90, Shortcut.opt)
+        let data = try XCTUnwrap(RecipeJSON.encode(windows))
+        let item = RecipeItem.layout(LayoutItem(action: .maximize, inDrawer: true, shortcut: Shortcut(36, Shortcut.ctrl | Shortcut.opt)))
+        XCTAssertNil(item.block(in: data, fromShelf: true))
+        let changed = try XCTUnwrap(item.inserting(in: data))
+        let updated = try XCTUnwrap(RecipeJSON.decode(WindowSettings.self, from: changed))
+        XCTAssertEqual(updated.gap, 18)
+        XCTAssertFalse(updated.shortcutsEnabled)
+        XCTAssertEqual(updated.custom[WindowAction.center.rawValue], windows.custom[WindowAction.center.rawValue])
+        XCTAssertEqual(updated.drawer.count, windows.drawer.count + 1)
+        let collision = RecipeItem.layout(LayoutItem(action: .maximize, inDrawer: true, shortcut: Shortcut(90, Shortcut.opt)))
+        XCTAssertTrue(collision.block(in: data, fromShelf: true)?.contains("Center") == true)
+    }
+
+    @MainActor
+    func testOutputChainRequiresSafeLimiterAndChangesOnlyItsSlots() throws {
+        var audio = AudioSettings()
+        audio.mic.gainDB = 4
+        audio.eq.defaultProfile.preampDB = -5
+        let plugin = PluginSlot(name: "AUDynamicsProcessor", manufacturer: "Apple", type: 1, subtype: 2, manufacturerCode: 3)
+        let item = RecipeItem.chain(.outputChain, [plugin])
+        XCTAssertNotNil(item.block(in: try XCTUnwrap(RecipeJSON.encode(audio)), fromShelf: true))
+        audio.eq.dynamics.limiterEnabled = true
+        let safe = try XCTUnwrap(RecipeJSON.encode(audio))
+        XCTAssertNil(item.block(in: safe, fromShelf: true))
+        let updated = try XCTUnwrap(RecipeJSON.decode(AudioSettings.self, from: XCTUnwrap(item.inserting(in: safe))))
+        XCTAssertEqual(updated.eq.dynamics, audio.eq.dynamics)
+        XCTAssertEqual(updated.eq.defaultProfile, audio.eq.defaultProfile)
+        XCTAssertEqual(updated.mic, audio.mic)
+        XCTAssertEqual(updated.eq.plugins.map(\.name), [plugin.name])
+    }
+}
+
+
+private final class InputSurface: RecipeSurface {
+    let recipeKey = "input"
+    let recipeTitle = "Keys and mouse"
+    var settings = InputSettings()
+
+    func captureRecipeData() -> Data? { RecipeJSON.encode(settings) }
+
+    func applyRecipeData(_ data: Data) -> Bool {
+        guard let value = RecipeJSON.decode(InputSettings.self, from: data) else { return false }
+        settings = value
+        return true
+    }
+}

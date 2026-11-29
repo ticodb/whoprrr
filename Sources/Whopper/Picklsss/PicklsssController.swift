@@ -35,6 +35,8 @@ final class PicklsssController: ObservableObject {
     @Published private(set) var gear: [DeviceSignature] = []
     private var loadGeneration = 0
     private var shelfQuery = ""
+    private var shelfItemParts: [String] = []
+    @Published private(set) var shelfSupportsItems: Bool?
     /// For your gear is ranked on this Mac, so it reads as many pages as that takes, up to this many cards.
     private static let rankingCap = 500
 
@@ -197,13 +199,18 @@ final class PicklsssController: ObservableObject {
         defer { if gen == loadGeneration { loading = false; loadedOnce = true } }
         let query = search
         shelfQuery = query
+        let itemParts = kind.itemParts
+        shelfItemParts = itemParts
         var all: [ShelfCard] = []
         var cursor: String?
         let apiTab: ShelfTab = tab == .new ? .new : .popular
         do {
             repeat {
-                let page = try await client.list(tab: apiTab, search: query, cursor: cursor)
+                let page = try await client.list(tab: apiTab, search: query, cursor: cursor, itemParts: itemParts, supportsItems: true)
+                guard gen == loadGeneration else { return }
+                shelfSupportsItems = page.itemFormat == SharedItemKind.formatVersion
                 all += page.items; cursor = page.next
+                if !itemParts.isEmpty && shelfSupportsItems == false { all = []; cursor = nil; break }
                 if tab != .forGear { break }
             } while cursor != nil && all.count < Self.rankingCap
             guard gen == loadGeneration else { return }
@@ -223,7 +230,7 @@ final class PicklsssController: ObservableObject {
         loading = true
         defer { if generation == loadGeneration { loading = false } }
         do {
-            let page = try await client.list(tab: tab == .new ? .new : .popular, search: shelfQuery, cursor: c)
+            let page = try await client.list(tab: tab == .new ? .new : .popular, search: shelfQuery, cursor: c, itemParts: shelfItemParts, supportsItems: true)
             guard generation == loadGeneration else { return }
             cards += page.items; nextCursor = page.next
         } catch let e as ShelfFailure {
@@ -383,11 +390,15 @@ final class PicklsssController: ObservableObject {
     func record(_ t: TakeRecord) {
         save { s in
             s.prepareMilestones()
-            s.milestones?.recordTake(title: t.title, inRecipes: t.recipeID != nil)
+            s.milestones?.recordTake(title: t.title, inRecipes: t.recipeID != nil || t.itemLocation != nil)
             if let i = s.takes.firstIndex(where: { $0.picklsssId == t.picklsssId }) {
                 var old = s.takes[i]
                 // Taking again keeps the first take's token and counting; only a recipe it lost is replaced.
                 if old.recipeID == nil || !recipes.recipes.contains(where: { $0.id == old.recipeID }) { old.recipeID = t.recipeID }
+                if let location = t.itemLocation {
+                    if old.itemLocation != location { old.activeDays = []; old.verdict = nil }
+                    old.itemLocation = location
+                }
                 if !t.before.isEmpty { old.before = t.before; old.beforeParts = t.beforeParts }
                 old.title = t.title; old.version = max(old.version, t.version)
                 s.takes[i] = old
@@ -405,14 +416,27 @@ final class PicklsssController: ObservableObject {
 
     private func noteActive() {
         var takes = state.takes
-        if tracker.noteActive(recipeID: recipes.activeID, in: &takes) { save { $0.takes = takes } }
+        if tracker.noteActive(recipeID: recipes.activeID, in: &takes, itemStillPresent: itemStillPresent) { save { $0.takes = takes } }
+    }
+
+    private func itemStillPresent(_ location: TakenItemLocation) -> Bool {
+        recipes.recipe(location.recipeID).map { RecipeItem.isPresent(location, in: $0) } ?? false
+    }
+
+    func putBackItem(_ location: TakenItemLocation, for picklsssId: String) {
+        save { state in
+            guard let index = state.takes.firstIndex(where: { $0.picklsssId == picklsssId && $0.itemLocation == location }) else { return }
+            state.takes[index].activeDays = []
+            state.takes[index].verdict = nil
+            state.takes[index].itemLocation = nil
+        }
     }
 
     /// Works out and sends the day-7 answers that are due. One yes or no with the take token, once.
     func answerKeeps() async {
         noteActive()
         var takes = state.takes
-        let due = tracker.due(takes: &takes, recipeIDs: Set(recipes.recipes.map(\.id)))
+        let due = tracker.due(takes: &takes, recipeIDs: Set(recipes.recipes.map(\.id)), itemStillPresent: itemStillPresent)
         save { $0.takes = takes }
         for a in due {
             var err: ShelfFailure?
@@ -471,7 +495,7 @@ final class PicklsssController: ObservableObject {
         mineLoading = true; mineFailure = nil
         defer { mineLoading = false }
         do {
-            let m = try await withPass { c, p in try await c.mine(pass: p) }
+            let m = try await withPass { c, p in try await c.mine(pass: p, supportsItems: true) }
             mine = m
             save { s in
                 s.prepareMilestones()

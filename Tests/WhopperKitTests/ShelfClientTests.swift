@@ -48,6 +48,26 @@ final class ShelfClientTests: XCTestCase {
         XCTAssertEqual(t.sent[0].query.map(\.name), ["tab"])
     }
 
+    func testSingleItemShareChecksServerSupportBeforeUploading() async throws {
+        let setup = try XCTUnwrap(SharedSetup(json: SharedVectors.document("single-mouse-rule")))
+        let share = ShareRequest(setup: setup, handle: "sam.k")
+        let (old, oldTransport) = make((200, #"{"items":[],"next":null}"#))
+        do {
+            _ = try await old.share(pass: "P", share)
+            XCTFail("An older server cannot accept the share")
+        } catch let failure as ShelfFailure {
+            XCTAssertEqual(failure.message, "Sharing single items will be available when the shelf is updated.")
+        }
+        XCTAssertEqual(oldTransport.sent.map(\.method), ["GET"])
+        let (current, currentTransport) = make((200, #"{"items":[],"itemFormat":3}"#),
+                                                (200, #"{"id":"item123","state":"public","version":1,"handle":"sam.k"}"#))
+        _ = try await current.share(pass: "P", share)
+        XCTAssertEqual(currentTransport.sent.map(\.method), ["GET", "POST"])
+        XCTAssertEqual(currentTransport.sent[0].query.first { $0.name == "itemFormat" }?.value, "3")
+        XCTAssertEqual(currentTransport.body(1)["parts"] as? [String], ["mouse-rule"])
+        XCTAssertEqual(currentTransport.body(1)["formatVersion"] as? Int, 3)
+    }
+
     func testCount() async throws {
         let (c, t) = make((200, #"{"count":12,"gearTypes":31}"#))
         let n = try await c.count()

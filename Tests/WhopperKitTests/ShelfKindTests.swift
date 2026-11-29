@@ -14,12 +14,28 @@ final class ShelfKindTests: XCTestCase {
             ShelfCard(id: "monitor", title: "Evening monitor", line: "For a dim room.", parts: ["display"], cook: cook),
             ShelfCard(id: "future", title: "Future file", line: "Newer settings.", parts: ["futurePartUID"], cook: cook)
         ]
-        XCTAssertEqual(ShelfKind.allCases.map(\.rawValue), ["Everything", "Recipes", "Equalizer", "Microphone", "Keys and mouse", "Windows", "Clipboard"])
+        XCTAssertEqual(ShelfKind.allCases.map(\.rawValue), ["Everything", "Recipes", "Equalizer", "Microphone", "Keys and mouse", "Windows", "Clipboard",
+                                                            "Mouse buttons", "Keys", "Window layouts", "Plugin chains"])
         XCTAssertEqual(cards.filter(ShelfKind.everything.includes), cards)
-        for (offset, kind) in ShelfKind.allCases.dropFirst().enumerated() {
+        for (offset, kind) in ShelfKind.allCases.dropFirst().filter({ $0.itemParts.isEmpty }).enumerated() {
             XCTAssertEqual(cards.filter(kind.includes), [cards[offset]])
         }
         XCTAssertEqual(PicklsssWords.partList(cards.last!.parts), "Other settings")
+    }
+
+    func testSingleItemsHaveTheirOwnFilters() {
+        let cards = SharedItemKind.allCases.map {
+            ShelfCard(id: $0.rawValue, title: "One item", line: "For my desk.", parts: [$0.rawValue], cook: ShelfCook(handle: "sam.k"))
+        }
+        XCTAssertEqual(cards.filter(ShelfKind.mouseButtons.includes).map(\.kindLabel), ["Mouse button rule"])
+        XCTAssertEqual(cards.filter(ShelfKind.keys.includes).map(\.kindLabel), ["Key rule"])
+        XCTAssertEqual(cards.filter(ShelfKind.windowLayouts.includes).map(\.kindLabel), ["Window layout"])
+        XCTAssertEqual(cards.filter(ShelfKind.pluginChains.includes).map(\.kindLabel), ["System output plugin chain", "Microphone plugin chain"])
+        XCTAssertTrue(cards.filter(ShelfKind.recipes.includes).isEmpty)
+        XCTAssertTrue(cards.filter(ShelfKind.keysAndMouse.includes).isEmpty)
+        var mouse = cards.first { $0.parts == ["mouse-rule"] }!
+        mouse.gear = [SharedGear(role: "mouse", model: "MX Ergo")]
+        XCTAssertEqual(ShelfRanking.inShelfOrder([mouse], gear: []).first?.listGear, mouse.gear)
     }
 
     func testSingleSectionListOmitsLegacyGearAndFitClaim() {

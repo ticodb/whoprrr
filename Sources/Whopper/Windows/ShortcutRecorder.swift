@@ -34,7 +34,7 @@ struct ShortcutRecorder: NSViewRepresentable {
         @objc private func toggle() { recording.toggle(); if recording { window?.makeFirstResponder(self) } }
         override func resignFirstResponder() -> Bool { recording = false; return super.resignFirstResponder() }
 
-        func refresh() { title = recording ? "Press keys…" : (shortcut?.display ?? "None") }
+        func refresh() { title = recording ? "Press keys…" : (shortcut.map(ItemWords.shortcut) ?? "None") }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             guard recording else { return false }
