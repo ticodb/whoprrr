@@ -154,8 +154,9 @@ struct RecipesView: View {
                 SectionLabel("Sharing")
                 provenance(recipe)
                 HStack {
-                    Button("Share") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .share) }.buttonStyle(.brandQuiet)
-                    Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .file) }.buttonStyle(.brandQuiet)
+                    ShareChoices {
+                        picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: $0)
+                    }
                     if picklsss.takeRecord(forRecipe: recipe.id) != nil {
                         Button("Something is off with this shared setup") { flagging = recipe }.buttonStyle(.brandQuiet)
                     }

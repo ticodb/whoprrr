@@ -157,8 +157,7 @@ struct ShareSectionButton: View {
     let section: SharedSection
 
     var body: some View {
-        Button("Share") { ShareSession.startSharing(section, controller: PicklsssController.shared) }
-            .buttonStyle(.brandQuiet)
+        ShareChoices { ShareSession.startSharing(section, controller: PicklsssController.shared, mode: $0) }
             .accessibilityLabel("Share \(section.title)")
     }
 }

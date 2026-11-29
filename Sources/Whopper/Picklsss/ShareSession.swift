@@ -62,7 +62,7 @@ final class ShareSession: ObservableObject, Identifiable {
                sections: live.filter { $0.key == section.recipePart })
     }
 
-    static func startSharing(_ section: SharedSection, controller: PicklsssController) {
+    static func startSharing(_ section: SharedSection, controller: PicklsssController, mode: Mode = .share) {
         var live = controller.recipes.snapshot([section.recipePart])
         var source: SharedDisplaySource?
         if section == .display {
@@ -73,7 +73,7 @@ final class ShareSession: ObservableObject, Identifiable {
             }
         }
         let recipe = sectionRecipe(section, live: live, gear: Gear.current())
-        controller.sharing = ShareSession(controller: controller, recipe: recipe, mode: .share, onlyPart: section, displaySource: source)
+        controller.sharing = ShareSession(controller: controller, recipe: recipe, mode: mode, onlyPart: section, displaySource: source)
     }
 
     var needsHandle: Bool { mode == .share && controller.handle == nil }
@@ -81,7 +81,7 @@ final class ShareSession: ObservableObject, Identifiable {
     var isUpdate: Bool { if case .update = mode { return true }; return false }
     var record: SharedRecord? { if case .update(let r) = mode { return r }; return nil }
     var headline: String {
-        if let onlyPart { return "Share \(onlyPart.title)" }
+        if mode != .file, let onlyPart { return "Share \(onlyPart.title)" }
         switch mode {
         case .share: return "What goes into your picklsss"
         case .file: return "What goes into the file"

@@ -2,7 +2,18 @@ import SwiftUI
 import AppKit
 import WhopperKit
 
-/// "Share as a picklsss…", "Send as a file…" and "Share the update", from a recipe's menu or the shared list.
+struct ShareChoices: View {
+    let start: (ShareSession.Mode) -> Void
+
+    var body: some View {
+        Menu("Share") {
+            Button("Publicly on Picklsss") { start(.share) }
+            Button("As a file") { start(.file) }
+        }.fixedSize()
+    }
+}
+
+/// Share publicly, save a file, or update a shared setup.
 /// Shows exactly what would leave this Mac, and what is always left out, before anything is sent.
 struct ShareFlowView: View {
     @ObservedObject var s: ShareSession

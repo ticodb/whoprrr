@@ -171,7 +171,7 @@ struct MineView: View {
             else if (c.mine?.picklsss ?? []).isEmpty {
                 BrandCard {
                     Text("You have not shared anything yet").font(Brand.display(15, .semibold))
-                    Text("Open one of your recipes’ menus under Recipes and choose “Share as a picklsss…”. Sharing makes your handle, your keeps and your kitchen time public.")
+                    Text("Open a recipe, choose “Share”, then “Publicly on Picklsss”. Sharing makes your handle, your keeps and your kitchen time public.")
                         .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
