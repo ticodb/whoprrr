@@ -44,6 +44,27 @@ final class BackupComparisonTests: XCTestCase {
         XCTAssertTrue(comparison.restoring([]).hasSameSettings(as: current))
     }
 
+    func testActiveRecipeChangesCanBeSelectedIndependentlyWhenReplacingRecipes() throws {
+        let desk = Recipe(name: "Desk"), studio = Recipe(name: "Studio")
+        let currentFile = RecipeFile(recipes: [desk], activeID: desk.id, appliedSections: ["audio": Data([1])])
+        let targetFile = RecipeFile(recipes: [studio], activeID: studio.id, appliedSections: ["audio": Data([2])])
+        let encoder = JSONEncoder()
+        let current = WhopperBackup(madeWithKeyID: "local", appVersion: "1", files: [.recipes: try encoder.encode(currentFile)])
+        let target = WhopperBackup(madeWithKeyID: "local", appVersion: "1", files: [.recipes: try encoder.encode(targetFile)])
+        let comparison = try BackupComparison(current: current, target: target)
+        XCTAssertEqual(comparison.lines.count, 2)
+        let add = try XCTUnwrap(comparison.lines.first { $0.title == "Studio" })
+        let remove = try XCTUnwrap(comparison.lines.first { $0.title == "Desk" })
+        func selected(_ ids: Set<Int>) throws -> RecipeFile {
+            let backup = comparison.restoring(ids)
+            return try JSONDecoder().decode(RecipeFile.self, from: XCTUnwrap(backup[.recipes]))
+        }
+        XCTAssertEqual(try selected([add.id]).recipes.map(\.id), [desk.id, studio.id])
+        XCTAssertEqual(try selected([add.id]).activeID, studio.id)
+        XCTAssertNil(try selected([remove.id]).activeID)
+        XCTAssertEqual(try selected([add.id, remove.id]).appliedSections, targetFile.appliedSections)
+    }
+
     func testRestoringOneDisplayPresetToFreshMacKeepsFileReadable() throws {
         let id = UUID()
         let display = Data("""

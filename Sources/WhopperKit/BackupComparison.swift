@@ -60,17 +60,6 @@ public struct BackupComparison {
             current[component].map { (component, $0) }
         })
         for component in changed {
-            if component == .recipes, var recipe = edited[component]?.object {
-                // An active recipe cannot refer to a recipe that isn't on this Mac.
-                let ids = recipe["recipes"]?.array?.compactMap { $0["id"] } ?? []
-                if let active = recipe["activeID"], !ids.contains(active) {
-                    recipe["activeID"] = nil
-                    recipe["appliedSections"] = .object([:])
-                    recipe["changedAt"] = nil
-                    recipe["stove"] = nil
-                }
-                edited[component] = .object(recipe)
-            }
             if component == .presets {
                 let path = ArraySlice<Step>([.key("catalog"), .key("selections")])
                 let entries = edited[component]?["catalog"]?["selections"]?.array ?? []
@@ -86,11 +75,30 @@ public struct BackupComparison {
         documents[component] = left
         switch component {
         case .recipes:
+            let activeFields = ["activeID", "appliedSections", "changedAt", "stove"]
+            let leftActive = left?["activeID"], rightActive = right?["activeID"]
+            var addedActive = false
             Self.compareItems(left?["recipes"], right?["recipes"], match: ["id"]) { id, a, b in
                 let name = b?["name"]?.string ?? a?["name"]?.string ?? "Recipe"
                 let path: [Step] = [.key("recipes"), .item(id, match: ["id"])]
                 guard let a, let b else {
-                    add(component, path, name, a, b)
+                    let removingActive = b == nil && leftActive != nil && a?["id"] == leftActive
+                    let addingActive = a == nil && rightActive != nil && b?["id"] == rightActive
+                    let lineID = patches.count
+                    let after = removingActive ? "Removed · No active recipe" : (addingActive ? "Added and made active" : nil)
+                    add(component, path, name, a, b, after: after)
+                    if removingActive {
+                        for field in activeFields {
+                            patches.append(Patch(component: component, path: [.key(field)],
+                                                 value: field == "appliedSections" ? .object([:]) : nil, lineID: lineID))
+                        }
+                    }
+                    if addingActive {
+                        addedActive = true
+                        for field in activeFields {
+                            patches.append(Patch(component: component, path: [.key(field)], value: right?[field], lineID: lineID))
+                        }
+                    }
                     return
                 }
                 for key in keys(a["sections"], b["sections"]) {
@@ -102,9 +110,11 @@ public struct BackupComparison {
                 addFields(component, path, "\(name) · Recipe details", a, b, information)
                 addFields(component, path, "\(name) · Saved versions", a, b, history)
             }
-            addFields(component, [], "Active recipe and saved edit state", left, right,
-                      ["activeID", "appliedSections", "changedAt", "stove"],
-                      names: (Self.activeName(left), Self.activeName(right)))
+            let removedActive = leftActive != nil && !(right?["recipes"]?.array ?? []).contains { $0["id"] == leftActive }
+            if !addedActive && !(removedActive && rightActive == nil) {
+                let names = leftActive == rightActive ? nil : (Self.activeName(left), Self.activeName(right))
+                addFields(component, [], "Active recipe and saved edit state", left, right, activeFields, names: names)
+            }
         case .presets:
             let a = left?["catalog"], b = right?["catalog"]
             for control in keys(a?["yours"], b?["yours"]) {
@@ -230,13 +240,13 @@ public struct BackupComparison {
         let after = JSONValue.object(Dictionary(uniqueKeysWithValues: fields.compactMap { key in b?[key].map { (key, $0) } }))
         guard before != after else { return }
         lines.append(Line(id: start, title: title, now: names?.0 ?? Self.describe(before), after: names?.1 ?? Self.describe(after), device: nil))
-        for field in fields where a?[field] != b?[field] {
+        for field in fields {
             patches.append(Patch(component: component, path: path + [.key(field)], value: b?[field], lineID: start))
         }
     }
 
     private mutating func add(_ component: WhopperBackup.Component, _ path: [Step], _ title: String,
-                              _ a: JSONValue?, _ b: JSONValue?, device: String? = nil) {
+                              _ a: JSONValue?, _ b: JSONValue?, device: String? = nil, after: String? = nil) {
         guard a != b else { return }
         let id = patches.count
         if let a, let b, let values = Self.changedValues(a, b) {
@@ -245,8 +255,8 @@ public struct BackupComparison {
             return
         }
         let now = a == nil ? "Missing" : (b == nil ? "Exists" : Self.describe(a))
-        let after = b == nil ? "Removed" : (a == nil ? "Added · \(Self.describe(b))" : Self.describe(b))
-        lines.append(Line(id: id, title: title, now: now, after: after, device: device))
+        let result = after ?? (b == nil ? "Removed" : (a == nil ? "Added · \(Self.describe(b))" : Self.describe(b)))
+        lines.append(Line(id: id, title: title, now: now, after: result, device: device))
         patches.append(Patch(component: component, path: path, value: b, lineID: id))
     }
 
