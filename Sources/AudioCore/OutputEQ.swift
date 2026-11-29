@@ -78,7 +78,8 @@ final class TapChain {
     init(deviceUID: String, sampleRate: Double, muted: Bool, renders: Bool, profile: EQProfile,
          dynamics: OutputDynamicsSettings = OutputDynamicsSettings(), rack: PluginRack = PluginRack(),
          mix: MixSettings = MixSettings(), plan: MixTapPlan = MixTapPlan(mix: MixSettings(), live: []),
-         fadeIn: Bool = false, sharedGain: Float = 1, trace: MixerTrace, reason: String, gapStart: UInt64?) throws {
+         fadeIn: Bool = false, sharedGain: Float = 1, standby: Bool = false,
+         trace: MixerTrace, reason: String, gapStart: UInt64?) throws {
         guard #available(macOS 14.2, *) else { throw BuildError.unsupportedOS }
         self.deviceUID = deviceUID; self.muted = muted; self.renders = renders; self.sampleRate = sampleRate; self.rack = rack
         self.trace = trace; self.sharedGain = sharedGain
@@ -95,6 +96,7 @@ final class TapChain {
             throw BuildError.mixerMemory
         }
         self.mixer = mixer
+        whoprrr_mixer_set_standby(mixer, standby)
         scratchL = .allocate(capacity: capacity); scratchR = .allocate(capacity: capacity)
     }
 
@@ -115,7 +117,11 @@ final class TapChain {
         let frames = Int(whoprrr_mixer_sum(mixer, inData, scratchL, scratchR, UInt32(capacity)))
         let hasInput = whoprrr_mixer_measure(mixer, scratchL, scratchR, UInt32(frames))
 
-        if renders, frames > 0 {
+        // A route standing by leaves the processors and the shared plugin rack to the one still playing.
+        let waiting = whoprrr_mixer_is_standby(mixer)
+        // IO cycles never overlap, so reaching here in standby means the last rendering cycle is over.
+        if waiting { whoprrr_mixer_note_parked(mixer) }
+        if renders, !waiting, frames > 0 {
             processor.process(left: scratchL, right: scratchR, frames: frames)
             rack.process(left: scratchL, right: scratchR, frames: frames)
             dynamics.process(left: scratchL, right: scratchR, frames: frames)
@@ -128,7 +134,7 @@ final class TapChain {
         }
 
         // Before permission is verified, observe the tap while macOS plays the original.
-        let audible = renders && muted && !suspended && !layoutFailed
+        let audible = renders && muted && !waiting && !suspended && !layoutFailed
         var outputChannels = 0
         for (bi, b) in outs.enumerated() {
             guard let d = b.mData else { continue }
@@ -161,15 +167,23 @@ final class TapChain {
     }
 
     func suspend() { whoprrr_mixer_suspend(mixer) }
+    func activate() { whoprrr_mixer_set_standby(mixer, false) }
+    func park() { whoprrr_mixer_set_standby(mixer, true) }
+    var parked: Bool { whoprrr_mixer_is_parked(mixer) }
     func fadeOut() { whoprrr_mixer_fade_out(mixer) }
     var fadedOut: Bool { whoprrr_mixer_is_faded_out(mixer) }
 
-    func stop(reason: String, currentTrace: MixerTrace? = nil, currentGap: UInt64? = nil) {
+    /// No more IO callbacks once this returns. The taps stay until `stop`.
+    func halt() {
         if let p = procID {
             AudioDeviceStop(aggregateID, p)
             AudioDeviceDestroyIOProcID(aggregateID, p)
             procID = nil
         }
+    }
+
+    func stop(reason: String, currentTrace: MixerTrace? = nil, currentGap: UInt64? = nil) {
+        halt()
         routing.close(reason: reason, trace: currentTrace ?? trace, gapStart: currentGap)
     }
 
@@ -201,6 +215,10 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var cancel: (@Sendable () -> Void)?
     private var meter: DispatchSourceTimer?
     private let work = DispatchQueue(label: "gg.tico.whopper.eq")
+    /// Builds a replacement route and disposes of the old one, so `work` stays free to protect new processes.
+    private let builder = DispatchQueue(label: "gg.tico.whopper.eq.handover", qos: .userInitiated)
+    private var pendingSwap: (id: UUID, route: MixerRoute, trace: MixerTrace)?
+    private var refusedSwap: MixerRoute?
     private var mix = MixSettings()
     private var processMonitor: MixProcessMonitor?
     private var liveApps: [MixApp] = []
@@ -409,7 +427,89 @@ public final class OutputEQEngine: @unchecked Sendable {
         if !keepRack { rack.clear() }
     }
 
+    /// Make before break. Only the app list changed on a healthy route that already covers every turned-down
+    /// process, so the old route can keep playing until the new one is reading its taps.
+    private func canSwap(to route: MixerRoute, adjusted: MixTapPlan, settings: OutputEQSettings, mix: MixSettings) -> Bool {
+        guard let c = chain, let previous = attemptedRoute, route != refusedSwap else { return false }
+        return settings.permissionVerified && c.muted && !c.suspended && !c.layoutFailed
+            && c.renderedAt != 0 && readyDeadline == nil && fadeDeadline == nil && fallback == nil
+            && c.kind == "this output only" && previous.differsOnlyInApps(from: route)
+            && appliedSettings?.plugins == settings.plugins
+            && previous.unprotected(adjusted, routedApps: c.appIDs, fallback: nil, mix: mix).apps.isEmpty
+            // With nothing playing there is no gap to hide, and the replacement might never get an IO cycle.
+            && liveApps.contains { $0.isPlaying }
+    }
+
+    private func startSwap(to route: MixerRoute, settings s: OutputEQSettings, mix: MixSettings, trace: MixerTrace) {
+        let id = UUID(), rack = rack
+        pendingSwap = (id, route, trace)
+        builder.async { [weak self] in
+            var candidate: TapChain?
+            do {
+                let next = try TapChain(deviceUID: route.uid, sampleRate: route.rate, muted: true, renders: true,
+                                        profile: s.profile(for: route.uid), dynamics: s.dynamics, rack: rack, mix: mix,
+                                        plan: route.plan, fadeIn: true, standby: true, trace: trace,
+                                        reason: "hand-over", gapStart: nil)
+                try next.start()
+                let end = DispatchTime.now() + .milliseconds(800)
+                while next.renderedAt == 0, !next.layoutFailed, DispatchTime.now() < end { usleep(2000) }
+                candidate = next
+            } catch {
+                trace.log("hand-over failed", reason: "\(error)", kind: "this output only", gapStart: nil)
+            }
+            self?.work.async { [weak self] in self?.finishSwap(id, candidate) }
+        }
+    }
+
+    private func finishSwap(_ id: UUID, _ candidate: TapChain?) {
+        guard let pending = pendingSwap, pending.id == id else { retire(candidate, reason: "hand-over cancelled"); return }
+        pendingSwap = nil
+        let (s, mix) = configuration()
+        // The world may have moved while the replacement was being built: then it is stale.
+        guard s.enabled, let old = chain, !old.suspended, !old.layoutFailed,
+              MixTapPlan(mix: mix, live: liveApps) == pending.route.plan,
+              (s.targetUID ?? system.defaultOutputUID()) == pending.route.uid,
+              appliedSettings?.plugins == s.plugins, !mix.apps.isEmpty == pending.route.scopedOnly else {
+            retire(candidate, reason: "hand-over out of date")
+            reconcile()
+            return
+        }
+        guard let next = candidate, next.renderedAt != 0, !next.layoutFailed else {
+            refusedSwap = pending.route
+            retire(candidate, reason: "hand-over never rendered")
+            reconcile()
+            return
+        }
+        next.processor.update(s.profile(for: pending.route.uid))
+        next.dynamics.update(s.dynamics)
+        next.updateGains(mix)
+        let started = DispatchTime.now().uptimeNanoseconds
+        old.fadeOut()
+        let end = DispatchTime.now() + .milliseconds(100)
+        while !old.fadedOut, DispatchTime.now() < end { usleep(1000) }
+        // Waiting for one quiet cycle is far quicker than stopping the old device.
+        old.park()
+        while !old.parked, DispatchTime.now() < end { usleep(1000) }
+        if !old.parked { old.halt() }
+        next.activate()
+        chain = next
+        attemptedRoute = pending.route
+        attemptedFallback = MixerFallback(plan: pending.route.plan, mix: mix)
+        appliedSettings = s
+        currentTrace = pending.trace
+        pending.trace.log("swapped", reason: "audio processes changed", kind: next.kind, gapStart: started)
+        retire(old, reason: "replaced")
+        releaseHolds()
+        reportFailures(next.failedApps)
+    }
+
+    private func retire(_ old: TapChain?, reason: String) {
+        guard let old else { return }
+        builder.async { old.stop(reason: reason) }
+    }
+
     private func turnOff(reason: String) {
+        pendingSwap = nil; refusedSwap = nil
         pendingReconcile?.cancel(); pendingReconcile = nil
         observeRate(on: nil)
         processMonitor?.stop(); processMonitor = nil
@@ -489,6 +589,13 @@ public final class OutputEQEngine: @unchecked Sendable {
             failedWhilePlaying.formIntersection(liveApps.filter(\.isPlaying).map(\.id))
             return
         }
+
+        if reason == "audio processes changed", canSwap(to: route, adjusted: adjusted, settings: s, mix: mix) {
+            if pendingSwap == nil { startSwap(to: route, settings: s, mix: mix, trace: trace) }
+            return
+        }
+        // Anything else is done the ordinary way, and a replacement still being built is dropped.
+        pendingSwap = nil
 
         if s.permissionVerified || chain?.muted == true {
             let held = hold(adjusted, on: dev.uid, trace: trace)

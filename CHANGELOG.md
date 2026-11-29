@@ -4,6 +4,9 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+### Changed
+- **Shorter gaps.** When another app or tab starts or stops using audio, the equalizer now pauses for a few hundredths of a second instead of up to half a second. It starts the new audio route before closing the old one.
+
 ## 0.9.0 beta 12: quiet stays quiet
 
 Released 2026-11-29.

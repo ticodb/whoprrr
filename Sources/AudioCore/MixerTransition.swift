@@ -21,6 +21,12 @@ struct MixerRoute: Equatable {
         return nil
     }
 
+    /// Same device, rate and tap scope: a replacement can run beside this route.
+    func differsOnlyInApps(from other: Self) -> Bool {
+        uid == other.uid && deviceID == other.deviceID && rate == other.rate
+            && verified == other.verified && scopedOnly == other.scopedOnly && plan != other.plan
+    }
+
     func unprotected(_ adjusted: MixTapPlan, routedApps: [String], fallback: MixerFallback?, mix: MixSettings) -> MixTapPlan {
         let dedicated = fallback?.separate ?? plan
         return MixTapPlan(apps: adjusted.apps.filter { app in

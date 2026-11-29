@@ -41,11 +41,12 @@ case "plugins":
     }
     exit(0)
 case "tone":
-    // audioprobe tone <device-uid> <delay> <seconds>: a constant tone into one device, for the hold hardware test.
+    // audioprobe tone <device-uid> <delay> <seconds> [amplitude]: a constant tone into one device, for hardware tests.
     // Point it at the Whoprrr Mic loopback and nothing is audible.
     let rest = Array(args.dropFirst())
-    guard rest.count == 3, let delay = Double(rest[1]), let seconds = Double(rest[2]),
-          let dev = system.devices().first(where: { $0.uid == rest[0] && $0.hasOutput }) else { print("usage: tone <uid> <delay> <seconds>"); exit(1) }
+    let amplitude = rest.count == 4 ? Double(rest[3]) ?? 0.1 : 0.1
+    guard rest.count >= 3, let delay = Double(rest[1]), let seconds = Double(rest[2]),
+          let dev = system.devices().first(where: { $0.uid == rest[0] && $0.hasOutput }) else { print("usage: tone <uid> <delay> <seconds> [amplitude]"); exit(1) }
     let rate = 48000.0
     nonisolated(unsafe) var phase = 0.0
     var proc: AudioDeviceIOProcID?
@@ -54,7 +55,7 @@ case "tone":
             guard let data = b.mData else { continue }
             let p = data.assumingMemoryBound(to: Float.self), ch = Int(b.mNumberChannels)
             for i in 0..<Int(b.mDataByteSize) / 4 / max(ch, 1) {
-                let v = Float(0.1 * sin(phase)); phase += 2 * Double.pi * 1000 / rate
+                let v = Float(amplitude * sin(phase)); phase += 2 * Double.pi * 1000 / rate
                 for c in 0..<ch { p[i * ch + c] = v }
             }
         }

@@ -226,6 +226,30 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(route.unprotected(changed, routedApps: ["alerts"], fallback: fallback, mix: mix).apps, changed.apps)
     }
 
+    func testOnlyAnAppListChangeCanBeHandedOver() {
+        func route(uid: String = "a", device: UInt32 = 1, rate: Double = 48000, scoped: Bool = true, apps: [String] = ["x"]) -> MixerRoute {
+            MixerRoute(uid: uid, deviceID: device, rate: rate, verified: true, scopedOnly: scoped,
+                       plan: MixTapPlan(apps: apps.map { .init(id: $0, processes: [1]) }))
+        }
+        XCTAssertTrue(route().differsOnlyInApps(from: route(apps: ["x", "y"])))
+        XCTAssertFalse(route().differsOnlyInApps(from: route()))
+        XCTAssertFalse(route().differsOnlyInApps(from: route(uid: "b", apps: [])))
+        XCTAssertFalse(route().differsOnlyInApps(from: route(device: 2, apps: [])))
+        XCTAssertFalse(route().differsOnlyInApps(from: route(rate: 44100, apps: [])))
+        XCTAssertFalse(route().differsOnlyInApps(from: route(scoped: false, apps: [])))
+    }
+
+    func testStandingByIsOffUntilAskedAndCanBeLifted() throws {
+        let streams = [WhoprrrTapStream(firstBuffer: 0, planar: false, gain: 1)]
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(streams, 1, 1, 2, true))
+        defer { whoprrr_mixer_destroy(mixer) }
+        XCTAssertFalse(whoprrr_mixer_is_standby(mixer))
+        whoprrr_mixer_set_standby(mixer, true)
+        XCTAssertTrue(whoprrr_mixer_is_standby(mixer))
+        whoprrr_mixer_set_standby(mixer, false)
+        XCTAssertFalse(whoprrr_mixer_is_standby(mixer))
+    }
+
     func testHoldEndsOnRenderedIOStopOrFixedDeadline() {
         let start = DispatchTime(uptimeNanoseconds: 10_000)
         let window = MixerHoldWindow(started: start)

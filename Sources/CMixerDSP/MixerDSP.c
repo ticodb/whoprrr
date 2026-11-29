@@ -49,6 +49,8 @@ struct WhoprrrMixer {
     atomic_bool faded;
     atomic_bool badLayout;
     atomic_bool suspended;
+    atomic_bool standby;
+    atomic_bool parked;
     atomic_ullong firstRender;
     WhoprrrGainRamp master;
     MixerChannel channels[];
@@ -67,6 +69,8 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->faded, false);
     atomic_init(&mixer->badLayout, false);
     atomic_init(&mixer->suspended, false);
+    atomic_init(&mixer->standby, false);
+    atomic_init(&mixer->parked, false);
     atomic_init(&mixer->firstRender, 0);
     float start = fadeIn ? 0 : 1;
     mixer->master = (WhoprrrGainRamp){.gain = start, .target = start};
@@ -95,6 +99,24 @@ bool whoprrr_mixer_is_faded_out(const WhoprrrMixer *mixer) {
 
 bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->badLayout, memory_order_relaxed);
+}
+
+void whoprrr_mixer_set_standby(WhoprrrMixer *mixer, bool standby) {
+    // Releasing the hand-over publishes everything the old route last wrote to the shared plugin rack.
+    if (standby) atomic_store_explicit(&mixer->parked, false, memory_order_relaxed);
+    atomic_store_explicit(&mixer->standby, standby, memory_order_release);
+}
+
+bool whoprrr_mixer_is_standby(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->standby, memory_order_acquire);
+}
+
+void whoprrr_mixer_note_parked(WhoprrrMixer *mixer) {
+    atomic_store_explicit(&mixer->parked, true, memory_order_release);
+}
+
+bool whoprrr_mixer_is_parked(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->parked, memory_order_acquire);
 }
 
 void whoprrr_mixer_suspend(WhoprrrMixer *mixer) {
