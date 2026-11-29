@@ -268,12 +268,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         guard !backupRecoveryFailed else { return }
+        let didStart = ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1"
+        if didStart { Shared.audio.stopEQ() }
         Shared.saveBar.noteLeaving()
         Shared.backups.endEditingVisit()
         UpdateController.shared.backUpBeforeQuit()
         BackupController.finishPendingPoints()
         // A no-start screenshot run owns no system input settings to restore.
-        if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" { Shared.input.shutdown() }
+        if didStart { Shared.input.shutdown() }
     }
 
     /// Document files opened from Finder or dropped on the app are checked before presenting any actions.

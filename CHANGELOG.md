@@ -6,6 +6,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 - Whoprrr keeps restore points on this Mac after editing visits and before restores and updates. In Recipes, choose Restore points to see what changed, restore selected settings, or undo the restore. Use Export a backup file or Open a backup file to move a backup between Macs.
 
+- The mixer keeps adjusted apps quiet while the equalizer changes audio routes.
 - The equalizer starts working as soon as you allow System Audio Recording, without reopening Whoprrr.
 - Sound sent to a different output (such as a notification) is no longer pulled onto the equalized one.
 - The menu-bar window shrinks back after a section, and section pages use its full width.

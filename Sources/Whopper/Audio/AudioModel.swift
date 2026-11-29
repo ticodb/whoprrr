@@ -220,7 +220,7 @@ final class AudioModel: ObservableObject {
         engineControl.async { engine.apply(s, mix: mix) }
     }
 
-    private func stopEQ() {
+    func stopEQ() {
         stopWatchingForAudioGrant()
         guard eqRunning else { return }
         eqRunning = false

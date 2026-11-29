@@ -127,7 +127,7 @@ struct MixerSection: View {
                 }.frame(width: 22)
             }
             if model.mixFailures.contains(row.id), adjusted != nil {
-                Text("Could not take control of this app’s sound.")
+                Text("Could not apply this app’s volume setting. Audio may play at the macOS volume.")
                     .font(Brand.caption2).foregroundStyle(.secondary).padding(.leading, 36)
             }
         }.padding(.vertical, 5)
