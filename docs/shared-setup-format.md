@@ -870,3 +870,19 @@ Every part, every field. It is the vector `full-example`, and a test checks that
   "title": "Quiet desk"
 }
 ```
+
+## 10. One item on the shelf
+
+Version **3** uses the same envelope, title and description limits, card agreement, and size limit. Version 1 still carries complete sections. Version 2 was previously used as an unknown shelf format and remains unknown. Version 3 has exactly one entry in `parts` and only that key in `settings`. It does not carry a typing language.
+
+| Part | Settings value | Permissions |
+| --- | --- | --- |
+| `mouse-rule` | One Rule from section 4 with a mouse or Logitech trigger | Accessibility, Input Monitoring |
+| `key-rule` | One Rule from section 4 with a key trigger | Accessibility, Input Monitoring |
+| `window-layout` | `{ "action", "inDrawer", "shortcut" }`. An existing layout name, a Boolean, and either `null` or `{ "key", "modifiers" }` with the same window shortcut limits as section 4 | Accessibility |
+| `output-chain` | `{ "plugins": [Plugin] }`. One to ten entries in order, using the Plugin definition in section 4 | System Audio |
+| `microphone-chain` | The same chain shape, for the microphone | Microphone |
+
+A rule may carry one model of the matching role. The other items have empty gear. The requirements list the permissions above in order, a null minimum macOS version, and the distinct plugin names in chain order. An output chain can be added only to a recipe whose output limiter is already on and set to −1 dB or lower. The share carries no limiter controls. On take, every plugin must be available locally, and these run out of process with their own defaults.
+
+The Mac asks the shelf whether it supports this format before sending a share. Requests with `itemFormat=3` to the public shelf receive `itemFormat: 3` from a server that understands it. List, item, take and mine requests opt in with that value so older apps keep seeing their existing kinds.

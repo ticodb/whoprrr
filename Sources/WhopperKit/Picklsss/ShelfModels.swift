@@ -95,6 +95,7 @@ public struct ShelfPage: Codable, Equatable, Sendable {
     public var items: [ShelfCard]
     /// The cursor for the next page; nil on the last one.
     public var next: String?
+    public var itemFormat: Int?
 }
 
 /// One shared setup opened: the card and the document, exactly as the cook sent it.

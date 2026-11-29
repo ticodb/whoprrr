@@ -63,6 +63,7 @@ public struct SharedSetup: Codable, Equatable, Sendable {
     }
 
     public var relevantGearIndices: [Int] {
+        if itemKind != nil { return Array(gear.indices) }
         var referenced = Set<Int>()
         _ = mappingGearReferences { index in
             referenced.insert(index)

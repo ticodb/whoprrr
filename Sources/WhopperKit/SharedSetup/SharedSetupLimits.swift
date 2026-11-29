@@ -177,16 +177,25 @@ private struct Checker {
         guard let top = doc.object else {
             add("", "shape", "This is not a shared setup: it could not be read.", tampered: true); return
         }
-        if let v = top["formatVersion"], v.integer != T.formatVersion {
+        let singleItem = top["formatVersion"]?.integer == SharedItemKind.formatVersion
+        if let v = top["formatVersion"], v.integer != T.formatVersion, !singleItem {
             let newer = (v.number ?? 0) > Double(T.formatVersion)
             add("formatVersion", "format", newer ? "This setup was made with a newer Whoprrr. Update Whoprrr to open it." : "This setup is in a format Whoprrr does not know.")
             return
         }
-        guard let o = fields(doc, "", required: ["formatVersion", "title", "line", "parts", "gear", "requirements", "settings"], optional: ["typingLanguage"], what: "The setup") else { return }
+        guard let o = fields(doc, "", required: ["formatVersion", "title", "line", "parts", "gear", "requirements", "settings"], optional: singleItem ? [] : ["typingLanguage"], what: "The setup") else { return }
         if top["formatVersion"] == nil { return }
 
         _ = text(o, "title", "", max: T.titleMax, what: "The title", personal: false)
         _ = text(o, "line", "", max: T.lineMax, what: "The description", personal: false)
+
+        if singleItem {
+            checkGear(o)
+            checkRequirements(o)
+            checkItem(o)
+            checkSize(doc)
+            return
+        }
 
         let parts = names(o, "parts", "", T.parts, max: T.parts.count, what: "The list of parts") ?? []
         if let a = o["parts"]?.array, a.isEmpty { add("parts", "shape", "A setup must hold at least one part.", tampered: true) }
@@ -225,6 +234,54 @@ private struct Checker {
             }
         }
 
+        checkSize(doc)
+    }
+
+    mutating func checkItem(_ o: [String: JSONValue]) {
+        guard let parts = o["parts"]?.array, parts.count == 1, let part = parts.first?.string,
+              let kind = SharedItemKind(rawValue: part) else {
+            add("parts", "shape", "A single share must name exactly one kind of item.", tampered: true)
+            return
+        }
+        guard let settings = fields(o["settings"], "settings", required: [part], what: "The item settings"),
+              let value = settings[part] else { return }
+        let path = join("settings", part)
+        let allowedRoles = kind.gearRole.map { [$0] } ?? []
+        if gearRoles.count > allowedRoles.count || !gearRoles.allSatisfy(allowedRoles.contains) {
+            add("gear", "shape", "Only the model of the device that uses this rule can be shared.", tampered: true)
+        }
+        if let requirements = o["requirements"]?.decode(SharedRequirements.self),
+           requirements != kind.requirements(for: value) {
+            add("requirements", "shape", "The listed requirements must match this item.", tampered: true)
+        }
+        switch kind {
+        case .mouseRule, .keyRule:
+            rule(value, path, n: 1)
+            let allowed = kind == .keyRule ? ["key"] : ["mouse", "logi"]
+            if let trigger = value["trigger"]?["type"]?.string, !allowed.contains(trigger) {
+                add(join(path, "trigger"), "shape", "The button or key does not match the kind of rule being shared.", tampered: true)
+            }
+        case .windowLayout:
+            guard let layout = fields(value, path, required: ["action", "inDrawer", "shortcut"], what: "The window layout") else { return }
+            _ = choice(layout, "action", path, T.windowActions, what: "The layout")
+            _ = bool(layout, "inDrawer", path, what: "The layout’s drawer switch")
+            let sp = join(path, "shortcut")
+            if let v = layout["shortcut"], !v.isNull,
+               let s = fields(v, sp, required: ["key", "modifiers"], what: "The window shortcut") {
+                let key = number(s, "key", sp, T.keyCode, what: "The shortcut key", whole: true)
+                let mods = names(s, "modifiers", sp, T.shortcutModifiers, max: 4, what: "The shortcut modifiers")
+                shortcut(key: key, mods: mods, sp, what: "The window shortcut")
+            }
+        case .outputChain, .microphoneChain:
+            guard let chain = fields(value, path, required: ["plugins"], what: "The plugin chain") else { return }
+            plugins(chain, "plugins", path, ctx: "Plugin chain")
+            if chain["plugins"]?.array?.isEmpty == true {
+                add(join(path, "plugins"), "shape", "A shared chain needs at least one plugin.", tampered: true)
+            }
+        }
+    }
+
+    mutating func checkSize(_ doc: JSONValue) {
         let size = doc.encoded().count
         if size > T.maxBytes { add("", "size", "This setup is \(size / 1024) KB. The most a shared setup can be is \(T.maxBytes / 1024) KB.") }
     }
