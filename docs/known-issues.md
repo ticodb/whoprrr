@@ -13,8 +13,9 @@
 - Quit Logi Options+ and Karabiner-Elements when you use the same buttons or keys in Whoprrr.
 
 ## Audio
-- **Unidentified mixer audio.** The added ceiling is based on the lowest positive saved app level, with a 10% floor. It can turn down all audio on a shared-only route, including system sounds and shared WebKit audio, even if the app with that saved level is closed. Muting an app, setting it to 0%, or resetting it can lift only the added ceiling. Any resulting gain increase ramps up. Saved mutes and 0% levels apply to audio the mixer can attribute to that app. This protection does not help while another app has its own mixer route. New or misattributed streams can still play loudly while the mixer identifies them.
-- **Capture interruptions.** Apps can play at their native volume before capture starts, while outputs or sample rates change, after waking or losing permission, and when Whoprrr quits or cannot rebuild a route. During a rebuild, a temporary mute can fail, expire, or lift when the new route starts before all adjusted streams are covered.
+- **Brief dip in all sound.** When apps start or stop playing, Whoprrr may reconnect the mixer. You may hear a brief dip across all apps.
+- **A turned-down app can play at its normal volume.** This can happen briefly when another app has its own mixer route or when you switch outputs. It can also happen if Whoprrr loses access to audio or while Whoprrr quits or updates. The mixer can apply your saved level again once capture resumes.
+- **Shared audio can sound quieter.** When all audio goes through one shared mixer route, Whoprrr can turn down the whole mix, including system sounds, using the lowest saved app level above zero. The limit has a 10% floor and can apply even if the app with that saved level is closed. Saved mutes and 0% settings still apply to audio Whoprrr can match to that app.
 - The system equalizer and effects refuse virtual output devices. DRM-protected playback may arrive silent in the process tap.
 - **VST and VST3 plugins are not supported**, only Audio Units. A plugin with no Audio Unit version will not appear.
 - Plugins that only support mono or surround are not supported. About 15% of tested plugins need **Run inside Whoprrr** (the app then shares their risk of crashing).
