@@ -31,4 +31,21 @@ final class PanelPlacementTests: XCTestCase {
         let f = PanelPlacement.frame(beside: d, size: CGSize(width: 940, height: 700), visible: screen)
         XCTAssertEqual(f.minX, d.maxX + 8)
     }
+
+    func testReusedDrawerFitsOverviewEvenWhenItsContentHasNotChanged() {
+        let large = CGRect(x: 120, y: 20, width: 720, height: 720)
+        let overview = CGSize(width: 400, height: 320)
+        let fitted = PanelPlacement.drawerFrame(current: large, size: overview, visible: nil)
+        XCTAssertEqual(fitted, CGRect(x: 280, y: 420, width: 400, height: 320))
+        XCTAssertNil(PanelPlacement.drawerFrame(current: fitted!, size: overview, visible: nil))
+    }
+
+    func testDrawerFitStaysOnItsScreenAndIgnoresEmptyLayout() {
+        let old = CGRect(x: -410, y: 100, width: 400, height: 320)
+        let screen = CGRect(x: -1000, y: 0, width: 1000, height: 800)
+        let size = CGSize(width: 720, height: 400)
+        XCTAssertEqual(PanelPlacement.drawerFrame(current: old, size: size, visible: screen),
+                       CGRect(x: -720, y: 20, width: 720, height: 400))
+        XCTAssertNil(PanelPlacement.drawerFrame(current: old, size: .zero, visible: screen))
+    }
 }

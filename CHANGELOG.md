@@ -16,7 +16,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - The mixer keeps adjusted apps quiet while the equalizer changes audio routes.
 - The equalizer starts working as soon as you allow System Audio Recording, without reopening Whoprrr.
 - Sound sent to a different output (such as a notification) is no longer pulled onto the equalized one.
-- The menu-bar window shrinks back after a section, and section pages use its full width.
+- The menu-bar drawer fits its contents when it reopens after you visit the main window or the permission guide.
 - The added-pickle animation stays long enough to see. Button labels no longer end in an ellipsis.
 - Recipes save the sections you edit two seconds after you stop. Press ⌘S to save now. Use the mark in the title bar or menu-bar drawer to put back a section, add a part, retry a failed save, or make a new recipe.
 - The recipe mark explains what already saved. Keep changes accepts those edits and clears their count. The changes popover fits its contents and scrolls when the list is long.
