@@ -167,12 +167,7 @@ final class TakeSession: ObservableObject, Identifiable {
         guard let id = card?.id ?? { if case .update(let t, _) = source { return t.picklsssId }; return nil }() else { return }
         do {
             let it = try await controller.withPass { c, p in try await c.item(pass: p, id: id, supportsItems: true) }
-            // The Mac checks every setup it opens, whoever vouched for it.
-            let report = SharedSetupLimits.check(value: it.document)
-            guard report.ok, let s = SharedSetup(json: it.document) else {
-                stage = .failed("This shared setup breaks Whoprrr’s limits, so it was not opened. Nothing on this Mac changed."); return
-            }
-            item = it; setup = s
+            item = it; setup = it.setup
             prepare()
         } catch let e as ShelfFailure { stage = .failed(e.message) } catch { stage = .failed(ShelfFailure.offline.message) }
     }

@@ -77,10 +77,43 @@ final class ShelfClientTests: XCTestCase {
     // MARK: Opening and taking
 
     func testItemCarriesTheCardAndTheDocument() async throws {
-        let (c, t) = make((200, #"{"id":"wK3n9xQ2pLs","title":"Quiet desk","line":"x","parts":["audio"],"gear":[],"requirements":{"plugins":[],"minMacOS":null,"permissions":[]},"cook":{"handle":"ana.kitchen","rank":"dishwasher","keeps":0,"kitchenDays":1},"keeps":0,"version":1,"createdAt":"","updatedAt":"","state":"public","document":{"a":1},"formatVersion":1}"#))
-        let item = try await c.item(pass: "P", id: "wK3n9xQ2pLs")
-        XCTAssertEqual(item.document, .object(["a": .int(1)])); XCTAssertEqual(item.formatVersion, 1); XCTAssertEqual(item.card.shelfState, .public)
+        var setup = try XCTUnwrap(SharedSetup(json: SharedVectors.document("ordinary-audio-only")))
+        setup.title = " Quiet  desk "
+        let card = ShelfCard(id: "wK3n9xQ2pLs", title: "Quiet desk", line: setup.line, parts: setup.parts, gear: setup.gear,
+                             requirements: setup.requirements, cook: ShelfCook(handle: "ana.kitchen"), state: "public")
+        var reply = try XCTUnwrap(JSONValue.of(card)?.object)
+        reply["document"] = setup.json
+        reply["formatVersion"] = .int(1)
+        let (c, t) = make((200, String(decoding: JSONValue.object(reply).encoded(), as: UTF8.self)))
+        let item = try await c.item(pass: "P", id: card.id)
+        XCTAssertEqual(item.document, setup.json); XCTAssertEqual(item.formatVersion, 1); XCTAssertEqual(item.card.shelfState, .public)
         XCTAssertEqual(t.body()["pass"] as? String, "P"); XCTAssertEqual(t.body()["id"] as? String, "wK3n9xQ2pLs")
+    }
+
+    func testItemRejectsMismatchedFormatAndCardFields() async throws {
+        let setup = try XCTUnwrap(SharedSetup(json: SharedVectors.document("single-mouse-rule")))
+        let card = ShelfCard(id: "item123", title: setup.title, line: setup.line, parts: setup.parts,
+                             gear: setup.gear, requirements: setup.requirements, cook: ShelfCook(handle: "sam.k"))
+        var reply = try XCTUnwrap(JSONValue.of(card)?.object)
+        reply["document"] = setup.json
+        reply["formatVersion"] = .int(3)
+        let cases: [(String, JSONValue?)] = [
+            ("formatVersion", .int(1)), ("formatVersion", nil), ("id", .string("other123")),
+            ("title", .string("Another title")), ("line", .string("Another line")), ("parts", .strings(["audio"])),
+            ("gear", .array([])), ("requirements", JSONValue.of(SharedRequirements())),
+        ]
+        for (field, value) in cases {
+            var broken = reply
+            broken[field] = value
+            let (client, _) = make((200, String(decoding: JSONValue.object(broken).encoded(), as: UTF8.self)))
+            do {
+                _ = try await client.item(pass: "P", id: card.id, supportsItems: true)
+                XCTFail("A mismatched \(field) was accepted")
+            } catch is ShelfFailure {}
+        }
+        let (valid, _) = make((200, String(decoding: JSONValue.object(reply).encoded(), as: UTF8.self)))
+        let item = try await valid.item(pass: "P", id: card.id, supportsItems: true)
+        XCTAssertEqual(item.document, setup.json)
     }
 
     func testTakeSendsTheAnswerAndReturnsTheToken() async throws {

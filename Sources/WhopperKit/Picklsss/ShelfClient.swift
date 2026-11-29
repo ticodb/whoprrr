@@ -144,7 +144,14 @@ public struct ShelfClient: Sendable {
         if supportsItems { body["itemFormat"] = SharedItemKind.formatVersion }
         let r = try await post("api/shelf/item", body)
         guard let v = JSONValue.parse(r), let o = v.object, let doc = o["document"], let card = v.decode(ShelfCard.self) else { throw malformed() }
-        return ShelfItem(card: card, document: doc, formatVersion: o["formatVersion"]?.integer ?? 1)
+        // Check every document on this Mac, including documents from an older shelf server.
+        guard SharedSetupLimits.check(value: doc).ok, let setup = SharedSetup(json: doc) else {
+            throw ShelfFailure.other(status: 200, code: nil, message: "This shared setup breaks Whoprrr’s limits, so it was not opened.")
+        }
+        guard card.id == id, o["formatVersion"]?.integer == setup.formatVersion, card.agrees(with: setup) else {
+            throw ShelfFailure.other(status: 200, code: nil, message: "This shared setup does not match its card, so it was not opened.")
+        }
+        return ShelfItem(card: card, document: doc, setup: setup)
     }
 
     /// `counted` is the person's answer to "Count what you keep?". `part` is informational.

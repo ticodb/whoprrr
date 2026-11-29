@@ -227,7 +227,7 @@ final class ShareSession: ObservableObject, Identifiable {
         guard case .update(let r) = mode else { return }
         do {
             let it = try await controller.withPass { c, p in try await c.item(pass: p, id: r.picklsssId) }
-            previous = SharedSetup(json: it.document)
+            previous = it.setup
             if line.isEmpty { line = it.card.line }
             rebuild()
         } catch let e as ShelfFailure { message = e.message } catch {}

@@ -86,6 +86,24 @@ public struct ShelfCard: Codable, Equatable, Identifiable, Sendable {
         note = try c.decodeIfPresent(String.self, forKey: .note)
     }
 
+    func agrees(with setup: SharedSetup) -> Bool {
+        // Match the shelf's text cleanup before comparing the stored card with the original.
+        func clean(_ text: String) -> String {
+            let spaces = #"[\x00-\x20\x7f\x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]+"#
+            return text.replacingOccurrences(of: spaces, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        }
+        func cleanedList(_ values: [String]) -> [String] {
+            var seen = Set<String>()
+            return values.map(clean).filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+        return title == clean(setup.title) && line == clean(setup.line) && parts == setup.parts
+            && gear == setup.gear.map { SharedGear(role: clean($0.role), model: clean($0.model)) }
+            && requirements.plugins == cleanedList(setup.requirements.plugins)
+            && requirements.permissions == cleanedList(setup.requirements.permissions)
+            && requirements.minMacOS == setup.requirements.minMacOS
+    }
+
     public var shelfState: ShelfState? { state.flatMap(ShelfState.init(rawValue:)) }
     public var updated: Date? { ShelfDates.parse(updatedAt) }
 }
@@ -100,9 +118,10 @@ public struct ShelfPage: Codable, Equatable, Sendable {
 
 /// One shared setup opened: the card and the document, exactly as the cook sent it.
 public struct ShelfItem: Equatable, Sendable {
-    public var card: ShelfCard
-    public var document: JSONValue
-    public var formatVersion: Int
+    public let card: ShelfCard
+    public let document: JSONValue
+    public let setup: SharedSetup
+    public var formatVersion: Int { setup.formatVersion }
 
     public var id: String { card.id }
 }
