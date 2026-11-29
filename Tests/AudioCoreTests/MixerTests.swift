@@ -121,7 +121,9 @@ final class MixerTests: XCTestCase {
         ]
         XCTAssertEqual(MixTapPlan(mix: MixSettings(), live: live).apps.map(\.id), ["b", "new"])
         let plan = MixTapPlan(mix: mix, live: live)
-        XCTAssertEqual(plan.apps.map(\.id), ["a", "b", "new"])
+        // "closed" is turned down but not running: it keeps an empty tap, and failing to make one is no failure.
+        XCTAssertEqual(plan.apps.map(\.id), ["a", "b", "closed", "new"])
+        XCTAssertEqual(plan.apps.first { $0.id == "closed" }?.processes, [])
         let resolved = plan.resolve(own: [1]) { $0.id == "a" ? $0.processes : nil }
         XCTAssertEqual(resolved.taps, [[10, 20]])
         XCTAssertEqual(resolved.ids, ["a"])
@@ -248,6 +250,29 @@ final class MixerTests: XCTestCase {
         XCTAssertTrue(whoprrr_mixer_is_standby(mixer))
         whoprrr_mixer_set_standby(mixer, false)
         XCTAssertFalse(whoprrr_mixer_is_standby(mixer))
+    }
+
+    func testTurnedDownAppsKeepATapWhileNotRunning() {
+        var mix = MixSettings()
+        mix.set("browser", volume: 0.12, muted: false, name: "Browser")
+        let plan = MixTapPlan(mix: mix, live: [MixApp(id: "music", name: "Music", isPlaying: true, processIDs: [7])])
+        XCTAssertEqual(plan.apps, [.init(id: "browser", processes: []), .init(id: "music", processes: [7])])
+
+        // Nothing to protect until it runs, even where no tap could be made for it.
+        let route = MixerRoute(uid: "speakers", deviceID: 1, rate: 48000, verified: true, scopedOnly: true, plan: plan)
+        XCTAssertEqual(route.unprotected(plan.adjusted(by: mix), routedApps: [], fallback: nil, mix: mix).apps, [])
+        let resolved = plan.resolve(own: []) { $0.id == "music" ? $0.id : nil }
+        XCTAssertEqual(resolved.ids, ["music"])
+        XCTAssertEqual(resolved.failed, [])
+
+        XCTAssertEqual(MixerFallback(plan: plan, mix: mix).sharedGain, 1, "an app that is not running quietens nothing")
+
+        // Once it runs, a route that has its tap must take the new process before it counts as covered.
+        let opened = MixTapPlan(apps: [.init(id: "browser", processes: [9]), .init(id: "music", processes: [7])])
+        XCTAssertEqual(route.unprotected(opened.adjusted(by: mix), routedApps: ["browser", "music"], fallback: nil, mix: mix).apps,
+                       [.init(id: "browser", processes: [9])])
+        XCTAssertEqual(route.with(plan: opened).unprotected(opened.adjusted(by: mix), routedApps: ["browser", "music"],
+                                                            fallback: nil, mix: mix).apps, [])
     }
 
     func testHoldEndsOnRenderedIOStopOrFixedDeadline() {

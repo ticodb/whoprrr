@@ -25,6 +25,7 @@ struct MixerTrace {
 final class ProcessTap {
     let objectID: AudioObjectID
     let uid: String
+    private let described: AnyObject
 
     @available(macOS 14.2, *)
     init(_ description: CATapDescription, name: String, behavior: CATapMuteBehavior) throws {
@@ -36,6 +37,21 @@ final class ProcessTap {
         guard status == noErr, id != 0 else { throw TapChain.BuildError.tap(status) }
         objectID = id
         uid = HAL.string(id, kAudioTapPropertyUID) ?? description.uuid.uuidString
+        described = description
+    }
+
+    /// Changes which processes a running tap captures (or, for an exclusion tap, leaves out). The tap keeps
+    /// running and keeps its mute behaviour.
+    @available(macOS 14.2, *)
+    func setProcesses(_ processes: [AudioObjectID]) -> Bool {
+        guard let description = described as? CATapDescription else { return false }
+        let previous = description.processes
+        description.processes = processes
+        var address = HAL.address(kAudioTapPropertyDescription)
+        var value = Unmanaged.passUnretained(description)
+        let status = AudioObjectSetPropertyData(objectID, &address, 0, nil, UInt32(MemoryLayout.size(ofValue: value)), &value)
+        if status != noErr { description.processes = previous }
+        return status == noErr
     }
 
     var planar: Bool? {
@@ -112,6 +128,8 @@ final class TapRouting {
     private var taps: [ProcessTap] = []
     private(set) var aggregateID: AudioObjectID = 0
     private(set) var appIDs: [String] = []
+    private var appProcesses: [[AudioObjectID]] = []
+    private var ownProcesses: [AudioObjectID] = []
     private(set) var failedApps: Set<String> = []
     private(set) var streams: [WhoprrrTapStream] = []
     private(set) var inputBufferCount: UInt32 = 0
@@ -161,6 +179,8 @@ final class TapRouting {
                 (global, individual, appIDs, failedApps) = try makeTaps(scoped: false)
             }
             taps = [global] + individual.map { $0.0 }
+            ownProcesses = own
+            appProcesses = appIDs.map { id in plan.apps.first { $0.id == id }?.processes ?? [] }
 
             let uids = taps.map(\.uid)
             let aggregate: [String: Any] = [
@@ -195,6 +215,29 @@ final class TapRouting {
             close(reason: "build failed", trace: trace, gapStart: gapStart)
             throw error
         }
+    }
+
+    /// Whether `plan` names exactly the apps that already have a tap here, so only their process lists differ.
+    func canRetarget(_ plan: MixTapPlan) -> Bool {
+        kind == "this output only" && failedApps.isEmpty && plan.apps.map(\.id) == appIDs
+    }
+
+    /// Whether any process in `plan` is one its app's tap does not capture yet.
+    func gains(_ plan: MixTapPlan) -> Bool {
+        zip(plan.apps, appProcesses).contains { !Set($0.processes).isSubset(of: $1) }
+    }
+
+    /// Moves processes between the running taps without rebuilding them. The app taps change first, so a new
+    /// process is never left without a mute; the shared tap then lets go of it.
+    func retarget(_ plan: MixTapPlan) -> Bool {
+        guard #available(macOS 14.2, *), !closed, canRetarget(plan) else { return false }
+        for (index, app) in plan.apps.enumerated() where app.processes != appProcesses[index] {
+            guard taps[index + 1].setProcesses(app.processes) else { return false }
+            appProcesses[index] = app.processes
+        }
+        guard taps[0].setProcesses(ownProcesses + appProcesses.flatMap { $0 }) else { return false }
+        trace.log("retargeted", reason: "audio processes changed", kind: kind, gapStart: nil)
+        return true
     }
 
     private static func ownProcess() -> [AudioObjectID] {

@@ -5,7 +5,10 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 ## Unreleased
 
 ### Changed
-- **Shorter gaps.** When another app or tab starts or stops using audio, the equalizer now pauses for a few hundredths of a second instead of up to half a second. It starts the new audio route before closing the old one.
+- **Gaps are nearly gone.** When an app or browser tab starts or stops using audio, the equalizer now pauses for well under a tenth of a second instead of up to a second, and often not at all.
+
+### Fixed
+- **Opening a turned-down app** no longer silences everything for about a second, and the app is held at your level from its first stream.
 
 ## 0.9.0 beta 12: quiet stays quiet
 

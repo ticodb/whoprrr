@@ -13,7 +13,7 @@
 - Quit Logi Options+ and Karabiner-Elements when you use the same buttons or keys in Whoprrr.
 
 ## Audio
-- When an app you have turned down in the mixer opens a new audio stream (a newly started browser, for example), all sound pauses for about a second. A stream that starts playing the instant it appears can be heard at the app's own volume for a fraction of a second, including in 0.9.0 beta 12.
+- In 0.9.0 beta 12 and earlier, a turned-down app that opens a new audio stream can be heard at its own volume for a fraction of a second. Later builds move the new stream straight into the app's tap; a stream that plays the instant it appears could in principle still be heard before macOS reports it, though tests have not caught it.
 - The system equalizer and effects refuse virtual output devices. DRM-protected playback may arrive silent in the process tap.
 - **VST and VST3 plugins are not supported**, only Audio Units. A plugin with no Audio Unit version will not appear.
 - Plugins that only support mono or surround are not supported. About 15% of tested plugins need **Run inside Whoprrr** (the app then shares their risk of crashing).

@@ -49,6 +49,7 @@ struct WhoprrrMixer {
     atomic_bool faded;
     atomic_bool badLayout;
     atomic_bool suspended;
+    atomic_bool fadeBackIn;
     atomic_bool standby;
     atomic_bool parked;
     atomic_ullong firstRender;
@@ -69,6 +70,7 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->faded, false);
     atomic_init(&mixer->badLayout, false);
     atomic_init(&mixer->suspended, false);
+    atomic_init(&mixer->fadeBackIn, false);
     atomic_init(&mixer->standby, false);
     atomic_init(&mixer->parked, false);
     atomic_init(&mixer->firstRender, 0);
@@ -121,6 +123,11 @@ bool whoprrr_mixer_is_parked(const WhoprrrMixer *mixer) {
 
 void whoprrr_mixer_suspend(WhoprrrMixer *mixer) {
     atomic_store_explicit(&mixer->suspended, true, memory_order_relaxed);
+}
+
+void whoprrr_mixer_resume(WhoprrrMixer *mixer) {
+    atomic_store_explicit(&mixer->fadeBackIn, true, memory_order_relaxed);
+    atomic_store_explicit(&mixer->suspended, false, memory_order_release);
 }
 
 bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer) {
@@ -198,6 +205,9 @@ uint32_t whoprrr_mixer_sum(WhoprrrMixer *mixer, const AudioBufferList *input,
 
 void whoprrr_mixer_finish(WhoprrrMixer *mixer, float *left, float *right, uint32_t frames) {
     float target = atomic_load_explicit(&mixer->masterTarget, memory_order_relaxed);
+    if (atomic_exchange_explicit(&mixer->fadeBackIn, false, memory_order_relaxed)) {
+        mixer->master = (WhoprrrGainRamp){.gain = 0, .target = 0};
+    }
     whoprrr_gain_target(&mixer->master, target, mixer->rampFrames);
     if (mixer->master.remaining || target != 1) {
         for (uint32_t i = 0; i < frames; i++) {

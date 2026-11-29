@@ -41,6 +41,8 @@ void whoprrr_mixer_note_parked(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_parked(const WhoprrrMixer *mixer);
 void whoprrr_mixer_suspend(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer);
+// Lifts a suspension; the next rendered cycle fades in from silence.
+void whoprrr_mixer_resume(WhoprrrMixer *mixer);
 void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime);
 uint64_t whoprrr_mixer_first_render(const WhoprrrMixer *mixer);
 uint32_t whoprrr_mixer_sum(WhoprrrMixer *mixer, const AudioBufferList *input,

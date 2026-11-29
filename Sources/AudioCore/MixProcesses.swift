@@ -101,10 +101,13 @@ struct MixTapPlan: Equatable {
         MixTapPlan(apps: apps.filter { mix.apps[$0.id] != nil })
     }
 
+    /// Every turned-down app is in the plan, running or not: its tap is then already there when it opens.
     init(mix: MixSettings, live: [MixApp]) {
-        apps = live.filter { ($0.hasPlayedAudio || mix.apps[$0.id] != nil) && !$0.processIDs.isEmpty }
+        let running = live.filter { ($0.hasPlayedAudio || mix.apps[$0.id] != nil) && !$0.processIDs.isEmpty }
             .map { App(id: $0.id, processes: $0.processIDs.sorted()) }
-            .sorted { $0.id < $1.id }
+        let ids = Set(running.map(\.id))
+        let waiting = mix.apps.keys.filter { !ids.contains($0) && $0 != MixApp.systemID }.map { App(id: $0, processes: []) }
+        apps = (running + waiting).sorted { $0.id < $1.id }
     }
 
     func resolve<T>(own: [UInt32], create: (App) -> T?) -> (taps: [T], ids: [String], failed: Set<String>, exclusions: [UInt32]) {
@@ -113,7 +116,8 @@ struct MixTapPlan: Equatable {
         var failed = Set<String>()
         var exclusions = own
         for app in apps {
-            guard let tap = create(app) else { failed.insert(app.id); continue }
+            // An app that is not running has nothing to lose if its waiting tap cannot be made.
+            guard let tap = create(app) else { if !app.processes.isEmpty { failed.insert(app.id) }; continue }
             taps.append(tap)
             ids.append(app.id)
             exclusions.append(contentsOf: app.processes)

@@ -21,6 +21,10 @@ struct MixerRoute: Equatable {
         return nil
     }
 
+    func with(plan: MixTapPlan) -> Self {
+        Self(uid: uid, deviceID: deviceID, rate: rate, verified: verified, scopedOnly: scopedOnly, plan: plan)
+    }
+
     /// Same device, rate and tap scope: a replacement can run beside this route.
     func differsOnlyInApps(from other: Self) -> Bool {
         uid == other.uid && deviceID == other.deviceID && rate == other.rate
@@ -30,6 +34,7 @@ struct MixerRoute: Equatable {
     func unprotected(_ adjusted: MixTapPlan, routedApps: [String], fallback: MixerFallback?, mix: MixSettings) -> MixTapPlan {
         let dedicated = fallback?.separate ?? plan
         return MixTapPlan(apps: adjusted.apps.filter { app in
+            if app.processes.isEmpty { return false }
             let routed = dedicated.apps.first { $0.id == app.id }
             if let routed, routedApps.contains(app.id), Set(routed.processes).isSuperset(of: app.processes) {
                 return false
@@ -56,8 +61,10 @@ struct MixerFallback: Equatable {
     let sharedGain: Float
 
     init(plan: MixTapPlan, mix: MixSettings) {
-        separate = MixTapPlan(apps: plan.apps.filter { mix.apps[$0.id]?.gain == 0 })
-        sharedGain = plan.apps.compactMap { mix.apps[$0.id]?.gain }.filter { $0 > 0 }.min() ?? 1
+        // Apps that are only waiting to be opened must not quieten everything else.
+        let running = plan.apps.filter { !$0.processes.isEmpty }
+        separate = MixTapPlan(apps: running.filter { mix.apps[$0.id]?.gain == 0 })
+        sharedGain = running.compactMap { mix.apps[$0.id]?.gain }.filter { $0 > 0 }.min() ?? 1
     }
 }
 

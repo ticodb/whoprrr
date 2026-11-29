@@ -167,6 +167,23 @@ final class TapChain {
     }
 
     func suspend() { whoprrr_mixer_suspend(mixer) }
+    /// Plays again after a suspension, fading in.
+    func resume() { whoprrr_mixer_resume(mixer) }
+    func canRetarget(_ plan: MixTapPlan) -> Bool { routing.canRetarget(plan) }
+
+    /// Changes the processes the running route captures. A process gaining a tap of its own is for a moment also
+    /// in the shared stream, so the route is silent while that happens. If the change fails it stays silent,
+    /// and the caller rebuilds.
+    func retarget(_ plan: MixTapPlan) -> Bool {
+        let silence = routing.gains(plan) || suspended
+        if silence { suspend() }
+        guard routing.retarget(plan) else { suspend(); return false }
+        if silence {
+            usleep(30_000) // let cycles captured before the change drain
+            resume()
+        }
+        return true
+    }
     func activate() { whoprrr_mixer_set_standby(mixer, false) }
     func park() { whoprrr_mixer_set_standby(mixer, true) }
     var parked: Bool { whoprrr_mixer_is_parked(mixer) }
@@ -403,7 +420,15 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func protectNewProcesses(settings: OutputEQSettings, mix: MixSettings) {
         guard settings.enabled, settings.permissionVerified, let c = chain, let route = attemptedRoute else { return }
-        let live = MixTapPlan(mix: mix, live: liveApps).adjusted(by: mix)
+        // A turned-down app that already has a tap takes its new processes straight into it.
+        let everything = MixTapPlan(mix: mix, live: liveApps)
+        if canRetarget(c, to: everything, settings: settings), everything != route.plan,
+           !route.unprotected(everything.adjusted(by: mix), routedApps: c.appIDs, fallback: nil, mix: mix).apps.isEmpty,
+           retarget(c, to: everything) {
+            return
+        }
+        guard let route = attemptedRoute else { return }
+        let live = everything.adjusted(by: mix)
         let unsafe = c.kind == "all outputs" ? live : route.unprotected(live, routedApps: c.appIDs, fallback: fallback, mix: mix)
         guard !unsafe.apps.isEmpty || (c.kind == "all outputs" && !mix.apps.isEmpty) else { return }
         // An old shared tap may still capture audio even with a HAL hold. Silence its
@@ -411,6 +436,18 @@ public final class OutputEQEngine: @unchecked Sendable {
         suspendRendering(c)
         let trace = MixerTrace(device: currentTrace?.device ?? "unknown", rate: c.sampleRate, mix: mix)
         hold(unsafe, on: c.deviceUID, trace: trace)
+    }
+
+    private func canRetarget(_ c: TapChain, to plan: MixTapPlan, settings: OutputEQSettings) -> Bool {
+        settings.permissionVerified && c.muted && !c.suspended && !c.layoutFailed && fallback == nil
+            && fadeDeadline == nil && c.canRetarget(plan)
+    }
+
+    private func retarget(_ c: TapChain, to plan: MixTapPlan) -> Bool {
+        guard let previous = attemptedRoute, c.retarget(plan) else { return false }
+        attemptedRoute = previous.with(plan: plan)
+        pendingSwap = nil
+        return true
     }
 
     private func suspendRendering(_ c: TapChain) {
@@ -568,12 +605,18 @@ public final class OutputEQEngine: @unchecked Sendable {
         let rate = Self.sampleRate(dev.objectID)
         let plan = s.permissionVerified ? livePlan : MixTapPlan(apps: [])
         let route = MixerRoute(uid: dev.uid, deviceID: dev.objectID, rate: rate, verified: s.permissionVerified, scopedOnly: !mix.apps.isEmpty, plan: plan)
+        // Processes moving within apps that already have taps need no new route.
+        if let c = chain, let previous = attemptedRoute, previous.differsOnlyInApps(from: route), !startTimedOut,
+           !restartRequested, appliedSettings?.plugins == s.plugins, canRetarget(c, to: plan, settings: s) {
+            if !retarget(c, to: plan) { restartRequested = true }
+        }
         let trace = MixerTrace(device: dev.name, rate: rate, mix: mix)
         let desiredFallback = MixerFallback(plan: plan, mix: mix)
         let newPlayback = liveApps.contains { $0.isPlaying && failedApps.contains($0.id) && !failedWhilePlaying.contains($0.id) }
         let fallbackChanged = (chain == nil || fallback != nil) && attemptedFallback != desiredFallback
         let retry = newPlayback || fallbackChanged
         let badLayout = chain?.layoutFailed == true
+        // `attemptedRoute` now matches when the running route was retargeted.
         let reason = startTimedOut ? "IO confirmation timed out" :
             route.rebuildReason(after: attemptedRoute, restart: restartRequested, retry: retry, layoutFailed: badLayout)
         if reason == nil, fadeDeadline == nil, chain?.suspended != true {

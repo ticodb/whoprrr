@@ -11,6 +11,7 @@ final class RouteSwapHardwareTests: XCTestCase {
     private let uid = "WhopperMicDevice_UID"
     private let gain: Float = 0.16
     private let musicID = "gg.tico.whoprrr.test.music", tabID = "gg.tico.whoprrr.test.tab"
+    private let laterID = "gg.tico.whoprrr.test.later"
 
     private final class Loopback: AudioSystem, @unchecked Sendable {
         let device: AudioDeviceInfo
@@ -58,7 +59,7 @@ final class RouteSwapHardwareTests: XCTestCase {
 
     override func tearDown() {
         engine?.stop(); engine = nil
-        for id in [musicID, tabID] { quit(id) }
+        for id in [musicID, tabID, laterID] { quit(id) }
         if let meter { AudioDeviceStop(device.objectID, meter); AudioDeviceDestroyIOProcID(device.objectID, meter) }
         meter = nil
         if let folder { try? FileManager.default.removeItem(at: folder) }
@@ -121,6 +122,7 @@ final class RouteSwapHardwareTests: XCTestCase {
         settings.enabled = true; settings.targetUID = uid; settings.permissionVerified = true
         var mix = MixSettings()
         mix.set(musicID, volume: Double(gain), muted: false, name: "Music stand-in")
+        mix.set(laterID, volume: Double(gain), muted: false, name: "Not running yet")
         engine = OutputEQEngine(system: Loopback(device))
         engine?.apply(settings, mix: mix)
         wait(2)
@@ -150,6 +152,20 @@ final class RouteSwapHardwareTests: XCTestCase {
             all.append(change("same app closes \(round)", louderThan: 0.05) { quit(musicID, copy: "second") })
         }
         for h in all { XCTAssertLessThan(h.peak, 0.05, "\(h)") }
+    }
+
+    /// A turned-down app that was not running when the route was built, then opened and playing at once.
+    func testOpeningATurnedDownApp() throws {
+        try start()
+        var all: [Heard] = []
+        for round in 1...4 {
+            all.append(try change("app opens \(round)", louderThan: 0.05) { try launch(laterID, amplitude: 0.1) })
+            all.append(change("app quits \(round)", louderThan: 0.05) { quit(laterID) })
+        }
+        for h in all {
+            XCTAssertLessThan(h.peak, 0.05, "\(h)")
+            XCTAssertLessThanOrEqual(h.longestMs, 150, "\(h)")
+        }
     }
 
     func testAnotherAppJoiningAndLeaving() throws {
