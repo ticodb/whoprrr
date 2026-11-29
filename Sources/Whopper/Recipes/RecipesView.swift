@@ -12,6 +12,10 @@ struct RecipesView: View {
     @State private var connected: [DeviceSignature] = []
     @State private var backUndo: Recipe?
     @ObservedObject private var picklsss = PicklsssController.shared
+    init(previewGear: [DeviceSignature] = []) {
+        _connected = State(initialValue: previewGear)
+    }
+
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {

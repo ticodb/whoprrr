@@ -14,6 +14,7 @@ import WhopperKit
 enum DebugDriver {
     private static var env: [String: String] { ProcessInfo.processInfo.environment }
     private static var log: FileHandle?
+    private static var recipeSampleGear: [DeviceSignature]?
 
     static func startIfRequested() {
         guard let path = env["WHOPRRR_SCRIPT"], let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
@@ -58,6 +59,15 @@ enum DebugDriver {
             let parts = Set(s["parts"] as? [String] ?? ["windows"])
             let recipeName = s["name"] as? String ?? "Home Office"
             _ = Shared.recipes.create(name: recipeName, symbol: "house", includes: parts, devices: [], autoApply: false)
+        case "recipe-detail-sample":
+            guard env["WHOPPER_NO_START"] == "1" else { return }
+            let speakers = DeviceSignature(kind: .audioOutput, key: "desk", name: "Edifier R1280")
+            let mouse = DeviceSignature(kind: .logitech, key: "mouse", name: "MX Ergo")
+            let recipe = Shared.recipes.create(name: "Desk", symbol: "house", includes: ["windows"],
+                                               devices: [speakers], autoApply: true)
+            Shared.nav.page = .recipes
+            Shared.nav.selectedRecipe = recipe.id
+            recipeSampleGear = [speakers, mouse]
         case "recipe-save-change":
             Shared.windows.settings.gap = s["gap"] as? Double ?? 18
             Shared.saveBar.settingsDidChange()
@@ -157,7 +167,7 @@ enum DebugDriver {
             if let q = s["search"] as? String { c.search = q }
             c.route = .shelf; c.close(); await c.loadShelf()
             emit("shelf: \(c.cards.map(\.title)) failure=\(String(describing: c.shelfFailure))")
-        case "shelf-detail-sample":
+        case "shelf-list-sample", "shelf-detail-sample":
             guard env["WHOPPER_NO_START"] == "1" else { return }
             var audio = AudioSettings()
             audio.eq.profiles["desk-speakers"] = .flat
@@ -176,7 +186,16 @@ enum DebugDriver {
             let card = ShelfCard(id: "sample", title: setup.title, line: setup.line, parts: setup.parts,
                                  gear: setup.gear, cook: ShelfCook(handle: "desk-cook"))
             Shared.nav.page = .picklsss
-            c.take = TakeSession(controller: c, card: card, debugSetup: setup)
+            let receiver = ReceiverEnvironment(gear: [devices[1]], macOS: "15.0",
+                                               permissions: [.systemAudio: .notDetermined])
+            if name == "shelf-list-sample" {
+                let whole = ShelfCard(id: "whole", title: "Desk recipe", line: "Speakers and window layouts.",
+                                      parts: ["audio", "windows"], gear: setup.gear, cook: card.cook)
+                c.showDebugShelf([card, whole], gear: receiver.gear)
+            } else {
+                let environment = s["sampleReceiver"] as? Bool == true ? receiver : nil
+                c.take = TakeSession(controller: c, card: card, debugSetup: setup, environment: environment)
+            }
         case "open":
             guard let card = c.cards.first(where: { $0.title.hasPrefix(str("title")) }) else { emit("open: no card \(str("title"))"); return }
             Shared.nav.page = .picklsss
@@ -322,7 +341,11 @@ enum DebugDriver {
         // 680-wide column with 28 points around it, with any notices.
         let page = VStack(alignment: .leading, spacing: 16) {
             NoticesBar()
-            PageContent(page: Shared.nav.page)
+            if Shared.nav.page == .recipes, let gear = recipeSampleGear {
+                RecipesView(previewGear: gear)
+            } else {
+                PageContent(page: Shared.nav.page)
+            }
         }.padding(28).frame(width: 680 + 56, alignment: .topLeading)
             .overlay(alignment: .top) {
                 if let milestone = c.milestone {

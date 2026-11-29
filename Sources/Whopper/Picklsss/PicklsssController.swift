@@ -154,6 +154,14 @@ final class PicklsssController: ObservableObject {
     }
 
     #if DEBUG
+    func showDebugShelf(_ sample: [ShelfCard], gear devices: [DeviceSignature]) {
+        route = .shelf
+        close()
+        cards = sample
+        gear = devices
+        loadedOnce = true
+    }
+
     func showDebugMilestone(_ next: PicklsssMilestone) { showMilestone(next) }
     #endif
 

@@ -4,6 +4,11 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+- Edit or delete a recipe from its header. Update gear appears when a newly connected device can be added.
+- Share a recipe or section from one menu, publicly on Picklsss or as a file.
+- User-started dialogs bring the main window forward. Overview in a menu-bar section opens that section in the main window and returns the drawer to its overview.
+- Single-section shelf cards leave out gear tags. Open the setup to see the models it was made for. The detail and review show what this Mac needs and explain device differences or lines that stay off.
+
 - System sounds are no longer a separate fader in the mixer. They follow the system volume.
 - Whoprrr keeps restore points on this Mac after editing visits and before restores and updates. In Backups, see what changed, restore selected settings, undo a restore, or move a backup between Macs.
 - Recipes puts the active recipe first and folds the others into an alphabetical list. Open a recipe for its gear, typing language, sharing, and earlier version.

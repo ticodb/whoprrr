@@ -64,10 +64,10 @@ final class TakeSession: ObservableObject, Identifiable {
     init(controller: PicklsssController, updating: TakeRecord, notice: ShelfNotice) { self.controller = controller; source = .update(updating, notice) }
 
     #if DEBUG
-    convenience init(controller: PicklsssController, card: ShelfCard, debugSetup: SharedSetup) {
+    convenience init(controller: PicklsssController, card: ShelfCard, debugSetup: SharedSetup, environment: ReceiverEnvironment? = nil) {
         self.init(controller: controller, card: card)
         setup = debugSetup
-        prepare()
+        prepare(environment: environment)
     }
     #endif
 
@@ -162,8 +162,8 @@ final class TakeSession: ObservableObject, Identifiable {
         } catch let e as ShelfFailure { stage = .failed(e.message) } catch { stage = .failed(ShelfFailure.offline.message) }
     }
 
-    func prepare() {
-        env = controller.receiverEnvironment()
+    func prepare(environment: ReceiverEnvironment? = nil) {
+        env = environment ?? controller.receiverEnvironment()
         overrides = [:]; switchedOff = []; openGroups = []
         replan()
         stage = isUpdate ? .review : .detail
