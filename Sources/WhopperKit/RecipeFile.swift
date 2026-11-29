@@ -32,11 +32,14 @@ struct RecipeFile: Codable, Sendable {
     /// When the unsaved change was last touched, while the active recipe differs from its saved settings.
     var changedAt: Date?
     var stove: LeftOnStove?
+    var itemApplications: [String: RecipeItemApplication]?
 
-    init(recipes: [Recipe] = [], activeID: UUID? = nil, appliedSections: [String: Data] = [:], changedAt: Date? = nil, stove: LeftOnStove? = nil) {
+    init(recipes: [Recipe] = [], activeID: UUID? = nil, appliedSections: [String: Data] = [:], changedAt: Date? = nil, stove: LeftOnStove? = nil,
+         itemApplications: [String: RecipeItemApplication]? = nil) {
         formatVersion = Self.currentVersion
         self.recipes = recipes; self.activeID = activeID; self.appliedSections = appliedSections
         self.changedAt = changedAt; self.stove = stove
+        self.itemApplications = itemApplications.flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 

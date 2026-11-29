@@ -12,6 +12,7 @@ struct RecipeItemStore {
         self.recipes = recipes
         self.saveBar = saveBar
         self.availableLogitechControls = availableLogitechControls
+        if recipes.installItem == nil { RecipeItem.registerStorage(in: recipes, availableLogitechControls: availableLogitechControls) }
     }
 
     struct Target: Equatable {
@@ -22,6 +23,7 @@ struct RecipeItemStore {
         let storedItem: Data?
         let occupied: [String]
         let problem: String?
+        let storedItemID: UUID?
     }
 
     struct Saved {
@@ -30,28 +32,38 @@ struct RecipeItemStore {
         let undo: () -> Bool
     }
 
+    private func savedItem(matching item: RecipeItem, in recipe: Recipe) -> StoredRecipeItem? {
+        recipe.items?.first { stored in RecipeItem(stored).map(item.matchesSlot) == true }
+    }
+
     func target(for item: RecipeItem, in id: UUID, fromShelf: Bool) -> Target? {
         guard let recipe = recipes.recipe(id) else { return nil }
         let key = item.sectionKey
         let active = recipes.activeID == id
         let stored = recipe.sections[key]
         let live = active || stored == nil ? recipes.snapshot([key], sync: false)[key] : nil
-        let occupied = (live ?? stored).map(item.occupied) ?? []
+        let separate = savedItem(matching: item, in: recipe)
+        let projection = live.map { current in
+            guard !active, stored == nil else { return current }
+            return (recipe.items ?? []).filter { $0.part == key }.reduce(current) { base, entry in
+                RecipeItem(entry)?.inserting(in: base, freshIDs: false) ?? base
+            }
+        }
+        let occupied = (projection ?? stored).map(item.occupied) ?? []
         let otherOccupied = active && stored != live ? stored.map(item.occupied) ?? [] : []
         let conflicts = occupied + otherOccupied.filter { !occupied.contains($0) }
         let controls = availableLogitechControls()
         let problem: String?
-        if fromShelf, case .rule(let rule) = item, case .logi(let control) = rule.trigger,
-           !controls.contains(control) {
-            problem = "This Mac hasn’t found a Logitech mouse that can send this button. Connect a compatible mouse and try again."
-        } else if let base = live ?? stored {
+        if let unavailable = item.logitechProblem(controls, fromShelf: fromShelf) {
+            problem = unavailable
+        } else if let base = projection ?? stored {
             problem = item.block(in: base, fromShelf: fromShelf, logitech: controls)
                 ?? stored.flatMap { item.block(in: $0, fromShelf: fromShelf, logitech: controls) }
         } else {
             problem = "Could not read the current settings on this Mac."
         }
-        return Target(id: id, name: recipe.name, active: active, liveItem: live.flatMap(item.fingerprint),
-                      storedItem: stored.flatMap(item.fingerprint), occupied: conflicts, problem: problem)
+        return Target(id: id, name: recipe.name, active: active, liveItem: projection.flatMap(item.fingerprint),
+                      storedItem: stored.flatMap(item.fingerprint), occupied: conflicts, problem: problem, storedItemID: separate?.id)
     }
 
     func save(_ item: RecipeItem, in target: Target, fromShelf: Bool) -> Saved? {
@@ -59,6 +71,14 @@ struct RecipeItemStore {
               let recipe = recipes.recipe(target.id) else { return nil }
         let key = item.sectionKey
         let controls = availableLogitechControls()
+        guard let stored = recipe.sections[key] else {
+            guard let stored = item.stored(fromShelf: fromShelf),
+                  recipes.changeStoredItem(in: target.id, replacing: savedItem(matching: item, in: recipe), with: stored) else { return nil }
+            let location = TakenItemLocation(recipeID: target.id, kind: item.kind, marker: stored.id.uuidString)
+            return Saved(name: target.name, location: location, undo: {
+                saveBar.flush() && recipes.changeStoredItem(in: target.id, replacing: stored, with: nil)
+            })
+        }
         let section = SaveBarSection(id: key, title: item.kind.title, recipePart: key, fingerprint: item.fingerprint, copy: item.copy)
         if target.active {
             var location: TakenItemLocation?
@@ -71,13 +91,12 @@ struct RecipeItemStore {
             guard let undo, let location else { return nil }
             return Saved(name: target.name, location: location, undo: undo)
         }
-        let stored = recipe.sections[key]
-        guard let base = stored ?? recipes.snapshot([key])[key],
-              item.block(in: base, fromShelf: fromShelf, logitech: controls) == nil, let changed = item.inserting(in: base),
+        guard item.block(in: stored, fromShelf: fromShelf, logitech: controls) == nil,
+              let changed = item.inserting(in: stored),
               let location = item.location(in: changed, recipeID: target.id),
               recipes.saveInactiveSection(changed, key: key, recipeID: target.id, replacing: stored) else { return nil }
         return Saved(name: target.name, location: location, undo: {
-            saveBar.undoSectionCopy(section, recipeID: target.id, before: base, storedBefore: stored, copied: changed)
+            saveBar.undoSectionCopy(section, recipeID: target.id, before: stored, storedBefore: stored, copied: changed)
         })
     }
 }

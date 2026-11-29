@@ -431,7 +431,8 @@ final class TakeSession: ObservableObject, Identifiable {
             r.sections = fit.recipe.sections; r.devices = fit.recipe.devices; r.skippedLines = fit.recipe.skippedLines; r.authorsOriginal = fit.recipe.authorsOriginal
             r.inputSourceID = fit.recipe.inputSourceID
             r.inputSourceName = fit.recipe.inputSourceName
-            r.previous = RecipeVersion(sections: old.sections, savedAt: old.updatedAt, replacedAt: Date(), isNewer: false)
+            r.items = old.items?.filter { r.sections[$0.part] == nil }
+            r.previous = RecipeVersion(sections: old.sections, items: old.items, savedAt: old.updatedAt, replacedAt: Date(), isNewer: false)
             r.updatedAt = Date()
             guard recipes.replaceTaken(r) else {
                 message = "Could not save the update. Your copy is still available."

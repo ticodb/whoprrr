@@ -204,11 +204,11 @@ enum RecipeItem {
         }
     }
 
-    func inserting(in data: Data) -> Data? {
+    func inserting(in data: Data, freshIDs: Bool = true) -> Data? {
         switch self {
         case .rule(var rule):
             guard var settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
-            rule.id = UUID()
+            if freshIDs { rule.id = UUID() }
             Self.insert(rule, into: &settings.rules)
             return RecipeJSON.encode(settings)
         case .layout(let layout):
@@ -217,7 +217,7 @@ enum RecipeItem {
             return RecipeJSON.encode(settings)
         case .chain(let kind, let plugins):
             guard var audio = RecipeJSON.decode(AudioSettings.self, from: data) else { return nil }
-            let copy = plugins.map { plugin in var p = plugin; p.id = UUID(); return p }
+            let copy = freshIDs ? plugins.map { plugin in var p = plugin; p.id = UUID(); return p } : plugins
             if kind == .microphoneChain { audio.mic.plugins = copy } else { audio.eq.plugins = copy }
             return RecipeJSON.encode(audio)
         }
@@ -273,6 +273,105 @@ enum RecipeItem {
         return nil
     }
 
+    func matchesSlot(of other: RecipeItem) -> Bool {
+        switch (self, other) {
+        case (.rule(let a), .rule(let b)): return Self.sameRuleSlot(a, b)
+        case (.layout(let a), .layout(let b)): return a.action == b.action
+        case (.chain(let a, _), .chain(let b, _)): return a == b
+        default: return false
+        }
+    }
+
+    func stored(fromShelf: Bool) -> StoredRecipeItem? {
+        let value: Data?
+        switch self {
+        case .rule(var rule):
+            rule.id = UUID()
+            value = RecipeJSON.encode(rule)
+        case .layout(let layout): value = RecipeJSON.encode(layout)
+        case .chain(_, let plugins):
+            value = RecipeJSON.encode(plugins.map { plugin in var p = plugin; p.id = UUID(); return p })
+        }
+        return value.map { StoredRecipeItem(part: sectionKey, kind: kind, value: $0, fromShelf: fromShelf) }
+    }
+
+    init?(_ stored: StoredRecipeItem) {
+        switch stored.kind {
+        case .keyRule, .mouseRule:
+            guard let rule = RecipeJSON.decode(Rule.self, from: stored.value) else { return nil }
+            self = .rule(rule)
+        case .windowLayout:
+            guard let layout = RecipeJSON.decode(LayoutItem.self, from: stored.value) else { return nil }
+            self = .layout(layout)
+        case .outputChain, .microphoneChain:
+            guard let plugins = RecipeJSON.decode([PluginSlot].self, from: stored.value) else { return nil }
+            self = .chain(stored.kind, plugins)
+        }
+        guard sectionKey == stored.part, kind == stored.kind else { return nil }
+    }
+
+    private struct IndexedRule: Codable {
+        let index: Int
+        let rule: Rule
+    }
+
+    private func originalSlot(in data: Data) -> Data? {
+        guard case .rule(let rule) = self else { return fingerprint(data) }
+        guard let settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
+        let entries = settings.rules.enumerated().compactMap { index, local in
+            Self.sameRuleSlot(rule, local) ? IndexedRule(index: index, rule: local) : nil
+        }
+        return RecipeJSON.encode(entries)
+    }
+
+    private func restoring(_ original: Data, in current: Data) -> Data? {
+        switch self {
+        case .rule(let rule):
+            guard var target = RecipeJSON.decode(InputSettings.self, from: current),
+                  let entries = RecipeJSON.decode([IndexedRule].self, from: original),
+                  entries.allSatisfy({ $0.index >= 0 }) else { return nil }
+            target.rules.removeAll { Self.sameRuleSlot($0, rule) }
+            for entry in entries { target.rules.insert(entry.rule, at: min(entry.index, target.rules.count)) }
+            return RecipeJSON.encode(target)
+        case .layout(let layout):
+            guard var target = RecipeJSON.decode(WindowSettings.self, from: current),
+                  let original = JSONValue.parse(original), let disabled = original["disabled"]?.bool,
+                  let inDrawer = original["drawer"]?.bool else { return nil }
+            let key = layout.action.rawValue
+            target.custom[key] = original["custom"]?.decode(Shortcut.self)
+            if disabled { target.disabled.insert(key) } else { target.disabled.remove(key) }
+            LayoutItem(action: layout.action, inDrawer: inDrawer, shortcut: nil).setDrawer(in: &target)
+            return RecipeJSON.encode(target)
+        case .chain(let kind, _):
+            guard let plugins = RecipeJSON.decode([PluginSlot].self, from: original) else { return nil }
+            return Self.chain(kind, plugins).inserting(in: current, freshIDs: false)
+        }
+    }
+
+    @MainActor
+    static func registerStorage(in recipes: RecipeStore, availableLogitechControls: @escaping () -> Set<Int>) {
+        recipes.installItem = { stored, current in
+            let controls = availableLogitechControls()
+            guard let item = Self(stored), item.logitechProblem(controls, fromShelf: stored.fromShelf) == nil,
+                  item.block(in: current, fromShelf: stored.fromShelf, logitech: controls) == nil, let original = item.originalSlot(in: current),
+                  let changed = item.inserting(in: current, freshIDs: false),
+                  let installed = item.fingerprint(changed), let fingerprint = item.fingerprint(current) else { return nil }
+            return (changed, RecipeItemApplication(before: original, installed: installed), fingerprint == installed)
+        }
+        recipes.uninstallItem = { stored, current, record in
+            guard let item = Self(stored), let fingerprint = item.fingerprint(current) else { return nil }
+            guard fingerprint == record.installed else { return current }
+            return item.restoring(record.before, in: current)
+        }
+    }
+
+    func logitechProblem(_ available: Set<Int>, fromShelf: Bool) -> String? {
+        if fromShelf, case .rule(let rule) = self, case .logi(let control) = rule.trigger, !available.contains(control) {
+            return "This Mac hasn’t found a Logitech mouse that can send this button. Connect a compatible mouse and try again."
+        }
+        return nil
+    }
+
     func location(in data: Data, recipeID: UUID) -> TakenItemLocation? {
         switch self {
         case .rule:
@@ -289,6 +388,7 @@ enum RecipeItem {
     }
 
     static func isPresent(_ location: TakenItemLocation, in recipe: Recipe) -> Bool {
+        if recipe.items?.contains(where: { $0.kind == location.kind && $0.id.uuidString == location.marker }) == true { return true }
         switch location.kind {
         case .keyRule, .mouseRule:
             return recipe.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) }?

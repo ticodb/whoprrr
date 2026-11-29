@@ -147,10 +147,8 @@ final class RecipeItemTests: XCTestCase {
         let changes = RecipeItemStore(recipes: recipes, saveBar: bar)
         let target = try XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true))
         let saved = try XCTUnwrap(changes.save(item, in: target, fromShelf: true))
-        let stored = try XCTUnwrap(recipes.active?.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) })
-        XCTAssertEqual(stored.rules.map(\.trigger), [.mouse(3), .mouse(2)])
+        XCTAssertNil(recipes.active?.sections["input"])
         XCTAssertEqual(live.settings.rules.map(\.trigger), [.mouse(3), .mouse(2)])
-        XCTAssertTrue(stored.invertMouseWheel)
         XCTAssertTrue(live.settings.invertMouseWheel)
         XCTAssertTrue(saved.undo())
         XCTAssertNil(recipes.active?.sections["input"])
@@ -181,6 +179,7 @@ final class RecipeItemTests: XCTestCase {
                 XCTAssertEqual(live.settings.rules, [existing], "An inactive recipe leaves the Mac as it is until applied")
                 XCTAssertEqual(recipes.apply(desk.id), [])
             }
+            XCTAssertNil(recipes.active?.sections["input"])
             XCTAssertEqual(live.settings.rules.map(\.trigger), [.mouse(3), .mouse(2)])
             XCTAssertTrue(live.settings.invertMouseWheel)
 
@@ -190,10 +189,86 @@ final class RecipeItemTests: XCTestCase {
             XCTAssertTrue(saved.undo(), "Put back works after an unrelated edit")
             XCTAssertEqual(live.settings.rules, [existing, later])
             XCTAssertTrue(live.settings.invertMouseWheel)
-            let stored = try XCTUnwrap(recipes.active?.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) })
-            XCTAssertEqual(stored.rules, [existing, later])
-            XCTAssertTrue(stored.invertMouseWheel)
+            XCTAssertNil(recipes.active?.sections["input"])
         }
+    }
+
+    @MainActor
+    func testStandaloneItemAppliesToCurrentSettingsAndSurvivesCopiesAndRestore() throws {
+        struct OldRecipe: Decodable {
+            let name: String
+            let sections: [String: Data]
+        }
+        struct OldRecipeFile: Decodable {
+            let formatVersion: Int
+            let recipes: [OldRecipe]
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("recipes.json")
+        let files = WhopperBackupFiles(urls: [.recipes: url], journal: dir.appendingPathComponent("journal.json"))
+        let recipes = RecipeStore(url: url)
+        let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+        let live = InputSurface()
+        let audio = AudioSurface()
+        recipes.register(live)
+        recipes.register(audio)
+        let existing = Rule(trigger: .mouse(2), tap: .command("common.newTab"))
+        let unrelated = Rule(trigger: .mouse(4), tap: .command("common.forward"))
+        live.settings.rules = [existing]
+        live.settings.invertMouseWheel = true
+        let desk = recipes.addTaken(Recipe(name: "Desk", sections: ["audio": try XCTUnwrap(audio.captureLiveRecipeData())]))
+        bar.start(sections: SaveBarSurfaces.sections)
+        let changes = RecipeItemStore(recipes: recipes, saveBar: bar)
+        let item = RecipeItem.rule(Rule(trigger: .mouse(2), tap: .command("clipboard.open")))
+        let target = try XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true))
+        let saved = try XCTUnwrap(changes.save(item, in: target, fromShelf: true))
+        let stored = try XCTUnwrap(recipes.recipe(desk.id)?.items?.first)
+        XCTAssertTrue(RecipeItem.isPresent(saved.location, in: try XCTUnwrap(recipes.recipe(desk.id))))
+        XCTAssertNil(recipes.recipe(desk.id)?.sections["input"])
+
+        live.settings.rules.insert(unrelated, at: 0)
+        live.settings.invertMouseWheel = false
+        XCTAssertEqual(recipes.apply(desk.id), [])
+        XCTAssertEqual(live.settings.rules.map(\.tap), [unrelated.tap, .command("clipboard.open")])
+        XCTAssertFalse(live.settings.invertMouseWheel)
+        // A second apply must keep the information needed to undo the first.
+        XCTAssertEqual(recipes.apply(desk.id), [])
+        live.settings.invertMouseWheel = true
+        audio.settings.mic.gainDB += 1
+        bar.settingsDidChange()
+        XCTAssertTrue(bar.flush())
+        XCTAssertNil(recipes.active?.sections["input"])
+        XCTAssertEqual(recipes.active?.items, [stored])
+
+        let backup = try WhopperBackup.decode(files.capture(keyID: "local", appVersion: "test").encoded())
+        XCTAssertEqual(try backup.recipeContents().first?.items, [stored])
+        let oldFile = try JSONDecoder().decode(OldRecipeFile.self, from: Data(contentsOf: url))
+        XCTAssertEqual(oldFile.formatVersion, 2)
+        XCTAssertEqual(oldFile.recipes.map(\.name), ["Desk"])
+        XCTAssertNil(oldFile.recipes.first?.sections["input"])
+
+        let duplicate = try XCTUnwrap(recipes.saveAsNew(from: desk.id, name: "Copy"))
+        XCTAssertNil(duplicate.sections["input"])
+        XCTAssertEqual(duplicate.items?.first?.value, stored.value)
+
+        let current = try files.capture(keyID: "local", appVersion: "test")
+        try files.restore(backup, keeping: current, at: dir.appendingPathComponent("restore-point.whoprrr-backup"))
+        recipes.reloadAfterBackup()
+        XCTAssertNil(recipes.recipe(duplicate.id))
+        XCTAssertTrue(recipes.changeStoredItem(in: desk.id, replacing: stored, with: nil))
+        XCTAssertEqual(live.settings.rules, [unrelated, existing])
+        XCTAssertTrue(live.settings.invertMouseWheel)
+        XCTAssertNil(recipes.active?.items)
+        XCTAssertNil(recipes.active?.sections["input"])
+
+        XCTAssertEqual(recipes.goBack(desk.id), [])
+        XCTAssertEqual(recipes.active?.items, [stored])
+        XCTAssertEqual(live.settings.rules.map(\.tap), [unrelated.tap, .command("clipboard.open")])
+        XCTAssertEqual(recipes.goBack(desk.id), [])
+        XCTAssertEqual(live.settings.rules, [unrelated, existing])
     }
 
     @MainActor

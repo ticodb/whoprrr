@@ -157,6 +157,7 @@ enum Shared {
     /// Makes every settings surface available to recipes, and switches recipes automatically when the connected gear changes.
     static func startRecipes() {
         for s in [audio as RecipeSurface, windows, clipboard, input, featuresSurface, displaySurface] { recipes.register(s) }
+        RecipeItem.registerStorage(in: recipes, availableLogitechControls: { input.availableLogitechControls })
         watchSettingsForSaveBar()
         if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" {
             typingLanguage.start()

@@ -146,6 +146,22 @@ struct RecipesView: View {
                     .help(recipe.devices.isEmpty ? "Tie the recipe to gear first" : "Apply when all of this gear is connected")
             }
             BrandCard { RecipeTypingLanguageRow(recipe: recipe) }
+            if let items = recipe.items, !items.isEmpty {
+                BrandCard {
+                    SectionLabel("Individual items")
+                    ForEach(items) { stored in
+                        HStack {
+                            Text(RecipeItem(stored)?.title ?? stored.kind.title).font(Brand.subheadline)
+                            Spacer()
+                            Button("Remove") {
+                                if !Shared.saveBar.flush() || !recipes.changeStoredItem(in: recipe.id, replacing: stored, with: nil) {
+                                    recipes.notice = "Could not remove this item."
+                                }
+                            }.buttonStyle(.brandQuiet)
+                        }
+                    }
+                }
+            }
             BrandCard {
                 SectionLabel("Sharing")
                 provenance(recipe)
