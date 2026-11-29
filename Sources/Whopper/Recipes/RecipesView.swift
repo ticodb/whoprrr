@@ -9,13 +9,11 @@ struct RecipesView: View {
     @EnvironmentObject var recipes: RecipeStore
     @EnvironmentObject var nav: WindowNav
     @State private var othersExpanded = false
-    @State private var connected: [DeviceSignature] = []
+    @State private var scannedGear: [DeviceSignature] = []
+    var previewGear: [DeviceSignature]? = nil
+    private var connected: [DeviceSignature] { previewGear ?? scannedGear }
     @State private var backUndo: Recipe?
     @ObservedObject private var picklsss = PicklsssController.shared
-    init(previewGear: [DeviceSignature] = []) {
-        _connected = State(initialValue: previewGear)
-    }
-
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -53,10 +51,12 @@ struct RecipesView: View {
                 recipeList
             }
         }
-        .onAppear { connected = Gear.current() }
+        .onAppear { refreshGear() }
         .onDisappear { othersExpanded = false }
-        .onReceive(timer) { _ in connected = Gear.current() }
+        .onReceive(timer) { _ in refreshGear() }
     }
+
+    private func refreshGear() { if previewGear == nil { scannedGear = Gear.current() } }
 
     private func confirmDelete(_ recipe: Recipe) {
         Shared.confirm("Delete “\(recipe.name)”?", message: "Your current settings are not changed.", action: "Delete recipe") {

@@ -28,16 +28,6 @@ struct ReviewSummary: View {
     }
 }
 
-/// "Audio", "Windows": a part named small, after a line's name.
-struct PartTag: View {
-    var part: String
-    var body: some View {
-        Text(PicklsssWords.partTitle(part)).font(Brand.caption2).foregroundStyle(.secondary)
-            .padding(.horizontal, 7).padding(.vertical, 1)
-            .background(Color.primary.opacity(0.09), in: Capsule())
-    }
-}
-
 /// "3 settings change · before → after", opening to the examples. As it always was.
 struct ChangeDisclosure: View {
     var ch: LineChange
@@ -78,7 +68,7 @@ struct GoesOnSection: View {
                     } else {
                         ForEach(Array(g.goesOn.enumerated()), id: \.element.id) { i, item in
                             if i > 0 { Divider() }
-                            row(item, tag: true)
+                            row(item, tag: g.blocks.count > 1)
                         }
                     }
                 }
@@ -111,7 +101,10 @@ struct GoesOnSection: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 if tag {
-                    WrapLayout(spacing: 6) { Text(item.title).font(Brand.headline); PartTag(part: item.part) }
+                    WrapLayout(spacing: 6) {
+                        Text(item.title).font(Brand.headline)
+                        Text(PicklsssWords.partTitle(item.part)).font(Brand.caption2).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text(item.title).font(Brand.headline).fixedSize(horizontal: false, vertical: true)
                 }
