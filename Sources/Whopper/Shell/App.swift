@@ -395,7 +395,7 @@ struct QuickRoot: View {
             } else if nav.drawerPage != nil {
                 VStack(spacing: 0) {
                     HStack {
-                        Button { nav.returnToOverview() } label: { Label("Overview", systemImage: "chevron.left") }
+                        Button { Shared.showWindow(page: nav.page) } label: { Label("Overview", systemImage: "chevron.left") }
                             .buttonStyle(.brandPlain)
                         Spacer()
                         Menu("Sections") {
