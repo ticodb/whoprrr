@@ -70,17 +70,6 @@ enum RecipeItem {
         }
     }
 
-    var defaultSection: Data? {
-        switch self {
-        case .rule:
-            var settings = InputSettings()
-            settings.defaultsVersion = InputSettings.currentDefaultsVersion
-            return RecipeJSON.encode(settings)
-        case .layout: return RecipeJSON.encode(WindowSettings())
-        case .chain: return RecipeJSON.encode(AudioSettings())
-        }
-    }
-
     @MainActor var title: String {
         switch self {
         case .rule(let rule): ItemWords.rule(rule)

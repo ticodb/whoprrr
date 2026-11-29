@@ -336,57 +336,75 @@ public final class SaveBarController: ObservableObject {
     }
 
     @discardableResult
-    public func copySection(_ section: SaveBarSection, expectedRecipe: UUID?, newPartBase: Data? = nil, replacing: (Data) -> Data?) -> Bool {
-        guard store.activeID == expectedRecipe, flush() else { return false }
+    public func copySection(_ section: SaveBarSection, expectedRecipe: UUID?, replacing: (Data) -> Data?) -> Bool {
+        copySectionWithUndo(section, expectedRecipe: expectedRecipe, replacing: replacing) != nil
+    }
+
+    /// The take screen can keep this undo after the save bar starts showing another edit.
+    public func copySectionWithUndo(_ section: SaveBarSection, expectedRecipe: UUID?, replacing: (Data) -> Data?) -> (() -> Bool)? {
+        guard store.activeID == expectedRecipe, flush() else { return nil }
         let key = section.recipePart
         let previousRecipe = store.active
-        let previousBaseline = store.activeBaseline
-        let beforeSnapshot = store.snapshot([key])
-        guard let before = beforeSnapshot[key], let candidate = replacing(before) else { return false }
+        let previousBaseline = store.activeBaseline[key]
+        guard let before = store.snapshot([key])[key], let candidate = replacing(before) else { return nil }
         if fingerprint(section, before) == fingerprint(section, candidate),
-           previousRecipe == nil || previousRecipe?.sections[key] != nil { return true }
-        guard store.restore([key: candidate]).isEmpty else { return false }
+           previousRecipe == nil || previousRecipe?.sections[key] != nil { return { true } }
+        guard store.restore([key: candidate]).isEmpty else { return nil }
         let afterSnapshot = snapshot()
-        guard let after = afterSnapshot[key], saveCopy(section, live: after, recipe: previousRecipe, baseline: previousBaseline, newPartBase: newPartBase) else {
+        guard let after = afterSnapshot[key], saveCopy(section, live: after, recipe: previousRecipe, baseline: store.activeBaseline) else {
             _ = store.restore([key: before])
-            return false
+            return nil
         }
         lastLive = afterSnapshot
         startupParts.remove(key)
         refreshRows()
-        confirm(previousRecipe.map { "Saved to \($0.name)" } ?? "Copied \(section.title)", undoTitle: "Put back", undo: { [weak self] in
-            guard let self, self.store.activeID == expectedRecipe, self.flush(),
-                  let current = self.snapshot()[key], self.fingerprint(section, current) == self.fingerprint(section, after),
-                  let restored = section.copy(before, current), self.store.restore([key: restored]).isEmpty else { return false }
-            let undoSnapshot = self.snapshot()
-            if let recipe = self.store.active {
-                var stored = recipe.sections
-                var baseline = self.store.activeBaseline
-                if let old = previousRecipe?.sections[key], let now = stored[key] {
-                    stored[key] = section.copy(old, now)
-                    baseline[key] = section.copy(previousBaseline[key] ?? old, baseline[key] ?? now)
-                } else if let newPartBase, let now = stored[key], let withoutItem = section.copy(newPartBase, now),
-                          withoutItem != newPartBase {
-                    // Other settings were added to the new section after the item was saved.
-                    guard let base = baseline[key], let restoredBase = section.copy(before, base) else {
-                        _ = self.store.restore([key: current])
-                        return false
-                    }
-                    stored[key] = withoutItem
-                    baseline[key] = restoredBase
-                } else {
-                    stored[key] = nil
-                    baseline[key] = nil
-                }
-                guard self.store.saveSections(stored, applied: baseline, keepingPrevious: true) else {
-                    _ = self.store.restore([key: current])
-                    return false
-                }
+        var confirmationID: UUID?
+        let undo = { [weak self] in
+            guard let self else { return false }
+            if self.confirmation?.id == confirmationID { self.dismissConfirmation() }
+            return self.undoSectionCopy(section, recipeID: expectedRecipe, before: before, storedBefore: previousRecipe?.sections[key],
+                                        baselineBefore: previousBaseline, copied: after)
+        }
+        confirm(previousRecipe.map { "Saved to \($0.name)" } ?? "Copied \(section.title)", undoTitle: "Put back", undo: undo, expires: false)
+        confirmationID = confirmation?.id
+        return undo
+    }
+
+    public func undoSectionCopy(_ section: SaveBarSection, recipeID: UUID, before: Data, storedBefore: Data?, copied: Data) -> Bool {
+        undoSectionCopy(section, recipeID: recipeID, before: before, storedBefore: storedBefore, baselineBefore: nil, copied: copied)
+    }
+
+    private func undoSectionCopy(_ section: SaveBarSection, recipeID: UUID?, before: Data, storedBefore: Data?,
+                                 baselineBefore: Data?, copied: Data) -> Bool {
+        guard flush() else { return false }
+        let key = section.recipePart
+        let copiedItem = fingerprint(section, copied)
+        var stored: [String: Data] = [:]
+        var baseline = store.activeBaseline
+        if let recipeID {
+            guard let recipe = store.recipe(recipeID), let saved = recipe.sections[key],
+                  fingerprint(section, saved) == copiedItem, let withoutItem = section.copy(storedBefore ?? before, saved) else { return false }
+            stored = recipe.sections
+            stored[key] = storedBefore == nil && withoutItem == before ? nil : withoutItem
+            if store.activeID != recipeID {
+                return store.saveInactiveSection(stored[key], key: key, recipeID: recipeID, replacing: saved)
             }
-            self.lastLive = undoSnapshot
-            self.refreshRows()
-            return true
-        }, expires: false)
+            if stored[key] != nil {
+                guard let restored = section.copy(baselineBefore ?? storedBefore ?? before, baseline[key] ?? saved) else { return false }
+                baseline[key] = restored
+            } else {
+                baseline[key] = nil
+            }
+        }
+        guard store.activeID == recipeID, let current = snapshot()[key],
+              fingerprint(section, current) == copiedItem, let restored = section.copy(before, current),
+              store.restore([key: restored]).isEmpty else { return false }
+        if recipeID != nil, !store.saveSections(stored, applied: baseline, keepingPrevious: true) {
+            _ = store.restore([key: current])
+            return false
+        }
+        lastLive = snapshot()
+        refreshRows()
         return true
     }
 
@@ -394,7 +412,7 @@ public final class SaveBarController: ObservableObject {
         store.canonicalSnapshot([section.recipePart: value])[section.recipePart].flatMap(section.fingerprint)
     }
 
-    private func saveCopy(_ section: SaveBarSection, live: Data, recipe: Recipe?, baseline: [String: Data], newPartBase: Data? = nil) -> Bool {
+    private func saveCopy(_ section: SaveBarSection, live: Data, recipe: Recipe?, baseline: [String: Data]) -> Bool {
         guard let recipe else { return true }
         let key = section.recipePart
         var stored = recipe.sections
@@ -404,15 +422,8 @@ public final class SaveBarController: ObservableObject {
             stored[key] = new
             applied[key] = newBaseline
         } else {
-            let new: Data
-            if let newPartBase {
-                guard let item = section.copy(live, newPartBase) else { return false }
-                new = item
-            } else {
-                new = live
-            }
-            guard section.isRecipeValue(new) else { return false }
-            stored[key] = new
+            guard section.isRecipeValue(live) else { return false }
+            stored[key] = live
             applied[key] = live
         }
         guard store.saveSections(stored, applied: applied, keepingPrevious: versionTaken) else { return false }

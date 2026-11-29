@@ -68,7 +68,7 @@ final class RecipeItemTests: XCTestCase {
     }
 
     @MainActor
-    func testAddingAnItemToTheActiveRecipeDoesNotCaptureUnrelatedLiveSettings() throws {
+    func testFirstItemInAnActiveRecipeKeepsTheMacsOtherSettings() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -87,13 +87,52 @@ final class RecipeItemTests: XCTestCase {
         let target = try XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true))
         let saved = try XCTUnwrap(changes.save(item, in: target, fromShelf: true))
         let stored = try XCTUnwrap(recipes.active?.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) })
-        XCTAssertEqual(stored.rules.map(\.trigger), [.mouse(2)])
+        XCTAssertEqual(stored.rules.map(\.trigger), [.mouse(3), .mouse(2)])
         XCTAssertEqual(live.settings.rules.map(\.trigger), [.mouse(3), .mouse(2)])
-        XCTAssertFalse(stored.invertMouseWheel)
+        XCTAssertTrue(stored.invertMouseWheel)
         XCTAssertTrue(live.settings.invertMouseWheel)
         XCTAssertTrue(saved.undo())
         XCTAssertNil(recipes.active?.sections["input"])
         XCTAssertEqual(live.settings.rules.map(\.trigger), [.mouse(3)])
+    }
+
+    @MainActor
+    func testPutBackOfFirstItemPreservesLaterEditsInEitherRecipe() throws {
+        for active in [true, false] {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let recipes = RecipeStore(url: dir.appendingPathComponent("recipes.json"))
+            let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+            let live = InputSurface()
+            let existing = Rule(trigger: .mouse(3), tap: .command("common.back"))
+            live.settings.rules = [existing]
+            live.settings.invertMouseWheel = true
+            recipes.register(live)
+            let desk = recipes.addTaken(Recipe(name: "Desk"))
+            if active { XCTAssertEqual(recipes.apply(desk.id), []) }
+            bar.start()
+            let item = RecipeItem.rule(Rule(trigger: .mouse(2), tap: .command("clipboard.open")))
+            let changes = RecipeItemStore(recipes: recipes, saveBar: bar)
+            let target = try XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true))
+            let saved = try XCTUnwrap(changes.save(item, in: target, fromShelf: true))
+            if !active {
+                XCTAssertEqual(live.settings.rules, [existing], "An inactive recipe leaves the Mac as it is until applied")
+                XCTAssertEqual(recipes.apply(desk.id), [])
+            }
+            XCTAssertEqual(live.settings.rules.map(\.trigger), [.mouse(3), .mouse(2)])
+            XCTAssertTrue(live.settings.invertMouseWheel)
+
+            let later = Rule(trigger: .mouse(4), tap: .command("common.forward"))
+            live.settings.rules.append(later)
+            bar.settingsDidChange()
+            XCTAssertTrue(saved.undo(), "Put back works after an unrelated edit")
+            XCTAssertEqual(live.settings.rules, [existing, later])
+            XCTAssertTrue(live.settings.invertMouseWheel)
+            let stored = try XCTUnwrap(recipes.active?.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) })
+            XCTAssertEqual(stored.rules, [existing, later])
+            XCTAssertTrue(stored.invertMouseWheel)
+        }
     }
 
     @MainActor
