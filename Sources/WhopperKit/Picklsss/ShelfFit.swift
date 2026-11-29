@@ -60,7 +60,13 @@ public enum ShelfRanking {
 
         /// Single-section cards may carry the whole recipe's gear. Only the opened setup can tell which models it uses.
         public var listGear: [SharedGear] { card.parts.count == 1 ? [] : card.displayGear }
-        public var listFit: String? { card.parts.count == 1 ? nil : summary.label }
+        public var listFit: String? {
+            guard card.parts.count != 1, summary.total > 0 else { return nil }
+            if summary.matched == summary.total { return "All listed gear connected" }
+            if summary.matched > 0 { return "\(summary.matched) of \(summary.total) listed devices connected" }
+            if summary.sameKind > 0 { return "Same kind of gear connected" }
+            return "None of the listed gear connected"
+        }
     }
 
     /// "For your gear": most of your gear first, then the same kind of gear, then the rest of the keeps order the shelf gave.
@@ -80,9 +86,9 @@ public enum ShelfRanking {
     public static func inShelfOrder(_ cards: [ShelfCard], gear: [DeviceSignature]) -> [Ranked] { cards.map { Ranked(card: $0, summary: summary($0, gear: gear)) } }
 }
 
-/// The fit label of one line of an opened setup, judged against this Mac's gear (not the author's). The words are the gear scan's.
-public enum TakeFit {
-    public static func fit(of line: SetupLine, in plan: FitPlan) -> Fit {
+/// Classifies the legacy shelf report payload.
+enum TakeFit {
+    static func fit(of line: SetupLine, in plan: FitPlan) -> Fit {
         if line.state.isOff { return .unavailable }
         let roles: [String]
         var gearIndex: Int?

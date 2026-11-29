@@ -90,6 +90,11 @@ final class AppModel: ObservableObject {
     /// Stable key for "the display you used last time".
     func displayKey(_ d: DisplayDescriptor) -> String { d.edidUUID ?? "\(d.identity.vendor)-\(d.identity.model)-\(d.identity.serial)" }
 
+    var unreachableDisplayKeys: Set<String> {
+        guard registry.snapshotIsCurrent else { return [] }
+        return Set(externals.filter { !$0.hasEndpoint || reach[$0.uuid] == .silent }.map(displayKey))
+    }
+
     /// Reads brightness (read-only) from every external display that has a DDC link, to learn which ones really answer, then
     /// picks one automatically when the choice is obvious. Writes are never sent here.
     private func probeDisplays(_ snap: DisplayController.Snapshot) {

@@ -138,7 +138,7 @@ final class TakeSession: ObservableObject, Identifiable {
     /// The plan's lines in the order a person reads them: what goes on now, then what stays off, folded by reason.
     var grouping: ReviewGrouping? { plan.map { ReviewGrouping(plan: $0, gear: setup?.gear ?? []) } }
 
-    /// "Before you start", cut down to what is wrong, plus one quiet sentence for what is fine.
+    /// A short list of what this Mac needs.
     var reviewRequirements: ReviewRequirements? { grouping.map { ReviewRequirements(rows: requirements, stays: $0.stays) } }
 
     /// Nothing can go on: the main button says "Save it for later" and the recipe is saved with every line waiting, not applied.
@@ -205,7 +205,6 @@ final class TakeSession: ObservableObject, Identifiable {
         env.gear.filter { ShelfRanking.normalizedRole($0.role.rawValue) == ShelfRanking.normalizedRole(g.role) }
     }
 
-    func fitLabel(_ line: SetupLine) -> Fit { plan.map { TakeFit.fit(of: line, in: $0) } ?? .untested }
     func tone(_ f: Fit) -> StatusChip.Tone { f == .tested || f == .checked ? .good : f == .untested ? .warn : .neutral }
 
     // MARK: The lock and the first-take question

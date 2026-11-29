@@ -10,7 +10,7 @@ public struct ReviewGrouping: Equatable, Sendable {
         public var id: String
         public var part: String
         public var title: String
-        /// A note the line carries today ("The output limiter is switched on and stays on.").
+        /// A caveat the person needs before using this line.
         public var note: String?
         public var isOn: Bool
     }
@@ -183,37 +183,32 @@ public struct ReviewLine: Equatable, Identifiable, Sendable {
     public init(_ l: SetupLine) {
         id = l.id; part = l.part; title = l.title; cause = l.cause
         switch l.state {
-        case .applies: note = nil; offReason = nil
-        case .appliesWithNote(let n): note = n; offReason = nil
+        case .applies, .appliesWithNote: note = l.attentionNote; offReason = nil
         case .off(let r): note = nil; offReason = r
         }
     }
 }
 
-/// "Before you start", cut down: only what is wrong stays a block; what is fine becomes one quiet sentence.
+/// Platform requirements in one quiet line. Missing plugins can still link to where to get them.
 public struct ReviewRequirements: Equatable, Sendable {
-    /// Rows that are not ready and are not a plugin already named under "Stays off for now". Shown above the lists, as today.
-    public var blocking: [RequirementRow]
-    /// "This Mac is ready for the rest: macOS 14.2 or newer, Accessibility and Microphone are allowed. Whoprrr will ask for System Audio Recording when it is needed."
+    public var missingPlugins: [RequirementRow]
     public var sentence: String?
 
     public init(rows: [RequirementRow], stays: [ReviewGrouping.StayGroup]) {
         let named = Set(stays.flatMap(\.pluginNames).map { $0.trimmingCharacters(in: .whitespaces).lowercased() })
-        blocking = rows.filter { r in
-            guard r.status == .missing else { return false }
-            if r.kind == .plugin, let n = r.pluginName, named.contains(n.trimmingCharacters(in: .whitespaces).lowercased()) { return false }
-            return true
+        missingPlugins = rows.filter { row in
+            guard row.kind == .plugin, row.status == .missing, let name = row.pluginName else { return false }
+            return !named.contains(name.trimmingCharacters(in: .whitespaces).lowercased())
         }
-        func subjects(_ kind: RequirementRow.Kind, _ status: RequirementRow.Status) -> [String] { rows.filter { $0.kind == kind && $0.status == status }.map(\.subject) }
-        var ready: [String] = subjects(.macOS, .ready)
-        let perms = subjects(.permission, .ready)
-        if !perms.isEmpty { ready.append(ReviewGrouping.list(perms) + (perms.count == 1 ? " is allowed" : " are allowed")) }
-        let plugins = subjects(.plugin, .ready)
-        if !plugins.isEmpty { ready.append(ReviewGrouping.list(plugins) + (plugins.count == 1 ? " is installed" : " are installed")) }
-        var parts: [String] = []
-        if !ready.isEmpty { parts.append("This Mac is ready for the rest: " + ready.joined(separator: ", ") + ".") }
-        let ask = subjects(.permission, .ask)
-        if !ask.isEmpty { parts.append("Whoprrr will ask for \(ReviewGrouping.list(ask)) when it is needed.") }
-        sentence = parts.isEmpty ? nil : parts.joined(separator: " ")
+        func subjects(_ status: RequirementRow.Status) -> [String] {
+            rows.filter { $0.kind == .permission && $0.status == status }.map(\.subject)
+        }
+        let needs = rows.filter { $0.kind == .macOS || $0.kind == .permission }.map(\.subject)
+        let missing = rows.filter { $0.kind == .macOS && $0.status == .missing }.map { "Update to \($0.subject)." }
+        let denied = subjects(.missing), ask = subjects(.ask)
+        var details = missing
+        if !denied.isEmpty { details.append("Allow \(ReviewGrouping.list(denied)) in System Settings.") }
+        if !ask.isEmpty { details.append("Whoprrr will ask for \(ReviewGrouping.list(ask)).") }
+        sentence = needs.isEmpty ? nil : (["Needs \(ReviewGrouping.list(needs))."] + details).joined(separator: " ")
     }
 }

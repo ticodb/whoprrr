@@ -565,7 +565,8 @@ final class PicklsssController: ObservableObject {
                                    sections: recipes.snapshot(recipes.surfaceKeys),
                                    installedInputSources: Shared.typingLanguage.installedIDs,
                                    enabledInputSources: Shared.typingLanguage.enabledIDs,
-                                   currentInputSource: Shared.typingLanguage.currentID)
+                                   currentInputSource: Shared.typingLanguage.currentID,
+                                   unreachableDisplayKeys: Shared.model.unreachableDisplayKeys)
     }
 }
 

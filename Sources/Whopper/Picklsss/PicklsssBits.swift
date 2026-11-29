@@ -3,13 +3,6 @@ import WhopperKit
 
 // Small pieces the Picklsss and Extras pages share.
 
-/// "Tested on this gear", "Should work, untested", "Not on this setup": the gear scan's labels.
-struct FitChip: View {
-    var fit: Fit
-    var body: some View { StatusChip(text: fit.label, tone: fit == .tested || fit == .checked ? .good : fit == .untested ? .warn : .neutral) }
-}
-
-/// A gear tag: highlighted when this Mac has it, struck through when it does not.
 struct GearTag: View {
     var model: String
     var fit: ShelfRanking.GearFit

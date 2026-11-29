@@ -106,7 +106,6 @@ struct PicklsssView: View {
 
     private func card(_ r: ShelfRanking.Ranked, dim: Bool) -> some View {
         let k = r.card
-        let tone: StatusChip.Tone = r.summary.tone == .good ? .good : r.summary.tone == .maybe ? .warn : .neutral
         return Button { Task { await c.open(k) } } label: {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "fork.knife").font(.system(size: 16, weight: .medium)).frame(width: 38, height: 38)
@@ -115,13 +114,13 @@ struct PicklsssView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(k.title).font(Brand.display(16, .semibold)).lineLimit(2).multilineTextAlignment(.leading)
                         Spacer(minLength: 6)
-                        if let fit = r.listFit { StatusChip(text: fit, tone: tone).fixedSize() }
                     }
                     Text("\(PicklsssWords.cookLine(k.cook)) · \(PicklsssWords.keeps(k.keeps)) · \(PicklsssWords.kitchenDays(k.cook.kitchenDays))")
                         .font(Brand.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
                     Text(k.kindLabel).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
                     if !k.line.isEmpty { Text(k.line).font(Brand.caption).lineLimit(2).multilineTextAlignment(.leading) }
                     if !r.listGear.isEmpty { GearTags(gear: r.listGear, fits: r.summary.perItem) }
+                    if let fit = r.listFit { Text(fit).font(Brand.caption).foregroundStyle(.secondary) }
                 }
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)

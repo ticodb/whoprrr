@@ -212,6 +212,30 @@ final class ReviewGroupingTests: XCTestCase {
         XCTAssertEqual(plan.line("audio.effects")?.cause, .person)
     }
 
+    func testReviewNotesOnlyFlagExceptionsAndDoNotChangeThePlan() throws {
+        let setup = Personal.setup()
+        var env = Personal.env()
+        env.permissions[.systemAudio] = .notDetermined
+        let plan = SharedSetupFit.plan(setup, for: env)
+        let curve = try XCTUnwrap(plan.line("audio.equalizer"))
+        XCTAssertFalse(curve.state.isOff)
+        XCTAssertNotNil(curve.state.reason)
+        XCTAssertNil(ReviewLine(curve).note)
+        XCTAssertNil(ReviewLine(try XCTUnwrap(plan.line("audio.effects"))).note)
+        let mic = try XCTUnwrap(plan.line("microphone.chain"))
+        XCTAssertFalse(mic.state.isOff)
+        XCTAssertTrue(ReviewLine(mic).note?.contains("Check the level") == true)
+
+        env.unreachableDisplayKeys = [Personal.rxMonitor.key]
+        let display = try XCTUnwrap(SharedSetupFit.plan(setup, for: env).line("display"))
+        XCTAssertEqual(display.state, .applies)
+        XCTAssertEqual(ReviewLine(display).note, "Whoprrr can’t control the \(Personal.rxMonitor.model) right now.")
+        env.gear.removeAll { $0.kind == .display }
+        let missing = try XCTUnwrap(SharedSetupFit.plan(setup, for: env).line("display"))
+        XCTAssertNotNil(ReviewLine(missing).offReason)
+        XCTAssertNil(ReviewLine(missing).note)
+    }
+
     // MARK: Before you start
 
     func row(_ kind: RequirementRow.Kind, _ subject: String, _ status: RequirementRow.Status, plugin: String? = nil) -> RequirementRow {
@@ -222,29 +246,29 @@ final class ReviewGroupingTests: XCTestCase {
         let rows = [row(.plugin, "Pro-Q 3", .missing, plugin: "Pro-Q 3"), row(.macOS, "macOS 14.2 or newer", .ready), row(.permission, "Accessibility", .ready), row(.permission, "Microphone", .ready)]
         let g = podcastGrouping()
         let r = ReviewRequirements(rows: rows, stays: g.stays)
-        XCTAssertTrue(r.blocking.isEmpty)                      // the missing plugin is under "Stays off for now"
-        XCTAssertEqual(r.sentence, "This Mac is ready for the rest: macOS 14.2 or newer, Accessibility and Microphone are allowed.")
+        XCTAssertTrue(r.missingPlugins.isEmpty)                      // the missing plugin is under "Stays off for now"
+        XCTAssertEqual(r.sentence, "Needs macOS 14.2 or newer, Accessibility and Microphone.")
     }
 
     func testAPermissionThatWillBeAskedForIsMentionedInTheSentence() {
         let r = ReviewRequirements(rows: [row(.permission, "Accessibility", .ready), row(.permission, "System Audio Recording", .ask)], stays: [])
-        XCTAssertEqual(r.sentence, "This Mac is ready for the rest: Accessibility is allowed. Whoprrr will ask for System Audio Recording when it is needed.")
+        XCTAssertEqual(r.sentence, "Needs Accessibility and System Audio Recording. Whoprrr will ask for System Audio Recording.")
         let only = ReviewRequirements(rows: [row(.permission, "System Audio Recording", .ask)], stays: [])
-        XCTAssertEqual(only.sentence, "Whoprrr will ask for System Audio Recording when it is needed.")
+        XCTAssertEqual(only.sentence, "Needs System Audio Recording. Whoprrr will ask for System Audio Recording.")
         XCTAssertNil(ReviewRequirements(rows: [], stays: []).sentence)
     }
 
     func testAProblemThatIsNotAMissingPluginIsNeverHidden() {
         let denied = row(.permission, "Accessibility", .missing), old = row(.macOS, "macOS 15 or newer", .missing)
         let r = ReviewRequirements(rows: [denied, old, row(.permission, "Microphone", .ready)], stays: podcastGrouping().stays)
-        XCTAssertEqual(r.blocking.map(\.subject), ["Accessibility", "macOS 15 or newer"])
-        XCTAssertEqual(r.sentence, "This Mac is ready for the rest: Microphone is allowed.")
+        XCTAssertTrue(r.missingPlugins.isEmpty)
+        XCTAssertEqual(r.sentence, "Needs Accessibility, macOS 15 or newer and Microphone. Update to macOS 15 or newer. Allow Accessibility in System Settings.")
     }
 
     func testAMissingPluginNoStayingOffLineNamesStaysVisible() {
         let rows = [row(.plugin, "Limiter X", .missing, plugin: "Limiter X"), row(.plugin, "pro-q 3", .missing, plugin: "pro-q 3")]
         let r = ReviewRequirements(rows: rows, stays: podcastGrouping().stays)
-        XCTAssertEqual(r.blocking.map(\.subject), ["Limiter X"])              // Pro-Q 3 is named under "Stays off" (names compare without case)
+        XCTAssertEqual(r.missingPlugins.map(\.subject), ["Limiter X"])              // Pro-Q 3 is named under "Stays off" (names compare without case)
     }
 
     func testRealRequirementRowsCarryTheirSubjects() {
