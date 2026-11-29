@@ -63,6 +63,14 @@ final class TakeSession: ObservableObject, Identifiable {
     }
     init(controller: PicklsssController, updating: TakeRecord, notice: ShelfNotice) { self.controller = controller; source = .update(updating, notice) }
 
+    #if DEBUG
+    convenience init(controller: PicklsssController, card: ShelfCard, debugSetup: SharedSetup) {
+        self.init(controller: controller, card: card)
+        setup = debugSetup
+        prepare()
+    }
+    #endif
+
     // MARK: What it is
 
     var card: ShelfCard? {

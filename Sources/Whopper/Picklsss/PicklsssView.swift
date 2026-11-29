@@ -106,7 +106,6 @@ struct PicklsssView: View {
 
     private func card(_ r: ShelfRanking.Ranked, dim: Bool) -> some View {
         let k = r.card
-        let section = SharedSection.onlyPart(k.parts)
         let tone: StatusChip.Tone = r.summary.tone == .good ? .good : r.summary.tone == .maybe ? .warn : .neutral
         return Button { Task { await c.open(k) } } label: {
             HStack(alignment: .top, spacing: 12) {
@@ -120,9 +119,9 @@ struct PicklsssView: View {
                     }
                     Text("\(PicklsssWords.cookLine(k.cook)) · \(PicklsssWords.keeps(k.keeps)) · \(PicklsssWords.kitchenDays(k.cook.kitchenDays))")
                         .font(Brand.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
-                    Text(section.map { $0 == .audio ? "Audio and equalizer" : $0.title } ?? PicklsssWords.partList(k.parts)).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(k.kindLabel).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
                     if !k.line.isEmpty { Text(k.line).font(Brand.caption).lineLimit(2).multilineTextAlignment(.leading) }
-                    if !k.gear.isEmpty { GearTags(gear: k.gear, fits: r.summary.perItem) }
+                    if !k.displayGear.isEmpty { GearTags(gear: k.displayGear, fits: r.summary.perItem) }
                 }
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -133,7 +132,7 @@ struct PicklsssView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(k.title), \(PicklsssWords.cookLine(k.cook)), \(r.summary.label)")
+        .accessibilityLabel("\(k.title), \(k.kindLabel), \(PicklsssWords.cookLine(k.cook)), \(r.summary.label)")
         .accessibilityHint("Opens it to see how it fits your gear")
     }
 }

@@ -157,6 +157,26 @@ enum DebugDriver {
             if let q = s["search"] as? String { c.search = q }
             c.route = .shelf; c.close(); await c.loadShelf()
             emit("shelf: \(c.cards.map(\.title)) failure=\(String(describing: c.shelfFailure))")
+        case "shelf-detail-sample":
+            guard env["WHOPPER_NO_START"] == "1" else { return }
+            var audio = AudioSettings()
+            audio.eq.profiles["desk-speakers"] = .flat
+            let devices: [DeviceSignature] = [
+                .init(kind: .display, key: "monitor", name: "Studio Display"),
+                .init(kind: .audioOutput, key: "desk-speakers", name: "Edifier R1280"),
+                .init(kind: .audioInput, key: "phone-mic", name: "iPhone Microphone")
+            ]
+            guard let data = RecipeJSON.encode(audio) else { return }
+            let recipe = Recipe(name: "Desk speakers", devices: devices, sections: ["audio": data])
+            guard var setup = SharedSetupExport.export(title: recipe.name, line: "A curve for small desk speakers.",
+                                                       recipe: recipe, parts: ["audio"]).setup else { return }
+            if let path = s["document"] as? String { try? setup.encoded().write(to: URL(fileURLWithPath: path)) }
+            // An older upload had unrelated gear in both its document and card.
+            setup.gear += [SharedGear(devices[0]), SharedGear(devices[2])]
+            let card = ShelfCard(id: "sample", title: setup.title, line: setup.line, parts: setup.parts,
+                                 gear: setup.gear, cook: ShelfCook(handle: "desk-cook"))
+            Shared.nav.page = .picklsss
+            c.take = TakeSession(controller: c, card: card, debugSetup: setup)
         case "open":
             guard let card = c.cards.first(where: { $0.title.hasPrefix(str("title")) }) else { emit("open: no card \(str("title"))"); return }
             Shared.nav.page = .picklsss

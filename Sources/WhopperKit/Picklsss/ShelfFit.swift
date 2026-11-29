@@ -45,7 +45,7 @@ public enum ShelfRanking {
     public static func same(_ a: String, _ b: String) -> Bool { a.trimmingCharacters(in: .whitespaces).caseInsensitiveCompare(b.trimmingCharacters(in: .whitespaces)) == .orderedSame }
 
     public static func summary(_ card: ShelfCard, gear mine: [DeviceSignature]) -> Summary {
-        let fits = card.gear.map { g -> GearFit in
+        let fits = card.displayGear.map { g -> GearFit in
             if mine.contains(where: { same($0.model, g.model) }) { return .have }
             if mine.contains(where: { normalizedRole($0.role.rawValue) == normalizedRole(g.role) }) { return .sameKind }
             return .missing

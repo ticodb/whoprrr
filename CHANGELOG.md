@@ -20,6 +20,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - Update a saved copy from its section menu, or choose another copy to replace. You can undo the replacement.
 - An automatic gear switch asks before it replaces a change in a part you have yet to add to the current recipe.
 - Share a section from its settings page. Filter the Picklsss shelf by kind and choose which recipe receives a section you take.
+- Picklsss cards and share review show gear for the settings being shared. The shelf labels single sections and whole recipes.
 - Picklsss shows when you’ve changed your copy before you take an update. Putting back a take leaves your saved recipes intact.
 
 ## 0.9.0 beta 10: setup that lets you go
