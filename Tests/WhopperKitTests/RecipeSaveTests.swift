@@ -194,6 +194,29 @@ final class AutosaveTests: RecipeHarnessCase {
         XCTAssertNil(reopened.store.active?.sections["windows"])
     }
 
+    func testAnUnansweredLaunchDifferenceAsksBeforeAGearSwitch() {
+        let h = harness()
+        let desk = makeDesk(h, includes: ["windows"])
+        let reopened = harness(url: h.url)
+        reopened.windows.value = "tiled"
+        reopened.bar.start()
+        XCTAssertEqual(reopened.bar.startupParts, ["windows"])
+        let gear = [DeviceSignature(kind: .display, key: "studio", name: "Studio")]
+        reopened.windows.value = "studio-windows"
+        let studio = reopened.store.addTaken(Recipe(name: "Studio", symbol: "house", devices: gear,
+                                                    sections: reopened.store.snapshot(["windows"]), autoApply: false))
+        reopened.windows.value = "tiled"
+        reopened.store.setAutoApply(studio.id, true)
+        guard case .ask(let pending) = reopened.store.considerAutoSwitch(connected: gear) else {
+            return XCTFail("The switch must ask, not stay silent")
+        }
+        XCTAssertEqual(pending.currentID, desk.id)
+        reopened.store.resolveSwitch(.saveThenSwitch)
+        XCTAssertEqual(reopened.store.activeID, studio.id)
+        XCTAssertEqual(reopened.store.recipe(desk.id)?.sections["windows"], RecipeStore.sections(["windows": "tiled"])["windows"])
+        XCTAssertEqual(reopened.windows.value, "studio-windows")
+    }
+
     func testFailedWriteKeepsTheLiveChangeForRetry() throws {
         let h = harness()
         let desk = makeDesk(h)
@@ -462,7 +485,8 @@ final class AutoSwitchTests: RecipeHarnessCase {
         let relaunched = harness(url: h.url)
         relaunched.audio.value = "leftover"
         relaunched.bar.start()
-        XCTAssertEqual(relaunched.store.considerAutoSwitch(connected: road), .none)
+        // It asks, and changes nothing until answered; staying silent would hide why gear switching stopped.
+        guard case .ask = relaunched.store.considerAutoSwitch(connected: road) else { return XCTFail("Expected a question") }
         XCTAssertEqual(relaunched.store.activeID, desk.id)
         XCTAssertEqual(relaunched.audio.value, "leftover")
         XCTAssertTrue(relaunched.bar.keepPart("audio"))

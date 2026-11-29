@@ -53,6 +53,7 @@ enum DebugDriver {
         case "wait": try? await Task.sleep(nanoseconds: UInt64((s["secs"] as? Double ?? 1) * 1e9))
         case "page": Shared.nav.page = AppPage(name: str("name")) ?? .recipes
         case "shot": shot(str("name"))
+        case "window": Shared.showWindow()   // the real window, with its title bar
         case "recipe-save-seed":
             Shared.nav.page = .feature(.windows)
             _ = Shared.recipes.create(name: "Home Office", symbol: "house", includes: ["windows"], devices: [], autoApply: false)

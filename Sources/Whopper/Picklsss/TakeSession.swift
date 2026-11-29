@@ -81,6 +81,11 @@ final class TakeSession: ObservableObject, Identifiable {
     }
     var isFile: Bool { if case .file = source { return true }; return false }
     var isUpdate: Bool { if case .update = source { return true }; return false }
+    /// Only an update of a copy the person changed says that those changes are replaced.
+    var replacesYourChanges: Bool {
+        guard case .update(let take, _) = source, let id = take.recipeID else { return false }
+        return controller.recipes.hasChangedTakenCopy(id)
+    }
     var fileMadeBy: String? { if case .file(_, let m) = source { return m }; return nil }
     var updateNote: String? { if case .update(_, let n) = source { return n.note.isEmpty ? nil : n.note }; return nil }
     var fileName: String? { if case .file(let n, _) = source { return n }; return nil }

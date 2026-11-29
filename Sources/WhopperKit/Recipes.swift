@@ -732,7 +732,6 @@ public final class RecipeStore: ObservableObject {
         guard let candidate = autoApplyCandidate(connected: connected) else { return .none }
         guard let current = active else { return .switchNow(candidate.id) }
         let extra = draftSectionsOverwritten(by: candidate, leaving: current)
-        if let protected = protectedStartupParts?(), !protected.isDisjoint(with: candidate.sections.keys) { return .none }
         let parts = extra.map(title(forPart:)).sorted()
         if parts.isEmpty { return .switchNow(candidate.id) }
         return .ask(PendingSwitch(candidateID: candidate.id, candidateName: candidate.name, currentID: current.id, currentName: current.name, parts: parts))
@@ -763,8 +762,13 @@ public final class RecipeStore: ObservableObject {
         apply(p.candidateID, automatic: true)
     }
 
+    /// Live settings that switching would replace and that no recipe holds: parts not added to the current recipe, and
+    /// differences found at launch that have not been answered yet.
     private func draftSectionsOverwritten(by candidate: Recipe, leaving current: Recipe) -> Set<String> {
-        unaddedParts?().filter { current.sections[$0] == nil && candidate.sections[$0] != nil } ?? []
+        var parts: Set<String> = unaddedParts?() ?? []
+        parts = Set(parts.filter { current.sections[$0] == nil })
+        parts.formUnion(protectedStartupParts?() ?? [])
+        return Set(parts.filter { candidate.sections[$0] != nil })
     }
 
     /// Recipes ordered by how well they fit the connected gear (complete matches first).

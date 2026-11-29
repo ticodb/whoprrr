@@ -178,7 +178,7 @@ private struct ReviewStep: View {
             if s.isUpdate {
                 PanelHeader("Take the update?", symbol: "arrow.triangle.2.circlepath", subtitle: "A new version of “\(s.title)” by \(s.handle)")
                 if let n = s.updateNote { Text("“\(n)”").font(Brand.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-                Text("It replaces your copy, including your changes. Yours is kept as the earlier version.")
+                Text(s.replacesYourChanges ? "It replaces your copy, including your changes. Yours is kept as the earlier version." : "It replaces your copy. Yours is kept as the earlier version.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 PanelHeader("What will change", symbol: "list.bullet.rectangle", subtitle: "Switch off anything you do not want. Nothing changes yet")
@@ -239,7 +239,7 @@ private struct DoneStep: View {
                 PanelHeader("\(a.name) is \(a.updated ? "updated" : a.savedOnly ? "saved for later" : "on")", symbol: "checkmark.circle", subtitle: s.isFile ? "Saved in your recipes, from a file" : "Saved in your recipes, from \(s.handle)")
                 BrandCard {
                     Text(a.savedOnly ? "Nothing went on this Mac. Every line is waiting for gear or a plugin it does not have yet." : PicklsssWords.partList(a.parts)).font(Brand.subheadline)
-                    Text("It is an ordinary recipe of yours now, so the save bar works on it. Its menu under Recipes has two ways back: the version before your own last save, and the author’s original as fitted to your gear.")
+                    Text("It is an ordinary recipe of yours now, so your changes to it save by themselves. Its menu under Recipes has two ways back: the version before your own last save, and the author’s original as fitted to your gear.")
                         .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if !a.failed.isEmpty { Text("Not applied: \(a.failed.joined(separator: ", ")).").font(Brand.caption).foregroundStyle(Brand.accentText) }
                     ForEach(a.notes, id: \.self) { Text($0).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
