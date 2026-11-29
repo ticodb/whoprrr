@@ -29,7 +29,7 @@ struct MicPanel: View {
                 Divider()
                 PluginRackView(target: .mic)
                 Divider()
-                DisclosureGroup("Equalizer") {
+                DisclosureRow("Equalizer") {
                     VStack(alignment: .leading) {
                         Toggle("Enabled", isOn: Binding(get: { m.settings.mic.eq.enabled }, set: { m.settings.mic.eq.enabled = $0 }))
                         EQBandsView(profile: Binding(get: { m.settings.mic.eq }, set: { var n = $0; n.enabled = m.settings.mic.eq.enabled; m.settings.mic.eq = n }))

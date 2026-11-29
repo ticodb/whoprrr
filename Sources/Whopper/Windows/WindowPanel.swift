@@ -59,7 +59,7 @@ struct WindowPanel: View {
 
     private func group(_ g: String) -> some View {
         let actions = WindowAction.allCases.filter { $0.group == g }
-        return DisclosureGroup(isExpanded: Binding(get: { expanded.contains(g) }, set: { if $0 { expanded.insert(g) } else { expanded.remove(g) } })) {
+        return DisclosureRow(isExpanded: Binding(get: { expanded.contains(g) }, set: { if $0 { expanded.insert(g) } else { expanded.remove(g) } })) {
             VStack(spacing: 4) { ForEach(actions) { row($0) } }.padding(.top, 4)
         } label: { Text(g).font(Brand.subheadline.weight(.medium)) }
     }

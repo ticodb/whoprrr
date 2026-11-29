@@ -123,32 +123,36 @@ struct AudioPanel: View {
 struct KeepAliveRow: View {
     @EnvironmentObject var m: AudioModel
     let uid: String, name: String, connected: Bool, bluetooth: Bool
-    @State private var open = false
-
     var body: some View {
         let s = m.keepAliveSettings(uid)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Image(systemName: bluetooth ? "dot.radiowaves.left.and.right" : "speaker.wave.2").frame(width: 18).foregroundStyle(.secondary)
-                Text(name).lineLimit(1)
-                Spacer()
-                if s.enabled { statusDot }
-                Button { open.toggle() } label: { Image(systemName: open ? "chevron.up" : "chevron.down") }.buttonStyle(.plain)
-                Toggle("", isOn: Binding(get: { s.enabled }, set: { var n = s; n.enabled = $0; m.setKeepAlive(uid, n) }))
-                    .toggleStyle(.switch).labelsHidden().controlSize(.regular)
+        HStack(alignment: .top, spacing: 8) {
+            DisclosureRow {
+            VStack(alignment: .leading, spacing: 4) {
+                tuner("Level", value: Binding(get: { s.levelDB }, set: { var n = s; n.levelDB = $0; m.setKeepAlive(uid, n) }),
+                      range: -90...(-30), step: 1, unit: "dBFS")
+                tuner("Tone", value: Binding(get: { s.frequencyHz }, set: { var n = s; n.frequencyHz = $0; m.setKeepAlive(uid, n) }),
+                      range: 20...1000, step: 5, unit: "Hz")
+                tuner("Pulse every", value: Binding(get: { s.pulseEverySeconds }, set: { var n = s; n.pulseEverySeconds = $0; m.setKeepAlive(uid, n) }),
+                      range: 0...120, step: 5, unit: s.pulseEverySeconds == 0 ? "continuous" : "s")
+                Text("If the speaker still sleeps, raise the level a few dB. Every speaker's auto-off is different.")
+                    .font(Brand.caption2).foregroundStyle(.secondary)
+            }.padding(.leading, 24)
+            } label: {
+                HStack {
+                    Image(systemName: bluetooth ? "dot.radiowaves.left.and.right" : "speaker.wave.2")
+                        .frame(width: 18).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(name).lineLimit(1)
+                    Spacer()
+                    if s.enabled { statusDot }
+                }
+                .accessibilityElement(children: .combine)
             }
-            if open {
-                VStack(alignment: .leading, spacing: 4) {
-                    tuner("Level", value: Binding(get: { s.levelDB }, set: { var n = s; n.levelDB = $0; m.setKeepAlive(uid, n) }),
-                          range: -90...(-30), step: 1, unit: "dBFS")
-                    tuner("Tone", value: Binding(get: { s.frequencyHz }, set: { var n = s; n.frequencyHz = $0; m.setKeepAlive(uid, n) }),
-                          range: 20...1000, step: 5, unit: "Hz")
-                    tuner("Pulse every", value: Binding(get: { s.pulseEverySeconds }, set: { var n = s; n.pulseEverySeconds = $0; m.setKeepAlive(uid, n) }),
-                          range: 0...120, step: 5, unit: s.pulseEverySeconds == 0 ? "continuous" : "s")
-                    Text("If the speaker still sleeps, raise the level a few dB. Every speaker's auto-off is different.")
-                        .font(Brand.caption2).foregroundStyle(.secondary)
-                }.padding(.leading, 24)
-            }
+            Toggle("Keep \(name) awake", isOn: Binding(
+                get: { s.enabled },
+                set: { var n = s; n.enabled = $0; m.setKeepAlive(uid, n) }
+            ))
+            .toggleStyle(.switch).labelsHidden().controlSize(.regular)
+            .frame(height: 32)
         }
     }
 
