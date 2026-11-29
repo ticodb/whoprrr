@@ -239,3 +239,24 @@ final class SharedSetupLimitsTests: XCTestCase {
         XCTAssertEqual(SharedSetupFiles.freeURL(in: folder, fileName: "a/b:c.whoprrr-setup", exists: { _ in false }).lastPathComponent, "a-b-c.whoprrr-setup")
     }
 }
+
+extension SharedSetupVectorTests {
+    func testSharedKeyActionsCannotDisableReturn() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "shared-key-action-vectors", withExtension: "json", subdirectory: "Fixtures"))
+        let vectors = try XCTUnwrap(JSONValue.parse(Data(contentsOf: url))?.array)
+        XCTAssertFalse(vectors.isEmpty)
+        for vector in vectors {
+            let name = try XCTUnwrap(vector["name"]?.string)
+            let slot = try XCTUnwrap(vector["slot"]?.string)
+            let action = try XCTUnwrap(vector["action"])
+            let blocked = try XCTUnwrap(vector["blocked"]?.bool)
+            for (fixture, path) in [("full-example", "settings.keys.rules.0"), ("single-key-rule", "settings.key-rule")] {
+                let document = SharedVectors.document(fixture)
+                    .with(path + ".trigger", .object(["type": .string("key"), "code": .int(36)]))
+                    .with(path + ".mods", .array([]))
+                    .with(path + "." + slot, action)
+                XCTAssertEqual(SharedSetupLimits.check(value: document).limits, blocked ? ["keys-protected-key"] : [], "\(fixture): \(name)")
+            }
+        }
+    }
+}

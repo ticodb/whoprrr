@@ -1,0 +1,14 @@
+[
+  {"name":"explicit disable","slot":"tap","action":{"type":"nothing"},"blocked":true},
+  {"name":"empty modifiers on tap","slot":"tap","action":{"type":"modifiers","mods":[]},"blocked":true},
+  {"name":"empty modifiers on hold","slot":"hold","action":{"type":"modifiers","mods":[]},"blocked":true},
+  {"name":"empty key sequence on tap","slot":"tap","action":{"type":"sequence","chords":[]},"blocked":true},
+  {"name":"empty key sequence on hold","slot":"hold","action":{"type":"sequence","chords":[]},"blocked":true},
+  {"name":"bare key chord","slot":"tap","action":{"type":"chord","key":0,"mods":[]},"blocked":false},
+  {"name":"modifier press","slot":"tap","action":{"type":"modifiers","mods":["fn"]},"blocked":false},
+  {"name":"layer switch","slot":"tap","action":{"type":"layer","name":"nav"},"blocked":false},
+  {"name":"media press","slot":"tap","action":{"type":"media","key":"mute"},"blocked":false},
+  {"name":"mouse click","slot":"tap","action":{"type":"mouseButton","button":2},"blocked":false},
+  {"name":"built-in command","slot":"tap","action":{"type":"command","id":"common.back"},"blocked":false},
+  {"name":"one-step key sequence","slot":"tap","action":{"type":"sequence","chords":[{"key":0,"mods":[]}]},"blocked":false}
+]

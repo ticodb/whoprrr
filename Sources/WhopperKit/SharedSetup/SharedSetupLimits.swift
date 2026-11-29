@@ -645,7 +645,10 @@ private struct Checker {
                 _ = names(c, "mods", p, T.modifierNames, max: 5, what: "\(what) modifiers")
             }
         case "modifiers":
-            if let c = fields(v, p, required: ["type", "mods"], what: what) { _ = names(c, "mods", p, T.modifierNames, max: 5, what: "\(what) modifiers") }
+            if let c = fields(v, p, required: ["type", "mods"], what: what) {
+                _ = names(c, "mods", p, T.modifierNames, max: 5, what: "\(what) modifiers")
+                return c["mods"]?.array?.isEmpty == true
+            }
         case "layer":
             if let c = fields(v, p, required: ["type", "name"], what: what) {
                 if let s = c["name"]?.string, s.range(of: #"^[A-Za-z0-9 _\-]{1,24}\z"#, options: .regularExpression) != nil {} else {
