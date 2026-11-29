@@ -4,32 +4,31 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
-- Edit or delete a recipe from its header. Update gear appears when a newly connected device can be added.
-- Share a recipe or section from one menu, publicly on Picklsss or as a file.
-- User-started dialogs bring the main window forward. Overview in a menu-bar section opens that section in the main window and returns the drawer to its overview.
-- Menu-bar sections grow from the drawer’s top-right corner. The main window opens at that same corner and shifts only as needed to fit on the same display.
-- Single-section shelf cards leave out gear tags. Open the setup to see the models it was made for. The detail and review show what this Mac needs and explain device differences or lines that stay off.
+## 0.9.0 beta 11: it saves itself
 
-- Microphone input is on the Microphone page when that feature is installed. Audio lists Bluetooth speakers and devices that already have keep-awake on. Copying either setting leaves the other alone.
-- System sounds are no longer a separate fader in the mixer. They follow the system volume.
-- Whoprrr keeps restore points on this Mac after editing visits and before restores and updates. In Backups, see what changed, restore selected settings, undo a restore, or move a backup between Macs.
-- Click anywhere on a disclosure row to open or close it.
-- Recipes puts the active recipe first and folds the others into an alphabetical list. Open a recipe for its gear, typing language, sharing, and earlier version.
+Released 2026-11-29.
 
-- The mixer keeps adjusted apps quiet while the equalizer changes audio routes.
-- The equalizer starts working as soon as you allow System Audio Recording, without reopening Whoprrr.
-- Sound sent to a different output (such as a notification) is no longer pulled onto the equalized one.
-- The menu-bar drawer fits its contents when it reopens after you visit the main window or the permission guide.
-- The added-pickle animation stays long enough to see. Button labels no longer end in an ellipsis.
-- Recipes save the sections you edit two seconds after you stop. Press ⌘S to save now. Use the mark in the title bar or menu-bar drawer to put back a section, add a part, retry a failed save, or make a new recipe.
-- The recipe mark explains what already saved. Keep changes accepts those edits and clears their count. The changes popover fits its contents and scrolls when the list is long.
-- Each recipe keeps one earlier version from before the first save of your editing visit.
-- Copy from replaces preset menus. Use another recipe, a copy you saved, or a built-in curve. Copied settings save to the current recipe and can be put back.
-- Update a saved copy from its section menu, or choose another copy to replace. You can undo the replacement.
-- An automatic gear switch asks before it replaces a change in a part you have yet to add to the current recipe.
-- Share a section from its settings page. Filter the Picklsss shelf by kind and choose which recipe receives a section you take.
-- Picklsss cards and share review show gear for the settings being shared. The shelf labels single sections and whole recipes.
-- Picklsss shows when you’ve changed your copy before you take an update. Putting back a take leaves your saved recipes intact.
+### Added
+- **Autosave.** Changes save into the recipe in use two seconds after you stop. The mark in the title bar shows it, with Put back for each section and Keep changes. A setting the recipe does not hold is only added when you say so.
+- **Backups page.** Whoprrr keeps restore points on this Mac by itself. See what would change, restore all or part of a point, and undo it. Export and open backup files from the same page.
+- **Copy from.** Take a section's settings from another recipe, a copy you saved, a built-in curve or the shelf. Saved copies can be updated, with Undo.
+- **Share one section** to Picklsss or a file, and filter the shelf by kind.
+
+### Changed
+- **Recipes** shows the one in use first and folds the rest away. Gear, typing language, sharing and the earlier version are inside each recipe, with Edit and Delete beside its name.
+- **The menu-bar panel stays put** when you open a section or the main window, and dialogs you start come to the front.
+- **Fit notes are quieter.** Settings carry no tested or untested badge; you are told only when your gear differs, or something stays off and why.
+- **Microphone input** is on the Microphone page. Keep speakers awake lists Bluetooth speakers.
+- **System sounds** follow the system volume and are no longer a separate fader in the mixer.
+
+### Fixed
+- **Sudden loud playback.** An app turned down in the mixer stays quiet while the equalizer changes its audio route.
+- Sound sent to another output, such as a notification, is no longer pulled onto the equalized one.
+- The equalizer starts as soon as you allow System Audio Recording, without reopening Whoprrr.
+- A Picklsss update no longer replaces changes you made to your copy without asking.
+
+### Beta notes
+- Public beta builds remain ad-hoc signed. macOS can require permissions to be renewed after an update.
 
 ## 0.9.0 beta 10: setup that lets you go
 
