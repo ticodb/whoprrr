@@ -170,6 +170,7 @@ enum DebugDriver {
         case "shelf-list-sample", "shelf-detail-sample":
             guard env["WHOPPER_NO_START"] == "1" else { return }
             var audio = AudioSettings()
+            audio.eq.enabled = true
             audio.eq.profiles["desk-speakers"] = .flat
             let devices: [DeviceSignature] = [
                 .init(kind: .display, key: "monitor", name: "Studio Display"),
