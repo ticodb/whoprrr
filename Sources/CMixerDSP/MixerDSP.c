@@ -5,6 +5,7 @@
 #include <string.h>
 
 _Static_assert(__atomic_always_lock_free(sizeof(float), 0), "Gain targets must be lock-free");
+_Static_assert(ATOMIC_LLONG_LOCK_FREE == 2, "Render timestamp must be lock-free");
 _Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "Mixer flags must be lock-free");
 
 void whoprrr_gain_target(WhoprrrGainRamp *ramp, float target, uint32_t frames) {
@@ -47,6 +48,8 @@ struct WhoprrrMixer {
     _Atomic(float) outputPeak;
     atomic_bool faded;
     atomic_bool badLayout;
+    atomic_bool suspended;
+    atomic_ullong firstRender;
     WhoprrrGainRamp master;
     MixerChannel channels[];
 };
@@ -63,6 +66,8 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->outputPeak, 0);
     atomic_init(&mixer->faded, false);
     atomic_init(&mixer->badLayout, false);
+    atomic_init(&mixer->suspended, false);
+    atomic_init(&mixer->firstRender, 0);
     float start = fadeIn ? 0 : 1;
     mixer->master = (WhoprrrGainRamp){.gain = start, .target = start};
     for (uint32_t i = 0; i < count; i++) {
@@ -90,6 +95,22 @@ bool whoprrr_mixer_is_faded_out(const WhoprrrMixer *mixer) {
 
 bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->badLayout, memory_order_relaxed);
+}
+
+void whoprrr_mixer_suspend(WhoprrrMixer *mixer) {
+    atomic_store_explicit(&mixer->suspended, true, memory_order_relaxed);
+}
+
+bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->suspended, memory_order_relaxed);
+}
+
+void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime) {
+    atomic_store_explicit(&mixer->firstRender, uptime, memory_order_relaxed);
+}
+
+uint64_t whoprrr_mixer_first_render(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->firstRender, memory_order_relaxed);
 }
 
 static uint32_t buffer_frames(const AudioBuffer *left, const AudioBuffer *right,
@@ -138,8 +159,12 @@ uint32_t whoprrr_mixer_sum(WhoprrrMixer *mixer, const AudioBufferList *input,
         const AudioBuffer *r = stream.planar ? l + 1 : l;
         uint32_t stride = stream.planar ? 1 : 2;
         uint32_t available = (l->mData && r->mData) ? buffer_frames(l, r, stride, frames) : 0;
-        whoprrr_gain_target(&channel->ramp, atomic_load_explicit(&channel->target, memory_order_relaxed),
-                            mixer->rampFrames);
+        float target = atomic_load_explicit(&channel->target, memory_order_relaxed);
+        if (target < channel->ramp.gain) {
+            channel->ramp = (WhoprrrGainRamp){.gain = target, .target = target};
+        } else {
+            whoprrr_gain_target(&channel->ramp, target, mixer->rampFrames);
+        }
         if (available) {
             const float *sourceRight = (const float *)r->mData + (stream.planar ? 0 : 1);
             whoprrr_mix_add(left, right, l->mData, sourceRight, stride, available, &channel->ramp);

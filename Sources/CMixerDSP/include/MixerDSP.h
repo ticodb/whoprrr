@@ -33,6 +33,10 @@ void whoprrr_mixer_set_gain(WhoprrrMixer *mixer, uint32_t index, float gain);
 void whoprrr_mixer_fade_out(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_faded_out(const WhoprrrMixer *mixer);
 bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer);
+void whoprrr_mixer_suspend(WhoprrrMixer *mixer);
+bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer);
+void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime);
+uint64_t whoprrr_mixer_first_render(const WhoprrrMixer *mixer);
 uint32_t whoprrr_mixer_sum(WhoprrrMixer *mixer, const AudioBufferList *input,
                            float *left, float *right, uint32_t capacity);
 void whoprrr_mixer_finish(WhoprrrMixer *mixer, float *left, float *right, uint32_t frames);

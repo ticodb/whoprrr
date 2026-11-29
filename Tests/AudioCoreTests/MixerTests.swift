@@ -153,6 +153,73 @@ final class MixerTests: XCTestCase {
         XCTAssertNotEqual(MixTapPlan(mix: mix, live: replaced), original)
     }
 
+    func testRebuildOnlyWhenRoutingChangesOrRecoveryNeedsIt() {
+        let plan = MixTapPlan(apps: [])
+        let current = MixerRoute(uid: "speakers", deviceID: 10, rate: 48000, verified: true, scopedOnly: true, plan: plan)
+        func reason(_ next: MixerRoute, restart: Bool = false, retry: Bool = false, badLayout: Bool = false) -> String? {
+            next.rebuildReason(after: current, restart: restart, retry: retry, layoutFailed: badLayout)
+        }
+        XCTAssertNil(reason(current))
+        XCTAssertEqual(reason(current, restart: true), "capture restart")
+        XCTAssertEqual(reason(current, retry: true), "retry mixer routing")
+        XCTAssertEqual(reason(current, badLayout: true), "IO layout failed")
+        XCTAssertEqual(reason(MixerRoute(uid: "speakers", deviceID: 11, rate: 48000, verified: true,
+                                        scopedOnly: true, plan: plan)), "output changed")
+        XCTAssertEqual(reason(MixerRoute(uid: "speakers", deviceID: 10, rate: 44100, verified: true,
+                                        scopedOnly: true, plan: plan)), "sample rate changed")
+        XCTAssertEqual(reason(MixerRoute(uid: "speakers", deviceID: 10, rate: 48000, verified: false,
+                                        scopedOnly: true, plan: plan)), "capture permission verified")
+        XCTAssertEqual(reason(MixerRoute(uid: "speakers", deviceID: 10, rate: 48000, verified: true,
+                                        scopedOnly: false, plan: plan)), "output tap scope changed")
+        let withProcess = MixTapPlan(apps: [.init(id: "music", processes: [10])])
+        XCTAssertEqual(reason(MixerRoute(uid: "speakers", deviceID: 10, rate: 48000, verified: true,
+                                        scopedOnly: true, plan: withProcess)), "audio processes changed")
+    }
+
+    func testRepeatedRenderFailureDoesNotRebuildTheSameFallback() {
+        func path(sameRoute: Bool = true, restart: Bool = false, fallback: Bool = false, canReduce: Bool = true) -> MixerBuildPath {
+            MixerBuildPath(sameRoute: sameRoute, ioFailed: true, restart: restart, usingFallback: fallback, canReduce: canReduce)
+        }
+        XCTAssertEqual(path(), .fallback)
+        XCTAssertEqual(path(fallback: true), .exhausted)
+        XCTAssertEqual(path(canReduce: false), .exhausted)
+        XCTAssertEqual(path(sameRoute: false, fallback: true), .full)
+        XCTAssertEqual(path(restart: true, fallback: true), .full)
+    }
+
+    func testFallbackKeepsMutesSeparateAndCapsSharedPlayback() {
+        var mix = MixSettings()
+        mix.set("music", volume: 0.14, muted: false, name: "Music")
+        mix.set("video", volume: 0.5, muted: false, name: "Video")
+        mix.set("alerts", volume: 1, muted: true, name: "Alerts")
+        let plan = MixTapPlan(apps: [
+            .init(id: "alerts", processes: [1]), .init(id: "music", processes: [2]), .init(id: "video", processes: [3]),
+        ])
+        let fallback = MixerFallback(plan: plan, mix: mix)
+        XCTAssertEqual(fallback.separate.apps.map(\.id), ["alerts"])
+        XCTAssertEqual(fallback.sharedGain, 0.14)
+
+        let route = MixerRoute(uid: "speakers", deviceID: 10, rate: 48000, verified: true, scopedOnly: true, plan: plan)
+        XCTAssertEqual(route.unprotected(plan, routedApps: ["alerts"], fallback: fallback, mix: mix).apps, [])
+        let changed = MixTapPlan(apps: [
+            .init(id: "alerts", processes: [1, 4]), .init(id: "music", processes: [2, 5]),
+        ])
+        XCTAssertEqual(route.unprotected(changed, routedApps: ["alerts"], fallback: fallback, mix: mix).apps.map(\.id), ["alerts"])
+        XCTAssertEqual(route.unprotected(changed, routedApps: ["alerts", "music"], fallback: nil, mix: mix).apps, changed.apps)
+        mix.set("music", volume: 0.12, muted: false, name: "Music")
+        XCTAssertEqual(route.unprotected(changed, routedApps: ["alerts"], fallback: fallback, mix: mix).apps, changed.apps)
+    }
+
+    func testHoldEndsOnRenderedIOStopOrFixedDeadline() {
+        let start = DispatchTime(uptimeNanoseconds: 10_000)
+        let window = MixerHoldWindow(started: start)
+        XCTAssertEqual(window.action(now: start, enabled: true, rendering: false), .wait)
+        XCTAssertEqual(window.action(now: start + .milliseconds(20), enabled: true, rendering: true), .release)
+        XCTAssertEqual(window.action(now: start, enabled: false, rendering: false), .release)
+        XCTAssertEqual(window.action(now: window.deadline - .milliseconds(1), enabled: true, rendering: false), .wait)
+        XCTAssertEqual(window.action(now: window.deadline, enabled: true, rendering: false), .expire)
+    }
+
     func testLinearGainRampRetargetsFromTheCurrentSample() {
         var ramp = WhoprrrGainRamp(gain: 1, target: 1, step: 0, remaining: 0)
         whoprrr_gain_target(&ramp, 0, 4)
@@ -195,8 +262,8 @@ final class MixerTests: XCTestCase {
 
                     whoprrr_mixer_set_gain(mixer, 1, 0)
                     XCTAssertEqual(whoprrr_mixer_sum(mixer, input.unsafePointer, &left, &right, 2), 2)
-                    XCTAssertEqual(left, [1.5, 3])
-                    XCTAssertEqual(right, [3, 4])
+                    XCTAssertEqual(left, [1, 3])
+                    XCTAssertEqual(right, [2, 4])
 
                     // A quiet tap may have no samples while still reserving its buffer slots.
                     input[2].mData = nil
