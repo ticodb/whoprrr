@@ -97,6 +97,8 @@ public struct StoredRecipeItem: Codable, Equatable, Identifiable, Sendable {
 public struct RecipeItemApplication: Codable, Equatable, Sendable {
     public let before: Data
     public let installed: Data
+    /// A full section applied by a different recipe can contain this exact live slot.
+    var sectionOwner: UUID?
 
     public init(before: Data, installed: Data) {
         self.before = before; self.installed = installed
@@ -277,6 +279,7 @@ public final class RecipeStore: ObservableObject {
     private var applied: [String: Data]
     private var itemApplications: [String: RecipeItemApplication]
     public var installItem: ((StoredRecipeItem, Data) -> (Data, RecipeItemApplication, alreadyInstalled: Bool)?)?
+    public var itemFingerprint: ((StoredRecipeItem, Data) -> Data?)?
     public var uninstallItem: ((StoredRecipeItem, Data, RecipeItemApplication) -> Data?)?
     /// How the file was found at launch.
     @Published public private(set) var loadOutcome: RecipeLoadOutcome
@@ -415,6 +418,17 @@ public final class RecipeStore: ObservableObject {
 
     /// A section the recipe leaves alone can own individual items. An active item is also put into the current settings.
     public func changeStoredItem(in id: UUID, replacing old: StoredRecipeItem?, with item: StoredRecipeItem?) -> Bool {
+        editStoredItem(in: id, replacing: old, with: item, restoring: nil)
+    }
+
+    /// Put back the previous item in the recipe and undo the live change only while it still owns the slot.
+    public func putBackStoredItem(in id: UUID, removing item: StoredRecipeItem, restoring previous: StoredRecipeItem?,
+                                  recipeBefore: Recipe) -> Bool {
+        editStoredItem(in: id, replacing: item, with: previous, restoring: recipeBefore)
+    }
+
+    private func editStoredItem(in id: UUID, replacing old: StoredRecipeItem?, with item: StoredRecipeItem?,
+                                restoring checkpoint: Recipe?) -> Bool {
         guard canWrite, let index = recipes.firstIndex(where: { $0.id == id }), let part = item?.part ?? old?.part,
               item == nil || recipes[index].sections[part] == nil else { return false }
         let recipe = recipes[index]
@@ -426,9 +440,13 @@ public final class RecipeStore: ObservableObject {
         } else if let item {
             items.append(item)
         }
-        let updated = capturedVersion(of: recipe, sections: recipe.sections, items: items)
+        var updated = capturedVersion(of: recipe, sections: recipe.sections, items: items)
+        if let checkpoint, recipe.previous?.savedAt == checkpoint.updatedAt, recipe.previous?.items == checkpoint.items {
+            updated.previous = checkpoint.previous
+        }
+        let removing = item == nil || checkpoint != nil
         let oldApplication = old.flatMap { itemApplications[$0.id.uuidString] }
-        let changeLive = item == nil ? oldApplication != nil : id == activeID
+        let changeLive = removing ? oldApplication != nil : id == activeID
 
         func commit() -> Bool {
             guard recipes.indices.contains(index), recipes[index] == recipe else { return false }
@@ -439,13 +457,11 @@ public final class RecipeStore: ObservableObject {
             if changeLive {
                 guard let current = snapshot([part])[part] else { return false }
                 var candidate = current
-                if let old, let oldApplication {
-                    guard let restored = uninstallItem?(old, candidate, oldApplication) else { return false }
+                if removing, let old, let oldApplication {
+                    guard let restored = restoringSlot(of: old, owner: id, in: current, record: oldApplication) else { return false }
                     candidate = restored
-                    records[old.id.uuidString] = nil
-                }
-                if let item, id == activeID {
-                    guard let (installed, record, _) = installItem?(item, candidate) else { return false }
+                } else if let item {
+                    guard let (installed, record, _) = installItem?(item, current) else { return false }
                     candidate = installed
                     records[item.id.uuidString] = record
                 }
@@ -467,6 +483,23 @@ public final class RecipeStore: ObservableObject {
         guard changeLive else { return commit() }
         var committed = false
         return replaceLiveSettings({ committed = commit() }) && committed
+    }
+
+    private func restoringSlot(of item: StoredRecipeItem, owner: UUID, in current: Data,
+                               record: RecipeItemApplication) -> Data? {
+        guard let live = itemFingerprint?(item, current) else { return nil }
+        guard live == record.installed else { return current }
+        if let sectionOwner = record.sectionOwner, sectionOwner != owner, recipe(sectionOwner) != nil { return current }
+        if let active, active.id != owner, let section = applied[item.part], itemFingerprint?(item, section) == live {
+            return current
+        }
+        for recipe in recipes where recipe.id != owner {
+            if (recipe.items ?? []).contains(where: { other in
+                other.part == item.part && itemApplications[other.id.uuidString]?.installed == live
+                    && itemFingerprint?(other, current) == live
+            }) { return current }
+        }
+        return uninstallItem?(item, current, record)
     }
 
     public func hasChangedTakenCopy(_ id: UUID) -> Bool {
@@ -499,11 +532,29 @@ public final class RecipeStore: ObservableObject {
         }
     }
 
+    private func recordFullSection(_ data: Data, part: String, owner: UUID, in records: inout [String: RecipeItemApplication]) {
+        for recipe in recipes {
+            for item in (recipe.items ?? []) + (recipe.previous?.items ?? []) where item.part == part {
+                let key = item.id.uuidString
+                guard let application = records[key] else { continue }
+                records[key]?.sectionOwner = itemFingerprint?(item, data) == application.installed ? owner : nil
+            }
+        }
+    }
+
     /// Applies each section of the recipe to its surface. Returns the surfaces that could not be applied.
     private func applySections(_ r: Recipe) -> [String] {
         var failed: [String] = []
         for (key, data) in r.sections {
-            if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else if !failed.contains("an unavailable section") { failed.append("an unavailable section") }
+            if let surface = surfaces[key] {
+                if surface.applyRecipeData(data) {
+                    recordFullSection(data, part: key, owner: r.id, in: &itemApplications)
+                } else {
+                    failed.append(surface.recipeTitle)
+                }
+            } else if !failed.contains("an unavailable section") {
+                failed.append("an unavailable section")
+            }
         }
         for item in r.items ?? [] where r.sections[item.part] == nil {
             guard let current = snapshot([item.part])[item.part],
@@ -641,9 +692,13 @@ public final class RecipeStore: ObservableObject {
         var r = Recipe(name: name, symbol: src?.symbol ?? "fork.knife", devices: src?.devices ?? devices,
                        sections: snapshot(keys), autoApply: false)
         var nextApplications = itemApplications
+        for (part, data) in r.sections {
+            recordFullSection(data, part: part, owner: r.id, in: &nextApplications)
+        }
         r.items = src?.items?.filter { r.sections[$0.part] == nil }.map { item in
             let copy = StoredRecipeItem(part: item.part, kind: item.kind, value: item.value, fromShelf: item.fromShelf)
-            if id == activeID, let record = itemApplications[item.id.uuidString] {
+            if let record = itemApplications[item.id.uuidString],
+               let live = snapshot([item.part], sync: false)[item.part], itemFingerprint?(item, live) == record.installed {
                 nextApplications[copy.id.uuidString] = record
             }
             return copy
@@ -689,27 +744,24 @@ public final class RecipeStore: ObservableObject {
     /// person hears and sees the version they asked for. Doing it twice returns to where it started. Nil if there is no previous version.
     @discardableResult
     public func goBack(_ id: UUID) -> [String]? {
-        if activeID == id, !isReplacingSettings {
-            guard canGoBack(id) else { return nil }
+        guard let i = recipes.firstIndex(where: { $0.id == id }), let swapped = swappedVersion(of: recipes[i]) else { return nil }
+        let removed = (recipes[i].items ?? []).filter { item in swapped.items?.contains(item) != true }
+        if !isReplacingSettings, activeID == id || removed.contains(where: { itemApplications[$0.id.uuidString] != nil }) {
             var result: [String]?
             guard replaceLiveSettings({ result = goBack(id) }) else { return ["Could not save the current recipe."] }
             return result
         }
-        guard let i = recipes.firstIndex(where: { $0.id == id }), let swapped = swappedVersion(of: recipes[i]) else { return nil }
-        let removed = (recipes[i].items ?? []).filter { item in swapped.items?.contains(item) != true }
         recipes[i] = swapped
         var failed: [String] = []
-        if activeID == id {
-            for item in removed {
-                let key = item.id.uuidString
-                guard let record = itemApplications[key] else { continue }
-                if let current = snapshot([item.part])[item.part], let restored = uninstallItem?(item, current, record),
-                   current == restored || restore([item.part: restored]).isEmpty {
-                    itemApplications[key] = nil
-                } else {
-                    failed.append(title(forPart: item.part))
-                }
+        for item in removed {
+            guard let record = itemApplications[item.id.uuidString] else { continue }
+            if let current = snapshot([item.part])[item.part], let restored = restoringSlot(of: item, owner: id, in: current, record: record),
+               current == restored || restore([item.part: restored]).isEmpty {
+                continue
             }
+            failed.append(title(forPart: item.part))
+        }
+        if activeID == id {
             failed += applySections(recipes[i])
             applied = snapshot(Set(recipes[i].sections.keys))
         }

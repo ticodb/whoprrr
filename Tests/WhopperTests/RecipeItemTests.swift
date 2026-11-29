@@ -407,3 +407,68 @@ private final class AudioSurface: RecipeSurface {
         return true
     }
 }
+
+extension RecipeItemTests {
+    @MainActor
+    func testStandaloneReplacementPutBackAndCopiesKeepTheLiveOwner() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recipes = RecipeStore(url: dir.appendingPathComponent("recipes.json"))
+        let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+        let live = InputSurface()
+        let original = Rule(trigger: .mouse(2), tap: .chord(Chord(0)))
+        live.settings.rules = [original]
+        recipes.register(live)
+        let desk = recipes.addTaken(Recipe(name: "Desk"))
+        let blank = recipes.addTaken(Recipe(name: "Blank"))
+        XCTAssertEqual(recipes.apply(desk.id), [])
+        bar.start()
+        let changes = RecipeItemStore(recipes: recipes, saveBar: bar)
+        func take(_ code: Int) throws -> RecipeItemStore.Saved {
+            let item = RecipeItem.rule(Rule(trigger: .mouse(2), tap: .chord(Chord(code))))
+            return try XCTUnwrap(changes.save(item, in: XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true)), fromShelf: true))
+        }
+        let first = try take(1)
+        let firstRule = try XCTUnwrap(live.settings.rules.first)
+        let second = try take(2)
+        XCTAssertTrue(second.undo())
+        XCTAssertEqual(live.settings.rules, [firstRule])
+        XCTAssertTrue(RecipeItem.isPresent(first.location, in: try XCTUnwrap(recipes.recipe(desk.id))))
+        XCTAssertEqual(recipes.apply(blank.id), [])
+        XCTAssertEqual(recipes.goBack(desk.id), [])
+        XCTAssertEqual(live.settings.rules, [original], "A section left live by another recipe can still be put back")
+        XCTAssertEqual(recipes.goBack(desk.id), [])
+        XCTAssertEqual(recipes.apply(desk.id), [])
+        _ = try XCTUnwrap(recipes.saveAsNew(from: desk.id, name: "Copy"))
+        XCTAssertTrue(first.undo())
+        XCTAssertEqual(live.settings.rules, [firstRule], "The copy is still applying this rule")
+    }
+}
+
+extension RecipeItemTests {
+    @MainActor
+    func testPutBackLeavesARuleCapturedByAnotherRecipeAfterSwitchingAway() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recipes = RecipeStore(url: dir.appendingPathComponent("recipes.json"))
+        let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+        let live = InputSurface()
+        recipes.register(live)
+        let source = recipes.addTaken(Recipe(name: "Source"))
+        let blank = recipes.addTaken(Recipe(name: "Blank"))
+        XCTAssertEqual(recipes.apply(source.id), [])
+        bar.start()
+        let items = RecipeItemStore(recipes: recipes, saveBar: bar)
+        let item = RecipeItem.rule(Rule(trigger: .mouse(2), tap: .chord(Chord(0))))
+        let saved = try XCTUnwrap(items.save(item, in: XCTUnwrap(items.target(for: item, in: source.id, fromShelf: true)), fromShelf: true))
+        let installed = live.settings.rules
+        _ = try XCTUnwrap(recipes.saveAsNew(from: source.id, name: "Full copy", including: ["input"]))
+        XCTAssertEqual(recipes.apply(blank.id), [])
+        recipes.reloadAfterBackup()
+        XCTAssertTrue(saved.undo())
+        XCTAssertEqual(live.settings.rules, installed)
+    }
+
+}

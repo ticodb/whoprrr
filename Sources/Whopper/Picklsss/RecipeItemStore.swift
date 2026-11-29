@@ -72,11 +72,12 @@ struct RecipeItemStore {
         let key = item.sectionKey
         let controls = availableLogitechControls()
         guard let stored = recipe.sections[key] else {
+            let previous = savedItem(matching: item, in: recipe)
             guard let stored = item.stored(fromShelf: fromShelf),
-                  recipes.changeStoredItem(in: target.id, replacing: savedItem(matching: item, in: recipe), with: stored) else { return nil }
+                  recipes.changeStoredItem(in: target.id, replacing: previous, with: stored) else { return nil }
             let location = TakenItemLocation(recipeID: target.id, kind: item.kind, marker: stored.id.uuidString)
             return Saved(name: target.name, location: location, undo: {
-                saveBar.flush() && recipes.changeStoredItem(in: target.id, replacing: stored, with: nil)
+                saveBar.flush() && recipes.putBackStoredItem(in: target.id, removing: stored, restoring: previous, recipeBefore: recipe)
             })
         }
         let section = SaveBarSection(id: key, title: item.kind.title, recipePart: key, fingerprint: item.fingerprint, copy: item.copy)

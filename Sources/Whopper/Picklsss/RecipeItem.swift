@@ -358,6 +358,7 @@ enum RecipeItem {
                   let installed = item.fingerprint(changed), let fingerprint = item.fingerprint(current) else { return nil }
             return (changed, RecipeItemApplication(before: original, installed: installed), fingerprint == installed)
         }
+        recipes.itemFingerprint = { Self($0)?.fingerprint($1) }
         recipes.uninstallItem = { stored, current, record in
             guard let item = Self(stored), let fingerprint = item.fingerprint(current) else { return nil }
             guard fingerprint == record.installed else { return current }
