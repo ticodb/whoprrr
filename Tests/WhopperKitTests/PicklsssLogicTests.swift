@@ -290,7 +290,7 @@ final class ShareFieldTests: XCTestCase {
 
 final class ShelfFitTests: XCTestCase {
     func card(_ id: String, gear: [(String, String)], keeps: Int = 0) -> ShelfCard {
-        ShelfCard(id: id, title: id, line: "", parts: ["audio"], gear: gear.map { SharedGear(role: $0.0, model: $0.1) }, cook: ShelfCook(handle: "h"), keeps: keeps)
+        ShelfCard(id: id, title: id, line: "", parts: ["audio", "keys", "display"], gear: gear.map { SharedGear(role: $0.0, model: $0.1) }, cook: ShelfCook(handle: "h"), keeps: keeps)
     }
     let mine = [Personal.rxSpeaker, Personal.rxMic, Personal.rxMonitor]
 

@@ -41,6 +41,30 @@ final class SharedSetupExportTests: XCTestCase {
         XCTAssertTrue(SharedSetupExport.alwaysLeftOut.contains("Your app volumes. The list of apps you use is personal."))
     }
 
+    func testNarrowedGearTracksTheSharedPartsAndRemapsReferences() throws {
+        var recipe = Personal.recipe()
+        recipe.devices.insert(.init(kind: .display, key: "extra", name: "Extra monitor"), at: 0)
+        recipe.devices.insert(.init(kind: .audioInput, key: "phone", name: "Phone mic"), at: 1)
+        let audio = try XCTUnwrap(Personal.export(recipe, parts: ["audio"]).setup)
+        XCTAssertEqual(audio.gear.map(\.model), ["Edifier R1280", "Shure MV7"])
+        XCTAssertEqual(audio.settings["audio"]?["equalizer"]?["speakerCurves"]?.array?.first?["gear"]?.integer, 0)
+        XCTAssertEqual(audio.settings["audio"]?["keepInput"]?["gear"]?.array, [.int(1)])
+        XCTAssertEqual(ShareRequest(setup: audio, handle: "cook").gear, audio.gear)
+        XCTAssertEqual(SharedSection.kindLabel(for: audio.parts), "Audio only")
+
+        let keys = try XCTUnwrap(Personal.export(recipe, parts: ["keys"]).setup)
+        XCTAssertEqual(keys.gear.map(\.model), ["MX Ergo"])
+        XCTAssertEqual(SharedSection.kindLabel(for: keys.parts), "Keys and mouse only")
+        let windows = try XCTUnwrap(Personal.export(recipe, parts: ["windows"]).setup)
+        XCTAssertTrue(windows.gear.isEmpty)
+        XCTAssertEqual(SharedSection.kindLabel(for: ["audio", "windows"]), "Whole recipe")
+
+        let legacy = ShelfCard(id: "old", title: audio.title, line: audio.line, parts: audio.parts,
+                               gear: recipe.devices.map(SharedGear.init), cook: ShelfCook(handle: "cook"))
+        XCTAssertFalse(legacy.displayGear.contains { $0.role == "display" || $0.role == "mouse" })
+        XCTAssertEqual(legacy.kindLabel, "Audio only")
+    }
+
     func testTheGearIsRoleAndModelOnly() throws {
         let s = try XCTUnwrap(Personal.export().setup)
         XCTAssertEqual(s.gear, [SharedGear(role: "speaker", model: "Edifier R1280"), SharedGear(role: "microphone", model: "Shure MV7"),

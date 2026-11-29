@@ -8,6 +8,7 @@ struct SectionControls: View {
     @EnvironmentObject private var audio: AudioModel
     @EnvironmentObject private var display: AppModel
     @State private var request: CopyRequest?
+    @State private var replacement: SectionReuse.Source?
     @State private var saving = false
     @State private var name = ""
     @State private var notes = ""
@@ -47,6 +48,15 @@ struct SectionControls: View {
             if let sharedSection { ShareSectionButton(section: sharedSection) }
             Menu {
                 Button("Save a copy to reuse") { name = ""; notes = ""; saving = true }.disabled(!canSaveCopy)
+                let copies = reuse.savedCopies(in: library)
+                if let recent = copies.first(where: { reuse.canUpdate($0, in: library) }) {
+                    Button("Update “\(recent.name)”") { replacement = recent }.disabled(!canSaveCopy)
+                }
+                Menu("Replace a saved copy") {
+                    ForEach(copies) { copy in
+                        Button(copy.name) { replacement = copy }
+                    }
+                }.disabled(copies.isEmpty || !canSaveCopy)
                 if recipes.active == nil {
                     Button("Make a recipe") {
                         Shared.nav.newRecipeRequested = true
@@ -67,6 +77,14 @@ struct SectionControls: View {
                     Button("Use it") { apply(selection) }.buttonStyle(.brand).keyboardShortcut(.defaultAction)
                 }
             }.padding(24).frame(width: 440)
+        }
+        .alert("Replace saved copy?", isPresented: Binding(get: { replacement != nil }, set: {
+            if !$0 { replacement = nil }
+        }), presenting: replacement) { copy in
+            Button("Cancel", role: .cancel) {}
+            Button("Replace") { reuse.replaceCopy(copy, in: library, bar: bar) }
+        } message: { copy in
+            Text("Replace “\(copy.name)” with your current \(reuse.section.title.lowercased()) settings?")
         }
         .alert("Save a copy to reuse", isPresented: $saving) {
             TextField("Name", text: $name)
@@ -116,9 +134,11 @@ struct SectionControls: View {
 
     private func apply(_ selection: CopyRequest) {
         request = nil
-        if !bar.copySection(reuse.key, expectedRecipe: selection.recipeID, replacing: {
+        if bar.copySection(reuse.key, expectedRecipe: selection.recipeID, replacing: {
             reuse.replacing($0, with: selection.source, equalizerDevice: selection.device)
         }) {
+            reuse.remember(selection.source, in: library)
+        } else {
             bar.problem = "Could not copy \(reuse.section.title.lowercased()). Open Copy from and try again."
         }
     }

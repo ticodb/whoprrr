@@ -168,7 +168,7 @@ final class ShareSession: ObservableObject, Identifiable {
         else { language = includeTypingLanguage ? [] : ["Typing language"] }
         return (export?.removed.map(\.summary) ?? []) + (export?.adjusted ?? []) + language
     }
-    var gearTags: [String] { export?.setup?.gear.map(\.model) ?? [] }
+    var gearTags: [String] { export?.setup?.relevantGear.map(\.model) ?? [] }
     var canContinue: Bool { !partsOn.isEmpty && blocking.isEmpty && export?.setup != nil }
     var fieldProblems: [String] {
         var p: [String] = []

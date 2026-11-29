@@ -19,8 +19,26 @@ public enum SharedSection: String, CaseIterable, Sendable {
         case .audio: kind == .audioInput || kind == .audioOutput
         case .microphone: kind == .audioInput
         case .keys: kind == .logitech
-        case .windows: kind == .display
+        case .windows: false
         case .clipboard, .display: false
+        }
+    }
+
+    public static func kindLabel(for parts: [String]) -> String {
+        guard !parts.isEmpty else { return "Whole recipe" }
+        if parts.contains("audio"), Set(parts).isSubset(of: ["audio", "microphone"]) { return "Audio only" }
+        if let part = onlyPart(parts) { return "\(part.title) only" }
+        return "Whole recipe"
+    }
+
+    // Shelf summaries have roles and model names. The opened document also has references to specific devices.
+    static func uses(_ gear: SharedGear, in parts: [String]) -> Bool {
+        switch ShelfRanking.normalizedRole(gear.role) {
+        case "speaker": parts.contains("audio")
+        case "microphone": parts.contains("audio") || parts.contains("microphone")
+        case "keyboard", "mouse": parts.contains("keys")
+        case "display": parts.contains("display")
+        default: false
         }
     }
 

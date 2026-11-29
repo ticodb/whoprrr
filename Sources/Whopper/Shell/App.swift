@@ -94,7 +94,7 @@ enum Shared {
             w.contentView = NSHostingView(rootView: wrap(MainWindowView()))
             let accessory = NSTitlebarAccessoryViewController()
             accessory.layoutAttribute = .right
-            let mark = NSHostingView(rootView: wrap(RecipeSaveMark().frame(width: 270, height: 26, alignment: .trailing).padding(.trailing, 12)))
+            let mark = NSHostingView(rootView: wrap(RecipeSaveMark(arrowEdge: .trailing).frame(width: 270, height: 26, alignment: .trailing).padding(.trailing, 12)))
             mark.frame.size = NSSize(width: 282, height: 26)
             accessory.view = mark
             w.addTitlebarAccessoryViewController(accessory)

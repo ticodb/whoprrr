@@ -62,6 +62,53 @@ public struct SharedSetup: Codable, Equatable, Sendable {
         self.typingLanguage = typingLanguage
     }
 
+    public var relevantGearIndices: [Int] {
+        var referenced = Set<Int>()
+        _ = mappingGearReferences { index in
+            referenced.insert(index)
+            return index
+        }
+        return gear.indices.filter { index in
+            let role = ShelfRanking.normalizedRole(gear[index].role)
+            return referenced.contains(index) || (parts.contains("keys") && (role == "keyboard" || role == "mouse"))
+        }
+    }
+
+    public var relevantGear: [SharedGear] { relevantGearIndices.map { gear[$0] } }
+
+    func narrowedGear() -> SharedSetup {
+        let indices = relevantGearIndices
+        let mapping = Dictionary(uniqueKeysWithValues: indices.enumerated().map { ($0.element, $0.offset) })
+        var setup = self
+        setup.gear = indices.map { gear[$0] }
+        setup.settings = mappingGearReferences { mapping[$0] ?? $0 }
+        return setup
+    }
+
+    private func mappingGearReferences(_ transform: (Int) -> Int) -> [String: JSONValue] {
+        func mapReference(_ value: JSONValue) -> JSONValue {
+            if let index = value.integer { return .int(transform(index)) }
+            if let indices = value.array { return .array(indices.map(mapReference)) }
+            return value
+        }
+
+        func mapFields(_ value: JSONValue, named field: String) -> JSONValue {
+            if let object = value.object {
+                return .object(Dictionary(uniqueKeysWithValues: object.map { key, child in
+                    (key, key == field ? mapReference(child) : mapFields(child, named: field))
+                }))
+            }
+            if let array = value.array { return .array(array.map { mapFields($0, named: field) }) }
+            return value
+        }
+
+        var result = settings
+        result["audio"] = settings["audio"].map { mapFields($0, named: "gear") }
+        result["microphone"] = settings["microphone"].map { mapFields($0, named: "source") }
+        result["display"] = settings["display"].map { mapFields($0, named: "monitor") }
+        return result
+    }
+
     /// The document as JSON.
     public var json: JSONValue { JSONValue.of(self) ?? .null }
 

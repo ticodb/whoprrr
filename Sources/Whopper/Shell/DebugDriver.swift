@@ -61,6 +61,37 @@ enum DebugDriver {
         case "recipe-save-change":
             Shared.windows.settings.gap = s["gap"] as? Double ?? 18
             Shared.saveBar.settingsDidChange()
+        case "recipe-save-change-many":
+            guard env["WHOPPER_NO_START"] == "1" else { return }
+            Shared.windows.settings.gap += 6
+            Shared.clipboard.settings.maxAgeDays += 1
+            Shared.input.settings.invertMouseWheel.toggle()
+            Shared.audio.settings.eq.defaultProfile.preampDB -= 2
+            Shared.audio.settings.eq.dynamics.ceilingDB -= 1
+            Shared.audio.settings.mic.gainDB += 1
+            Shared.audio.settings.inputPin.enabled.toggle()
+            Shared.audio.settings.mix.set("example", volume: 0.4, muted: false, name: "Example")
+            Shared.saveBar.settingsDidChange()
+        case "recipe-save-put-back": Shared.saveBar.putBack(str("section"))
+        case "recipe-popover-show":
+            guard env["WHOPPER_NO_START"] == "1", let window = NSApp.windows.first(where: { $0 is MainWindow }), let screen = window.screen else { return }
+            let original = window.frame
+            defer { window.setFrame(original, display: true) }
+            var frame = original
+            let visible = screen.visibleFrame
+            frame.origin = NSPoint(x: visible.maxX - frame.width, y: visible.maxY - frame.height)
+            window.setFrame(frame, display: true)
+            try? await Task.sleep(for: .milliseconds(250))
+            let before = Set(NSApp.windows.filter(\.isVisible))
+            NotificationCenter.default.post(name: .debugShowRecipeChanges, object: true, userInfo: s)
+            let found = await waitUntil(2) { NSApp.windows.contains { !before.contains($0) && $0.isVisible } }
+            if found, let popover = NSApp.windows.first(where: { !before.contains($0) && $0.isVisible }) {
+                emit("native popover \(str("shot")): window=\(popover.windowNumber) frame=\(popover.frame) fits=\(visible.contains(popover.frame))")
+                if let hold = s["hold"] as? Double { try? await Task.sleep(for: .seconds(hold)) }
+            } else {
+                emit("native popover \(str("shot")): not found")
+            }
+            NotificationCenter.default.post(name: .debugShowRecipeChanges, object: false)
         case "recipe-save-now": Shared.saveBar.save()
         case "recipe-save-state":
             emit("recipe save: \(Shared.saveBar.changedTitles.joined(separator: ", "))")
@@ -126,6 +157,26 @@ enum DebugDriver {
             if let q = s["search"] as? String { c.search = q }
             c.route = .shelf; c.close(); await c.loadShelf()
             emit("shelf: \(c.cards.map(\.title)) failure=\(String(describing: c.shelfFailure))")
+        case "shelf-detail-sample":
+            guard env["WHOPPER_NO_START"] == "1" else { return }
+            var audio = AudioSettings()
+            audio.eq.profiles["desk-speakers"] = .flat
+            let devices: [DeviceSignature] = [
+                .init(kind: .display, key: "monitor", name: "Studio Display"),
+                .init(kind: .audioOutput, key: "desk-speakers", name: "Edifier R1280"),
+                .init(kind: .audioInput, key: "phone-mic", name: "iPhone Microphone")
+            ]
+            guard let data = RecipeJSON.encode(audio) else { return }
+            let recipe = Recipe(name: "Desk speakers", devices: devices, sections: ["audio": data])
+            guard var setup = SharedSetupExport.export(title: recipe.name, line: "A curve for small desk speakers.",
+                                                       recipe: recipe, parts: ["audio"]).setup else { return }
+            if let path = s["document"] as? String { try? setup.encoded().write(to: URL(fileURLWithPath: path)) }
+            // An older upload had unrelated gear in both its document and card.
+            setup.gear += [SharedGear(devices[0]), SharedGear(devices[2])]
+            let card = ShelfCard(id: "sample", title: setup.title, line: setup.line, parts: setup.parts,
+                                 gear: setup.gear, cook: ShelfCook(handle: "desk-cook"))
+            Shared.nav.page = .picklsss
+            c.take = TakeSession(controller: c, card: card, debugSetup: setup)
         case "open":
             guard let card = c.cards.first(where: { $0.title.hasPrefix(str("title")) }) else { emit("open: no card \(str("title"))"); return }
             Shared.nav.page = .picklsss
@@ -253,6 +304,11 @@ enum DebugDriver {
             }
             try? NSBitmapImageRep(cgImage: screenshot).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(file).png"))
             emit("shot \(file) \(screenshot.width)x\(screenshot.height)")
+        }
+        if name.hasPrefix("recipe-popover") {
+            let recipeName = name.hasSuffix("-new") ? "Home Office Copy" : nil
+            write(Shared.wrap(RecipeChangesPopover(name: recipeName)), name, 360, nil)
+            return
         }
         if name.hasPrefix("recipe-mark") {
             write(Shared.wrap(RecipeSaveMark().padding(12)), name, w, h)

@@ -64,6 +64,9 @@ public struct ShelfCard: Codable, Equatable, Identifiable, Sendable {
         self.state = state; self.reason = reason; self.note = note
     }
 
+    public var displayGear: [SharedGear] { gear.filter { SharedSection.uses($0, in: parts) } }
+    public var kindLabel: String { SharedSection.kindLabel(for: parts) }
+
     private enum CodingKeys: String, CodingKey { case id, title, line, parts, gear, requirements, cook, keeps, version, createdAt, updatedAt, state, reason, note }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)

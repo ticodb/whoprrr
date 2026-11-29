@@ -14,10 +14,13 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - The menu-bar window shrinks back after a section, and section pages use its full width.
 - The added-pickle animation stays long enough to see. Button labels no longer end in an ellipsis.
 - Recipes save the sections you edit two seconds after you stop. Press ⌘S to save now. Use the mark in the title bar or menu-bar drawer to put back a section, add a part, retry a failed save, or make a new recipe.
+- The recipe mark explains what already saved. Keep changes accepts those edits and clears their count. The changes popover fits its contents and scrolls when the list is long.
 - Each recipe keeps one earlier version from before the first save of your editing visit.
 - Copy from replaces preset menus. Use another recipe, a copy you saved, or a built-in curve. Copied settings save to the current recipe and can be put back.
+- Update a saved copy from its section menu, or choose another copy to replace. You can undo the replacement.
 - An automatic gear switch asks before it replaces a change in a part you have yet to add to the current recipe.
 - Share a section from its settings page. Filter the Picklsss shelf by kind and choose which recipe receives a section you take.
+- Picklsss cards and share review show gear for the settings being shared. The shelf labels single sections and whole recipes.
 - Picklsss shows when you’ve changed your copy before you take an update. Putting back a take leaves your saved recipes intact.
 
 ## 0.9.0 beta 10: setup that lets you go

@@ -153,3 +153,21 @@ final class PresetTests: RecipeHarnessCase {
         XCTAssertEqual(h.store.recipe(recipe.id)?.sections, recipe.sections)
     }
 }
+
+
+final class SavedCopyReplacementTests: RecipeHarnessCase {
+    func testReplaceAndUndoKeepsIdentitySelectionAndFileShape() throws {
+        let location = PresetLocation("windows")
+        let url = tmpDir().appendingPathComponent("presets.json")
+        let library = PresetLibrary(url: url)
+        XCTAssertTrue(library.saveNew("Work", data: Data([1]), at: location))
+        let entry = try XCTUnwrap(library.groups(at: location, factory: [], live: nil) { _, _ in false }.inUse)
+        let update = try XCTUnwrap(library.update(entry, with: Data([2]), at: location))
+        XCTAssertNil(library.update(entry, with: Data([3]), at: location))
+        let reopened = PresetLibrary(url: url)
+        XCTAssertEqual(reopened.selectedID(at: location), entry.id)
+        XCTAssertEqual(reopened.presets(for: location.control).map(\.data), [Data([2])])
+        XCTAssertTrue(library.undo(update))
+        XCTAssertEqual(PresetLibrary(url: url).presets(for: location.control).map(\.data), [Data([1])])
+    }
+}

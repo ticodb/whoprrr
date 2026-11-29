@@ -56,15 +56,18 @@ private struct DetailStep: View {
             Button { c.close() } label: { Label(s.isFile ? "Back" : "The shelf", systemImage: "chevron.left") }.buttonStyle(.plain).foregroundStyle(Brand.accentText)
             VStack(alignment: .leading, spacing: 3) {
                 Text(s.title).font(Brand.display(22, .semibold)).lineLimit(3)
+                if let parts = s.setup?.parts ?? s.card?.parts {
+                    Text(SharedSection.kindLabel(for: parts)).font(Brand.caption).foregroundStyle(.secondary)
+                }
                 Text(byline).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let line = s.setup?.line, !line.isEmpty { Text("“\(line)”").font(Brand.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             if s.isOwn && !s.canTake { ownNote }
             if s.isFile { fileNote }
             if let setup = s.setup {
-                if !setup.gear.isEmpty {
+                if !setup.relevantGear.isEmpty {
                     SectionLabel("Made for")
-                    GearTags(gear: setup.gear, fits: fits(setup))
+                    GearTags(gear: setup.relevantGear, fits: fits(setup))
                 }
             }
             if let plan = s.plan { GroupedLines(s: s, plan: plan, editable: false) }
@@ -88,7 +91,7 @@ private struct DetailStep: View {
     }
 
     private func fits(_ setup: SharedSetup) -> [ShelfRanking.GearFit] {
-        setup.gear.map { g in
+        setup.relevantGear.map { g in
             if s.env.gear.contains(where: { ShelfRanking.same($0.model, g.model) }) { return .have }
             if s.env.gear.contains(where: { ShelfRanking.normalizedRole($0.role.rawValue) == ShelfRanking.normalizedRole(g.role) }) { return .sameKind }
             return .missing
@@ -140,10 +143,12 @@ private struct MatchStep: View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Match the gear", symbol: "arrow.left.arrow.right", subtitle: "Theirs on the left, yours on the right")
             if let plan = s.plan, let setup = s.setup {
-                if setup.gear.isEmpty { BrandCard { Text("This setup is not tied to any gear, so there is nothing to match.").font(Brand.subheadline) } }
+                let relevant = Set(setup.relevantGearIndices)
+                let matches = plan.matches.filter { relevant.contains($0.authorIndex) }
+                if matches.isEmpty { BrandCard { Text("This setup is not tied to any gear, so there is nothing to match.").font(Brand.subheadline) } }
                 else {
                     BrandCard {
-                        ForEach(Array(plan.matches.enumerated()), id: \.offset) { i, m in
+                        ForEach(Array(matches.enumerated()), id: \.offset) { i, m in
                             HStack(alignment: .center, spacing: 10) {
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(m.author.model).font(Brand.headline).lineLimit(2)
@@ -156,7 +161,7 @@ private struct MatchStep: View {
                                 }.labelsHidden().frame(maxWidth: .infinity)
                                 .accessibilityLabel("Your device for \(m.author.model)")
                             }
-                            if i < plan.matches.count - 1 { Divider() }
+                            if i < matches.count - 1 { Divider() }
                         }
                     }
                     let notes = plan.lines.filter { $0.state.reason != nil }.prefix(4)

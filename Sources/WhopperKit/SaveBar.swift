@@ -101,6 +101,32 @@ public final class SaveBarController: ObservableObject {
     public var changedTitles: [String] { editedSections.map(\.title) }
     public var unaddedSections: [SaveBarSection] { editedSections.filter { store.active?.sections[$0.recipePart] == nil } }
 
+    public var hasSavedChanges: Bool {
+        !pending && !saveFailed && !savedEditedSections.isEmpty
+    }
+
+    private var savedEditedSections: [SaveBarSection] {
+        editedSections.filter { store.active?.sections[$0.recipePart] != nil && !startupParts.contains($0.recipePart) }
+    }
+
+    /// Advance the checkpoint for saved settings while leaving unresolved changes available for review.
+    public func keepChanges() -> Bool {
+        guard flush(), !savedEditedSections.isEmpty else { return false }
+        var next = checkpoint
+        for section in savedEditedSections {
+            let key = section.recipePart
+            guard let live = lastLive[key], let before = next[key], let accepted = section.copy(live, before) else {
+                return false
+            }
+            next[key] = accepted
+        }
+        checkpoint = next
+        checkpointRecipe = store.active
+        dismissConfirmation()
+        refreshRows()
+        return true
+    }
+
     private var sections: [SaveBarSection] {
         definitions.isEmpty ? store.surfaceList.map { SaveBarSection(id: $0.key, title: $0.title) } : definitions
     }
@@ -392,11 +418,11 @@ public final class SaveBarController: ObservableObject {
     }
 
     @discardableResult
-    public func savePreset(_ name: String,
+    public func savePreset(_ name: String, expires: Bool = true,
                            write: () -> (() -> Bool)?) -> Bool {
         settingsDidChange()
         guard let undo = write() else { return false }
-        confirm("Saved to preset \(name)", undo: undo, expires: true)
+        confirm("Saved to preset \(name)", undo: undo, expires: expires)
         return true
     }
 

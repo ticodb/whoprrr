@@ -80,6 +80,16 @@ struct ShareFlowView: View {
                 }
                 if s.rows.isEmpty { Text("This recipe holds nothing that can be shared.").font(Brand.subheadline).foregroundStyle(.secondary) }
             }
+            if !s.gearTags.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    SectionLabel("Made for")
+                    WrapLayout(spacing: 5) {
+                        ForEach(Array(s.gearTags.enumerated()), id: \.offset) { _, model in
+                            GearTag(model: model, fit: .have)
+                        }
+                    }
+                }
+            }
             if s.canIncludeTypingLanguage, s.recipe.inputSourceID != nil {
                 Toggle("Include typing language · \(s.recipe.inputSourceName ?? "Selected language")", isOn: $s.includeTypingLanguage)
                     .toggleStyle(.switch).controlSize(.small).font(Brand.subheadline)
@@ -122,13 +132,6 @@ struct ShareFlowView: View {
             if !s.isUpdate {
                 field("Title", text: $s.title, prompt: "Podcast desk", hint: "\(s.title.utf16.count) of \(SharedSetupTable.titleMax)")
                 field("One line", text: $s.line, prompt: "Voice chain for a dynamic mic, thirds for notes beside the recording app.", hint: "\(s.line.utf16.count) of \(SharedSetupTable.lineMax)")
-                if !s.gearTags.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Made for (from your gear scan)").font(Brand.caption).foregroundStyle(.secondary)
-                        WrapLayout(spacing: 5) { ForEach(Array(s.gearTags.enumerated()), id: \.offset) { _, m in GearTag(model: m, fit: .have) } }
-                        Text("Model names only: never a serial number, never a name you gave a device.").font(Brand.caption2).foregroundStyle(.secondary)
-                    }
-                }
             } else {
                 field("What changed, in one line", text: $s.note, prompt: "Gentler presence lift, less harsh on S sounds.", hint: "\(s.note.utf16.count) of 200")
             }

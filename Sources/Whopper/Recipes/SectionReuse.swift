@@ -1,4 +1,5 @@
 import AudioCore
+import DisplayCore
 import Foundation
 import InputCore
 import WhopperKit
@@ -11,6 +12,9 @@ struct SectionReuse {
         let name: String
         let data: Data
         let kind: Kind
+        var entry: PresetEntry? = nil
+        var legacyMix = false
+        var displayPreset: Preset? = nil
 
         enum Kind { case recipe, savedCopy, curve, example }
     }
@@ -31,17 +35,17 @@ struct SectionReuse {
     func savedCopies(in library: PresetLibrary) -> [Source] {
         if key == "display" {
             return Shared.model.presetsForSelected().compactMap { preset in
-                RecipeJSON.encode(["preset": preset.name]).map { Source(id: preset.id.uuidString, name: preset.name, data: $0, kind: .recipe) }
+                RecipeJSON.encode(["preset": preset.name]).map { Source(id: preset.id.uuidString, name: preset.name, data: $0, kind: .recipe, displayPreset: preset) }
             }
         }
         let groups = entries(in: library)
         let entries = groups.yours + (groups.builtIn + groups.hidden).filter(\.changed)
-        var choices = entries.map { Source(id: String(describing: $0.id), name: $0.name, data: $0.data, kind: .savedCopy) }
+        var choices = entries.map { Source(id: String(describing: $0.id), name: $0.name, data: $0.data, kind: .savedCopy, entry: $0) }
         if key == "audio.mix" {
-            for old in library.presets(for: "audio.eq") {
+            for old in library.groups(at: PresetLocation("audio.eq"), factory: [], live: nil, matches: { _, _ in false }).yours {
                 guard let sound = RecipeJSON.decode(SystemSoundPreset.self, from: old.data),
                       let data = RecipeJSON.encode(sound.mix) else { continue }
-                choices.append(Source(id: old.id.uuidString, name: old.name, data: data, kind: .savedCopy))
+                choices.append(Source(id: String(describing: old.id), name: old.name, data: data, kind: .savedCopy, entry: old, legacyMix: true))
             }
         }
         return choices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -74,7 +78,50 @@ struct SectionReuse {
         }
         let snapshot = Shared.recipes.snapshot([section.recipePart])
         guard let live = snapshot[section.recipePart], let data = personalData(live) else { return false }
-        return library.saveCopy(name, data: data, for: key)
+        return library.saveNew(name, data: data, at: PresetLocation(key))
+    }
+
+    func remember(_ source: Source, in library: PresetLibrary) {
+        if key != "display" {
+            library.select(source.entry?.id, at: PresetLocation(key))
+        }
+    }
+
+    func canUpdate(_ source: Source, in library: PresetLibrary) -> Bool {
+        if let preset = source.displayPreset {
+            let live = Shared.model.displayCheckpoint.values
+            return preset.id == Shared.model.lastSavedCopyID && !live.isEmpty && preset.values != live
+        }
+        guard let entry = source.entry, library.selectedID(at: PresetLocation(key)) == entry.id,
+              let live = Shared.recipes.snapshot([section.recipePart], sync: false)[section.recipePart],
+              let candidate = replacing(live, with: source, equalizerDevice: Shared.audio.eqDeviceUID),
+              let before = personalData(live), let after = personalData(candidate) else { return false }
+        return before != after
+    }
+
+    func replaceCopy(_ source: Source, in library: PresetLibrary, bar: SaveBarController) {
+        if let preset = source.displayPreset {
+            Shared.model.replaceSavedCopy(preset, bar: bar)
+            return
+        }
+        guard let entry = source.entry,
+              let live = Shared.recipes.snapshot([section.recipePart])[section.recipePart],
+              var data = personalData(live) else { bar.problem = "Could not update the saved copy."; return }
+        if source.legacyMix {
+            guard var old = JSONValue.parse(entry.data)?.object, let mix = JSONValue.parse(data) else {
+                bar.problem = "Could not update the saved copy."
+                return
+            }
+            old["mix"] = mix
+            data = JSONValue.object(old).encoded()
+        }
+        let location = PresetLocation(source.legacyMix ? "audio.eq" : key)
+        if !bar.savePreset(source.name, expires: false, write: {
+            guard let update = library.update(entry, with: data, at: location, allowEditedFactory: true) else { return nil }
+            return { library.undo(update) }
+        }) {
+            bar.problem = "Could not update the saved copy."
+        }
     }
 
     func personalData(_ live: Data) -> Data? {

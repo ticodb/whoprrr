@@ -295,8 +295,10 @@ public final class PresetLibrary: ObservableObject {
         return commit(next, recipes: recipes, edit: edit)
     }
 
+    public func selectedID(at location: PresetLocation) -> PresetID? { catalog.selections[location] }
+
     @discardableResult
-    public func select(_ id: PresetID, at location: PresetLocation) -> Bool {
+    public func select(_ id: PresetID?, at location: PresetLocation) -> Bool {
         change { $0.select(id, at: location) }
     }
 
@@ -326,11 +328,17 @@ public final class PresetLibrary: ObservableObject {
         change { $0.restoreFactory(id, for: control) }
     }
 
-    public func update(_ entry: PresetEntry, with data: Data, at location: PresetLocation,
+    public func update(_ entry: PresetEntry, with data: Data, at location: PresetLocation, allowEditedFactory: Bool = false,
                        recipePart: String? = nil, recipes: RecipeStore? = nil,
                        mergeRecipePart: ((Data, Data) -> Data?)? = nil) -> Update? {
         let control = location.control
-        guard !entry.isFactory, let before = catalog.record(entry.id, for: control) else { return nil }
+        guard let before = catalog.record(entry.id, for: control) else { return nil }
+        switch before {
+        case .personal(let existing):
+            guard existing.name == entry.name, existing.data == entry.data else { return nil }
+        case .factory(let override):
+            guard allowEditedFactory, entry.changed, let override, override.data == nil || override.data == entry.data else { return nil }
+        }
         var next = catalog
         next.edit(entry.id, for: control, data: data)
         guard let after = next.record(entry.id, for: control) else { return nil }

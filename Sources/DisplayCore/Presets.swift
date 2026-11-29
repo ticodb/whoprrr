@@ -87,6 +87,16 @@ public final class PresetStore: @unchecked Sendable {
         }
     }
 
+    public func replace(_ previous: Preset, with next: Preset) throws -> Bool {
+        try lock.withLock {
+            var all = try loadLocked()
+            guard next.id == previous.id, let index = all.firstIndex(of: previous) else { return false }
+            all[index] = next
+            try writeLocked(all)
+            return true
+        }
+    }
+
     public func delete(id: UUID) throws {
         try lock.withLock {
             var all = try loadLocked()
