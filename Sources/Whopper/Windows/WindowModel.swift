@@ -6,7 +6,8 @@ import WhopperKit
 final class WindowModel: ObservableObject {
     private let store = JSONStore<WindowSettings>(name: "windows")
     let manager = WindowManager()
-    @Published var settings: WindowSettings { didSet { if settings != oldValue { store.save(settings); manager.apply(settings: settings); updateConflicts() } } }
+    private var reloadingBackup = false
+    @Published var settings: WindowSettings { didSet { if settings != oldValue { if !reloadingBackup { store.save(settings) }; manager.apply(settings: settings); updateConflicts() } } }
     @Published private(set) var registrations: [WindowAction: HotKeyCenter.Registration] = [:]
     @Published private(set) var conflicts: Set<WindowAction> = []
     @Published private(set) var trusted = AXWindow.isTrusted
@@ -19,7 +20,11 @@ final class WindowModel: ObservableObject {
         updateConflicts()
     }
 
-    func reloadAfterBackup() { settings = store.load(default: WindowSettings()) }
+    func reloadAfterBackup() {
+        reloadingBackup = true
+        defer { reloadingBackup = false }
+        settings = store.load(default: WindowSettings())
+    }
 
     func setActive(_ on: Bool) {
         guard on != active else { return }

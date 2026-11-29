@@ -20,6 +20,7 @@ final class AudioModel: ObservableObject {
     private(set) var processedPeak: Float = 0
     private(set) var latestMicSignal: Float = 0
 
+    private var reloadingBackup = false
     @Published var settings: AudioSettings { didSet { if settings != oldValue { settingsChanged(from: oldValue) } } }
     @Published private(set) var devices: [AudioDeviceInfo] = []
     @Published private(set) var defaultInputUID: String?
@@ -151,7 +152,7 @@ final class AudioModel: ObservableObject {
     }
 
     private func settingsChanged(from oldValue: AudioSettings) {
-        store.save(settings)
+        if !reloadingBackup { store.save(settings) }
         var previous = oldValue
         previous.mix = settings.mix
         if previous == settings {
@@ -272,9 +273,11 @@ final class AudioModel: ObservableObject {
     // MARK: Equalizer
 
     /// The output device whose EQ is being edited: the chosen target, else the current default output.
-    func reloadAfterBackup() {
+    func reloadAfterBackup(preservePermission: Bool) {
+        reloadingBackup = true
+        defer { reloadingBackup = false }
         var restored = store.load(default: AudioSettings())
-        restored.eq.permissionVerified = settings.eq.permissionVerified
+        if preservePermission { restored.eq.permissionVerified = settings.eq.permissionVerified }
         settings = restored
     }
 

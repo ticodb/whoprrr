@@ -100,7 +100,7 @@ public struct WhopperBackupFiles {
         try Self.write(rollback, to: recovery)
         try Self.write(rollback, to: journal)
         do {
-            try install(backup)
+            try install(backup, changedFrom: current)
             try FileManager.default.removeItem(at: journal)
         } catch {
             try recoverInterruptedRestore()
@@ -115,8 +115,9 @@ public struct WhopperBackupFiles {
         try FileManager.default.removeItem(at: journal)
     }
 
-    private func install(_ backup: WhopperBackup) throws {
+    private func install(_ backup: WhopperBackup, changedFrom current: WhopperBackup? = nil) throws {
         for component in WhopperBackup.Component.allCases {
+            if let current, current[component] == backup[component] { continue }
             guard let url = urls[component] else { continue }
             if let data = backup[component] {
                 try Self.write(data, to: url)

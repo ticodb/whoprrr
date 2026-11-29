@@ -23,6 +23,8 @@ public struct RestorePointStore: Sendable {
         }
     }
 
+    private struct Header: Decodable { let version: Int }
+
     private struct Metadata: Codable {
         var version = 1
         let date: Date
@@ -49,11 +51,14 @@ public struct RestorePointStore: Sendable {
             guard UUID(uuidString: folder.lastPathComponent) != nil,
                   let properties = try? folder.resourceValues(forKeys: [.creationDateKey, .isDirectoryKey]),
                   properties.isDirectory == true else { return nil }
-            let metadata = try? JSONDecoder().decode(Metadata.self, from: Data(contentsOf: folder.appendingPathComponent("point.json")))
+            let metadataData = try? Data(contentsOf: folder.appendingPathComponent("point.json"))
+            let decoder = JSONDecoder()
+            let metadata = metadataData.flatMap { try? decoder.decode(Metadata.self, from: $0) }
+            let version = metadataData.flatMap { try? decoder.decode(Header.self, from: $0).version }
             let contents: Point.Contents
             do {
+                if let version, version > 1 { throw WhopperBackup.Problem.newerVersion(version) }
                 let backup = try WhopperBackup.decode(Data(contentsOf: folder.appendingPathComponent("settings.whoprrr-backup")))
-                if let metadata, metadata.version > 1 { throw WhopperBackup.Problem.newerVersion(metadata.version) }
                 guard metadata?.version == 1 else { throw WhopperBackup.Problem.unreadable }
                 try check(backup)
                 contents = .backup(backup)
