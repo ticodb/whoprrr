@@ -7,6 +7,7 @@ import WhopperKit
 
 @MainActor
 final class InputController: ObservableObject {
+    @Published var ruleToEdit: Rule?
     enum Status: Equatable { case off, running, needsAccessibility, needsInputMonitoring, failed, paused }
 
     private let store = JSONStore<InputSettings>(name: "input")

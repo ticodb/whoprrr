@@ -4,6 +4,7 @@ import WhopperKit
 /// Opening one shared setup, in the prototype's order: see how it fits, match the gear, review before and after, Cookin', applied.
 struct TakeFlowView: View {
     @ObservedObject var s: TakeSession
+    @Environment(\.isMainWindow) private var isMainWindow
     @ObservedObject private var c = PicklsssController.shared
     @EnvironmentObject var nav: WindowNav
 
@@ -23,7 +24,8 @@ struct TakeFlowView: View {
             case .partPicker: PartStep(s: s)
             }
         }
-        .sheet(isPresented: $s.askCount) { CountSheet(s: s) }
+        .sheet(isPresented: Binding(get: { isMainWindow && s.askCount },
+                                    set: { if isMainWindow { s.askCount = $0 } })) { CountSheet(s: s) }
     }
 
     private var loading: some View {

@@ -76,6 +76,8 @@ final class WindowNav: ObservableObject {
         drawerPage = section
     }
 
+    func returnToOverview() { drawerPage = nil }
+
     @Published var page: AppPage = AppPage(name: ProcessInfo.processInfo.environment["WHOPPER_PAGE"] ?? "") ?? .feature(.display) {
         didSet { if oldValue == .recipes, page != .recipes { selectedRecipe = nil } }
     }

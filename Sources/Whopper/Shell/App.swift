@@ -75,7 +75,7 @@ enum Shared {
         let movesSpace = wasVisible && window?.isOnActiveSpace == false
         if drawer != nil {
             nav.drawerOpen = false
-            nav.drawerPage = nil
+            nav.returnToOverview()
             drawerWindow?.orderOut(nil)
         }
         if movesSpace { window?.orderOut(nil) }

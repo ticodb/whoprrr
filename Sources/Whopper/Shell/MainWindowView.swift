@@ -2,6 +2,10 @@ import SwiftUI
 import AppKit
 import WhopperKit
 
+extension EnvironmentValues {
+    @Entry var isMainWindow = false
+}
+
 /// The app proper: a sidebar of features and a roomy page for each. Setup, rule editing and every setting live here;
 /// the menu-bar panel (QuickView) is only for glancing and quick actions.
 struct MainWindowView: View {
@@ -63,6 +67,7 @@ struct MainWindowView: View {
         }
         .frame(minWidth: inDrawer ? nil : 860, minHeight: inDrawer ? nil : 620)
         .tint(Brand.violetBright)
+        .environment(\.isMainWindow, !inDrawer)
         .sheet(item: Binding(get: { presentsAutoSwitch ? recipes.pendingSwitch : nil },
                              set: { if presentsAutoSwitch, $0 == nil, recipes.pendingSwitch != nil { recipes.resolveSwitch(.stay) } })) { AutoSwitchSheet(pending: $0) }
         .sheet(item: Binding(get: { presentsSheets ? nav.userSheet : nil },
