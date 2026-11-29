@@ -81,6 +81,11 @@ final class TakeSession: ObservableObject, Identifiable {
     }
     var isFile: Bool { if case .file = source { return true }; return false }
     var isUpdate: Bool { if case .update = source { return true }; return false }
+    /// Only an update of a copy the person changed says that those changes are replaced.
+    var replacesYourChanges: Bool {
+        guard case .update(let take, _) = source, let id = take.recipeID else { return false }
+        return controller.recipes.hasChangedTakenCopy(id)
+    }
     var fileMadeBy: String? { if case .file(_, let m) = source { return m }; return nil }
     var updateNote: String? { if case .update(_, let n) = source { return n.note.isEmpty ? nil : n.note }; return nil }
     var fileName: String? { if case .file(let n, _) = source { return n }; return nil }
@@ -220,13 +225,19 @@ final class TakeSession: ObservableObject, Identifiable {
             try? await Task.sleep(nanoseconds: UInt64(beat * 1_000_000_000))
             cookinDone += 1
         }
+        guard savesForLater && !isUpdate || Shared.saveBar.flush() else {
+            message = "Could not save the current recipe. Try again before applying this setup."
+            stage = .review
+            return
+        }
         let result = applyWhole(setup: setup, plan: plan, receipt: receipt, parts: parts, saveOnly: savesForLater)
+        guard let result else { stage = .review; return }
         applied = result
         stage = .done
         controller.recomputeNotices()
     }
 
-    private func applyWhole(setup: SharedSetup, plan: FitPlan, receipt: TakeReceipt?, parts: [String], saveOnly: Bool = false) -> Applied {
+    private func applyWhole(setup: SharedSetup, plan: FitPlan, receipt: TakeReceipt?, parts: [String], saveOnly: Bool = false) -> Applied? {
         let recipes = controller.recipes
         let madeBy: String = isFile ? (fileMadeBy ?? "a file") : (handle.isEmpty ? nil : handle) ?? "the shelf"
         var fit = SharedSetupFit.fit(setup, plan: plan, for: env, madeBy: madeBy)
@@ -254,10 +265,13 @@ final class TakeSession: ObservableObject, Identifiable {
             r.inputSourceName = fit.recipe.inputSourceName
             r.previous = RecipeVersion(sections: old.sections, savedAt: old.updatedAt, replacedAt: Date(), isNewer: false)
             r.updatedAt = Date()
-            recipes.replaceTaken(r)
+            guard recipes.replaceTaken(r) else {
+                message = "Could not save the update. Your copy is still available."
+                return nil
+            }
             var failed: [String] = []
             var notLive = false
-            if recipes.activeID == rid, !recipes.isModified(rid) { failed = recipes.apply(rid) }
+            if recipes.activeID == rid { failed = recipes.apply(rid) }
             else { notLive = true; notes.append("It is saved in “\(old.name)”. Apply that recipe when you are ready.") }
             if let n = item?.card.version { controller.updateVersion(t.picklsssId, n) }
             if case .update(_, let n) = source { controller.dismissNotice(n.id) }
@@ -301,11 +315,11 @@ final class TakeSession: ObservableObject, Identifiable {
     /// One button puts everything back: the parts the take changed go back to how they were, and the copy is removed.
     func putEverythingBack() {
         guard let a = applied, !a.updated, let id = a.recipeID else { return }
-        controller.recipes.restore(a.before)
-        if controller.recipes.activeID == id, let typing = a.typingChange {
-            Shared.typingLanguage.undoTake(before: typing.before, after: typing.after)
-        }
-        controller.recipes.delete(id)
+        guard controller.recipes.restoreBeforeTake(a.before, removing: id, beforeRestore: {
+            if controller.recipes.activeID == id, let typing = a.typingChange {
+                Shared.typingLanguage.undoTake(before: typing.before, after: typing.after)
+            }
+        }) else { return }
         controller.recipes.notice = "Put everything back. “\(a.name)” is off this Mac."
         applied = nil
         stage = .review
@@ -337,7 +351,7 @@ final class TakeSession: ObservableObject, Identifiable {
                 Shared.presets.select(.personal(saved.id), at: surface.location)
             }
         }
-        presetNote = landed.isEmpty ? "Nothing in that part could be added to this Mac." : "Added to your presets: " + landed.joined(separator: ", ") + (tryNow ? ". It is on now. Use the save bar to update the active recipe." : ".")
+        presetNote = landed.isEmpty ? "Nothing in that part could be added to this Mac." : "Added to your presets: " + landed.joined(separator: ", ") + (tryNow ? ". It is on now." : ".")
         if !isFile, let c = card, !landed.isEmpty {
             var rec = TakeRecord(picklsssId: c.id, title: c.title, handle: c.cook.handle, version: c.version, recipeID: nil, takenAt: Date(), counted: receipt?.counted ?? false,
                                  takeToken: receipt?.takeToken, askFrom: receipt?.askFrom, askUntil: receipt?.askUntil)

@@ -53,6 +53,7 @@ enum DebugDriver {
         case "wait": try? await Task.sleep(nanoseconds: UInt64((s["secs"] as? Double ?? 1) * 1e9))
         case "page": Shared.nav.page = AppPage(name: str("name")) ?? .recipes
         case "shot": shot(str("name"))
+        case "window": Shared.showWindow()   // the real window, with its title bar
         case "recipe-save-seed":
             Shared.nav.page = .feature(.windows)
             _ = Shared.recipes.create(name: "Home Office", symbol: "house", includes: ["windows"], devices: [], autoApply: false)
@@ -256,14 +257,17 @@ enum DebugDriver {
             try? NSBitmapImageRep(cgImage: screenshot).representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(dir)/\(file).png"))
             emit("shot \(file) \(screenshot.width)x\(screenshot.height)")
         }
+        if name.hasPrefix("recipe-mark") {
+            write(Shared.wrap(RecipeSaveMark().padding(12)), name, w, h)
+            return
+        }
         if name.hasPrefix("window-") {
             write(Shared.wrap(MainWindowView()).preferredColorScheme(env["WHOPPER_APPEARANCE"] == "light" ? .light : .dark), name, w, h)
             return
         }
         // The page as the window lays it out (a ScrollView draws nothing in an image, so the page is drawn without one): the same
-        // 680-wide column with 28 points around it, the save bar pinned above it, followed by any notices.
+        // 680-wide column with 28 points around it, with any notices.
         let page = VStack(alignment: .leading, spacing: 16) {
-            SaveBarArea()
             NoticesBar()
             PageContent(page: Shared.nav.page)
         }.padding(28).frame(width: 680 + 56, alignment: .topLeading)

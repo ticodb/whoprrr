@@ -12,6 +12,7 @@ struct RecipesView: View {
     @State private var renaming: Recipe?
     @State private var deleting: Recipe?
     @State private var flagging: Recipe?
+    @State private var backUndo: Recipe?
     @ObservedObject private var backups = Shared.backups
     @ObservedObject private var picklsss = PicklsssController.shared
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
@@ -23,13 +24,13 @@ struct RecipesView: View {
                 Button("New recipe") { creating = true }.buttonStyle(.brand)
             }
             HStack(spacing: 8) {
-                Button("Back up everything…") { backups.prepareExport() }.buttonStyle(.brandQuiet)
-                Button("Restore backup…") { backups.chooseFile() }.buttonStyle(.brandQuiet)
-                Menu("Share…") {
+                Button("Back up everything") { backups.prepareExport() }.buttonStyle(.brandQuiet)
+                Button("Restore backup") { backups.chooseFile() }.buttonStyle(.brandQuiet)
+                Menu("Share") {
                     ForEach(recipes.recipes) { recipe in
                         Menu(recipe.name) {
-                            Button("Send as a file…") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .file) }
-                            Button("Share as a picklsss…") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .share) }
+                            Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .file) }
+                            Button("Share as a picklsss") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .share) }
                         }
                     }
                 }
@@ -46,7 +47,14 @@ struct RecipesView: View {
             }
             if let n = recipes.notice {
                 HStack(spacing: 8) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green); Text(n).font(Brand.subheadline); Spacer()
-                    Button { recipes.notice = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain) }
+                    if let expected = backUndo, recipes.recipe(expected.id) == expected {
+                        Button("Undo") {
+                            recipes.goBack(expected.id)
+                            backUndo = nil
+                            recipes.notice = nil
+                        }.buttonStyle(.brandQuiet)
+                    }
+                    Button { recipes.notice = nil; backUndo = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain) }
                     .padding(10).background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             gearCard
@@ -87,6 +95,7 @@ struct RecipesView: View {
     private func card(_ r: Recipe) -> some View {
         let g = r.gear(connected: connected)
         let isActive = recipes.activeID == r.id
+        let isDisplaced = recipes.activeID == nil && recipes.displacedRecipeID == r.id
         return BrandCard {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: r.symbol).font(.system(size: 17, weight: .medium)).frame(width: 40, height: 40)
@@ -96,6 +105,7 @@ struct RecipesView: View {
                     HStack(spacing: 8) {
                         Text(r.name).font(Brand.display(17, .semibold))
                         if isActive { StatusChip(text: "Active", tone: .good) }
+                        if isDisplaced { StatusChip(text: "Not applied right now", tone: .warn) }
                     }
                     Text(summary(r)).font(Brand.caption).foregroundStyle(.secondary)
                     provenance(r)
@@ -105,7 +115,7 @@ struct RecipesView: View {
                 Spacer(minLength: 6)
                 VStack(alignment: .trailing, spacing: 8) {
                     HStack(spacing: 6) {
-                        Button(isActive ? "Reapply" : "Apply") { recipes.apply(r.id) }.buttonStyle(.brand)
+                        Button(isActive || isDisplaced ? "Reapply" : "Apply") { recipes.apply(r.id) }.buttonStyle(.brand)
                         Menu {
                             if let prev = r.previous {
                                 Button(RecipeWording.goBackTitle(prev, now: Date())) { goBack(r) }
@@ -116,16 +126,16 @@ struct RecipesView: View {
                                 Button("Go back to \(o.madeBy.flatMap { $0.isEmpty ? nil : "\($0)’s" } ?? "the author’s") original, as fitted to my gear") { goToOriginal(r) }
                             }
                             Button("Update gear to what is connected") { recipes.setDevices(r.id, connected) }
-                            Button("Rename or change icon…") { renaming = r }
+                            Button("Rename or change icon") { renaming = r }
                             if !r.skipped.isEmpty {
                                 Menu("Switch on a skipped line") { ForEach(r.skipped) { l in Button("\(PicklsssWords.partTitle(l.part)): \(l.title)") { switchOn(l, in: r) } } }
                             }
                             Divider()
-                            Button("Share as a picklsss…") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .share) }
-                            Button("Send as a file…") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .file) }
-                            if let t = picklsss.takeRecord(forRecipe: r.id) { Button("Something is off with this shared setup…") { _ = t; flagging = r } }
+                            Button("Share as a picklsss") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .share) }
+                            Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .file) }
+                            if let t = picklsss.takeRecord(forRecipe: r.id) { Button("Something is off with this shared setup") { _ = t; flagging = r } }
                             Divider()
-                            Button("Delete…", role: .destructive) { deleting = r }
+                            Button("Delete", role: .destructive) { deleting = r }
                         } label: { Image(systemName: "ellipsis.circle").font(.system(size: 17)) }.menuStyle(.borderlessButton).fixedSize()
                     }
                     Toggle("Switch automatically", isOn: Binding(get: { r.autoApply }, set: { recipes.setAutoApply(r.id, $0) }))
@@ -144,13 +154,21 @@ struct RecipesView: View {
     }
 
     private func goBack(_ r: Recipe) {
-        if let failed = recipes.goBack(r.id), !failed.isEmpty { recipes.notice = "Went back, except \(failed.joined(separator: ", "))" }
+        guard let failed = recipes.goBack(r.id) else { return }
+        if failed.isEmpty {
+            backUndo = recipes.recipe(r.id)
+            let date = backUndo?.updatedAt.formatted(date: .abbreviated, time: .shortened) ?? ""
+            recipes.notice = "\(r.name) is as it was on \(date)."
+        } else {
+            backUndo = nil
+            recipes.notice = "Could not fully restore \(r.name). \(failed.joined(separator: ", "))"
+        }
     }
 
     /// Where a recipe came from, and what is waiting on it: "from lucia.r in Picklsss", skipped lines, shared and newer than shared.
     @ViewBuilder private func provenance(_ r: Recipe) -> some View {
         if let t = picklsss.takeRecord(forRecipe: r.id) {
-            Text("from \(t.handle) in Picklsss (setups other people shared)").font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text("from \(t.handle) in Picklsss" + (recipes.hasChangedTakenCopy(r.id) ? " · changed by you" : "")).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
         } else if r.authorsOriginal != nil {
             Text("from a shared setup file").font(Brand.caption).foregroundStyle(.secondary)
         }
@@ -174,13 +192,18 @@ struct RecipesView: View {
     }
 
     /// A line that was switched off for this Mac (a plugin was missing, a permission denied) switched on later.
-    private func switchOn(_ l: SkippedLine, in r: Recipe) {
+    private func switchOn(_ l: SkippedLine, in selected: Recipe) {
+        guard Shared.saveBar.flush(), let r = recipes.recipe(selected.id) else { return }
+        let changed = recipes.hasChangedTakenCopy(r.id)
         let env = picklsss.receiverEnvironment()
         guard let out = SharedSetupFit.switchOn(l.id, in: r, for: env) else {
             recipes.notice = "“\(l.title)” cannot be switched on yet: \(l.reason)"; return
         }
-        recipes.replaceTaken(out.recipe)
-        if recipes.activeID == r.id, !recipes.isModified(r.id) { recipes.apply(r.id) }
+        guard recipes.replaceTaken(out.recipe) else {
+            recipes.notice = "Could not save the recipe."
+            return
+        }
+        if recipes.activeID == r.id, !changed { recipes.apply(r.id) }
         recipes.notice = "Switched on: \(l.title)."
     }
 
@@ -285,6 +308,7 @@ struct NewRecipeSheet: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet)
                 Button("Save recipe") {
+                    guard Shared.saveBar.flush() else { return }
                     recipes.create(name: name.trimmingCharacters(in: .whitespaces), symbol: symbol, includes: includes,
                                    devices: connected.filter { gear.contains($0.id) }, autoApply: auto && !gear.isEmpty)
                     dismiss()

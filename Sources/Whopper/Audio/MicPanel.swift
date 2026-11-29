@@ -49,8 +49,8 @@ struct MicPanel: View {
                     .foregroundStyle(m.micLoaded ? .green : .secondary)
                 Text(m.micLoaded ? "Whoprrr Mic is installed and loaded" : m.driverInstalled ? "Installed; waiting for macOS to load it" : "Whoprrr Mic is not installed").font(Brand.callout)
                 Spacer()
-                if m.driverInstalled { Button("Remove…") { m.uninstallDriver() }.controlSize(.regular) }
-                else { Button("Install…") { m.installDriver() }.controlSize(.regular).buttonStyle(.borderedProminent) }
+                if m.driverInstalled { Button("Remove") { m.uninstallDriver() }.controlSize(.regular) }
+                else { Button("Install") { m.installDriver() }.controlSize(.regular).buttonStyle(.borderedProminent) }
             }
             if let msg = m.installMessage { Text(msg).font(Brand.caption).foregroundStyle(.orange) }
             if !m.driverInstalled {

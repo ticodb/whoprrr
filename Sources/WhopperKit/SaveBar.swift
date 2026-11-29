@@ -18,32 +18,37 @@ public final class MainQueueScheduler: RecipeScheduler {
     }
 }
 
-/// Maps a save-bar row to a whole recipe surface. Audio, for instance, holds several independently saved sections.
+/// Maps a change row to a whole recipe surface. Audio, for instance, holds several independently saved sections.
 public struct SaveBarSection: Identifiable {
     public let id: String
     public let title: String
     public let recipePart: String
     let fingerprint: (Data) -> Data?
     let copy: (Data, Data) -> Data?
+    let isRecipeValue: (Data) -> Bool
+    let hasCheckpointValue: (Data) -> Bool
 
     public init(id: String, title: String, recipePart: String? = nil,
                 fingerprint: @escaping (Data) -> Data? = { $0 },
-                copy: @escaping (Data, Data) -> Data? = { source, _ in source }) {
+                copy: @escaping (Data, Data) -> Data? = { source, _ in source },
+                isRecipeValue: @escaping (Data) -> Bool = { _ in true },
+                hasCheckpointValue: @escaping (Data) -> Bool = { _ in true }) {
         self.id = id
         self.title = title
         self.recipePart = recipePart ?? id
         self.fingerprint = fingerprint
         self.copy = copy
+        self.isRecipeValue = isRecipeValue
+        self.hasCheckpointValue = hasCheckpointValue
     }
 }
 
-struct SaveBarDraft: Codable, Equatable, Sendable {
+struct SaveBarDraft: Codable, Sendable {
     var recipeID: UUID?
     var baseline: [String: Data]
     var landOnEdit = false
 }
 
-/// Tracks changes against the last accepted settings, whether a recipe is active or not.
 @MainActor
 public final class SaveBarController: ObservableObject {
     public struct Confirmation: Equatable, Sendable {
@@ -54,17 +59,22 @@ public final class SaveBarController: ObservableObject {
     public let store: RecipeStore
     @Published public private(set) var changedSections: [String] = []
     @Published public private(set) var confirmation: Confirmation?
+    @Published public private(set) var pending = false
+    @Published public private(set) var saveFailed = false
+    @Published public private(set) var startupParts: Set<String> = []
     @Published public var problem: String?
 
     private let scheduler: RecipeScheduler
     private let drafts: JSONStore<SaveBarDraft?>
-    private var draft: SaveBarDraft
-    private var persisted: SaveBarDraft?
-    private var recipeBaseline: [String: Data]
     private var definitions: [SaveBarSection] = []
     private var lastLive: [String: Data] = [:]
+    private var checkpoint: [String: Data] = [:]
+    private var checkpointRecipe: Recipe?
+    private var versionTaken = false
+    private var edits: Set<String> = []
+    private var explicitParts: Set<String> = []
     private var hasStarted = false
-    private var performingAction = false
+    private var cancelSave: (() -> Void)?
     private var cancelConfirmation: (() -> Void)?
     private var undo: (() -> Bool)?
 
@@ -72,218 +82,256 @@ public final class SaveBarController: ObservableObject {
         self.store = store
         self.scheduler = scheduler ?? MainQueueScheduler()
         drafts = draftURL.map(JSONStore.init(url:)) ?? JSONStore(name: "save-draft")
-        recipeBaseline = store.activeBaseline
-        let stored = drafts.load(default: nil)
-        persisted = stored
-        draft = stored ?? SaveBarDraft(recipeID: store.activeID, baseline: store.activeBaseline)
-        store.onChange = { [weak self] in self?.recipeDidChange() }
+        store.beforeReplacingSettings = { [weak self] in self?.flush() ?? true }
+        store.afterReplacingSettings = { [weak self] in self?.resetCheckpoint() }
+        store.unaddedParts = { [weak self] in
+            self?.settingsDidChange()
+            return Set(self?.unaddedSections.map(\.recipePart) ?? [])
+        }
+        store.addParts = { [weak self] in self?.keepParts($0) ?? false }
+        store.protectedStartupParts = { [weak self] in self?.startupParts ?? [] }
     }
 
     public var editedSections: [SaveBarSection] { sections.filter { changedSections.contains($0.id) } }
     public var changedTitles: [String] { editedSections.map(\.title) }
+    public var unaddedSections: [SaveBarSection] { editedSections.filter { store.active?.sections[$0.recipePart] == nil } }
 
     private var sections: [SaveBarSection] {
-        if !definitions.isEmpty { return definitions }
-        return store.surfaceList.map { SaveBarSection(id: $0.key, title: $0.title) }
+        definitions.isEmpty ? store.surfaceList.map { SaveBarSection(id: $0.key, title: $0.title) } : definitions
     }
 
     public func start(sections: [SaveBarSection] = []) {
-        definitions = sections
-        hasStarted = true
-        let live = snapshot()
-        if draft.recipeID != store.activeID {
-            draft = SaveBarDraft(recipeID: store.activeID, baseline: store.activeBaseline)
+        if !sections.isEmpty { definitions = sections }
+        guard !hasStarted else { return }
+        resetCheckpoint()
+        guard let id = store.activeID else { return }
+        var baseline = store.activeBaseline
+        if let old = drafts.load(default: nil) {
+            if old.recipeID == id { baseline.merge(old.baseline) { current, _ in current } }
+            _ = drafts.save(nil)
         }
-        refresh(live)
+        startupParts = Set(differences(baseline, lastLive).filter { section in
+            lastLive[section.recipePart].map(section.isRecipeValue) == true
+        }.map(\.recipePart))
+        for key in startupParts { checkpoint[key] = baseline[key] }
+        refreshRows()
+    }
+
+    private func snapshot() -> [String: Data] {
+        store.snapshot(store.surfaceKeys, sync: false)
+    }
+
+    private func differences(_ before: [String: Data], _ after: [String: Data]) -> [SaveBarSection] {
+        let before = store.canonicalSnapshot(before)
+        let after = store.canonicalSnapshot(after)
+        return sections.filter {
+            guard let a = before[$0.recipePart].flatMap($0.fingerprint),
+                  let b = after[$0.recipePart].flatMap($0.fingerprint) else { return false }
+            return a != b
+        }
     }
 
     public func settingsDidChange() {
-        guard !performingAction else { return }
-        guard hasStarted else { start(); return }
-        refresh(snapshot())
-    }
-
-    private func snapshot() -> [String: Data] { store.snapshot(store.surfaceKeys, sync: false) }
-
-    private func recipeDidChange() {
-        guard !performingAction else { return }
+        guard !store.isReplacingSettings else { return }
         guard hasStarted else { start(); return }
         let live = snapshot()
-        let active = store.activeID
-        let next = store.activeBaseline
-        if active != draft.recipeID || next != recipeBaseline {
-            dismissConfirmation()
-            for (key, value) in next where draft.recipeID != active || recipeBaseline[key] != value {
-                draft.baseline[key] = value
+        let changed = differences(lastLive, live)
+        lastLive = live
+        checkpoint.merge(live) { existing, _ in existing }
+        for section in sections {
+            let key = section.recipePart
+            if let before = checkpoint[key], let latest = live[key],
+               !section.hasCheckpointValue(before), !section.isRecipeValue(latest) {
+                checkpoint[key] = latest
             }
-            if active == nil { draft.baseline = live }
-            draft.recipeID = active
-            recipeBaseline = next
         }
-        refresh(live)
+        guard let active = store.active else { return }
+
+        refreshRows()
+        guard !changed.isEmpty else { return }
+        let changedParts = Set(changed.map(\.recipePart))
+        let differingParts = Set(editedSections.map(\.recipePart))
+        startupParts.subtract(changedParts.subtracting(differingParts))
+        dismissConfirmation()
+        let baseline = store.activeBaseline.merging(active.sections) { applied, _ in applied }
+        let outstanding = Set(differences(baseline, live).map(\.id))
+        edits.formUnion(changed.filter { active.sections[$0.recipePart] != nil && !startupParts.contains($0.recipePart) }.map(\.id))
+        // Keep edits to temporarily unavailable surfaces until they can be saved.
+        edits = edits.filter { id in
+            outstanding.contains(id) || sections.contains { $0.id == id && live[$0.recipePart] == nil }
+        }
+        cancelSave?()
+        pending = !edits.isEmpty || !explicitParts.isEmpty
+        if pending {
+            cancelSave = scheduler.schedule(after: 2) { [weak self] in _ = self?.save() }
+        } else {
+            saveFailed = false
+        }
     }
 
-    private func refresh(_ live: [String: Data]) {
-        // A surface that became available (for example, a connected display) gets a baseline on first read.
-        draft.baseline.merge(live) { saved, _ in saved }
-        let baseline = store.canonicalSnapshot(draft.baseline)
-        let current = store.canonicalSnapshot(live)
-        let changed = sections.filter { section in
-            guard let before = baseline[section.recipePart].flatMap(section.fingerprint),
-                  let after = current[section.recipePart].flatMap(section.fingerprint) else { return false }
-            return before != after
-        }.map(\.id)
-        if confirmation != nil, current != store.canonicalSnapshot(lastLive) { dismissConfirmation() }
-        lastLive = live
-        if changed != changedSections {
-            changedSections = changed
-            if !changed.isEmpty { store.noteChange() }
-        }
-        if changed.isEmpty { draft.landOnEdit = false; store.clearUnsavedIfClean() }
-        if draft != persisted, drafts.save(draft) { persisted = draft }
+    private func refreshRows() {
+        changedSections = store.activeID == nil ? [] : differences(checkpoint, lastLive).map(\.id)
     }
 
     public func noteLeaving() {
+        guard flush() else { return }
+        let held = startupParts
+        let before = checkpoint
+        resetCheckpoint()
+        startupParts = held
+        for key in held { checkpoint[key] = before[key] }
+        refreshRows()
+    }
+
+    public func resetCheckpoint() {
+        cancelSave?()
+        cancelSave = nil
+        dismissConfirmation()
+        hasStarted = true
+        lastLive = snapshot()
+        checkpoint = lastLive
+        checkpointRecipe = store.active
+        versionTaken = false
+        edits = []
+        explicitParts = []
+        pending = false
+        saveFailed = false
+        startupParts = []
+        changedSections = []
+    }
+
+    public func flush() -> Bool {
         settingsDidChange()
-        store.noteLeaving()
-        guard !changedSections.isEmpty else { return }
-        draft.landOnEdit = true
-        refresh(lastLive)
+        return edits.isEmpty && explicitParts.isEmpty ? !saveFailed : save()
     }
-
-    public func takeLandingPart() -> String? {
-        let legacy = store.takeLandingPart()
-        guard draft.landOnEdit else { return legacy }
-        draft.landOnEdit = false
-        refresh(lastLive)
-        return editedSections.first?.id ?? legacy
-    }
-
-    // MARK: Save and undo
 
     @discardableResult
     public func save() -> Bool {
         settingsDidChange()
-        guard let active = store.active, !changedSections.isEmpty else { return false }
-        let before = draft.baseline
-        let applied = store.activeBaseline
-        let extra = Set(editedSections.map(\.recipePart))
-        performingAction = true
-        let saved = store.save(active.id, including: extra)
-        performingAction = false
-        guard let after = store.active, saved || store.activeBaseline != applied else {
-            problem = "Could not save the recipe."
+        guard !edits.isEmpty || !explicitParts.isEmpty else { return false }
+        return write(adding: explicitParts)
+    }
+
+    @discardableResult
+    public func keepPart(_ key: String) -> Bool {
+        keepParts([key])
+    }
+
+    @discardableResult
+    public func keepParts(_ keys: Set<String>) -> Bool {
+        settingsDidChange()
+        let explicit = keys.filter { key in
+            guard let data = lastLive[key] else { return false }
+            return sections.filter { $0.recipePart == key }.allSatisfy { $0.isRecipeValue(data) }
+        }
+        guard explicit == keys, !explicit.isEmpty else { return false }
+        explicitParts.formUnion(explicit)
+        return write(adding: explicitParts)
+    }
+
+    private func write(adding keys: Set<String>) -> Bool {
+        guard let active = store.active else { return false }
+        cancelSave?()
+        cancelSave = nil
+        pending = false
+        var stored = active.sections
+        var applied = store.activeBaseline
+        for key in keys {
+            guard let live = lastLive[key] else { saveFailed = true; return false }
+            stored[key] = live
+            applied[key] = live
+        }
+        for section in sections where edits.contains(section.id) && !keys.contains(section.recipePart) {
+            let key = section.recipePart
+            if let live = lastLive[key], !section.isRecipeValue(live) {
+                stored[key] = nil
+                applied[key] = nil
+                continue
+            }
+            guard let live = lastLive[key], let old = stored[key], let updated = section.copy(live, old), let nextBaseline = section.copy(live, applied[key] ?? old) else {
+                saveFailed = true
+                return false
+            }
+            stored[key] = updated
+            applied[key] = nextBaseline
+        }
+        guard store.saveSections(stored, applied: applied, keepingPrevious: versionTaken) else {
+            saveFailed = true
             return false
         }
-        acceptAll()
-        confirm("Saved to recipe \(active.name)") { [weak self] in
-            guard let self, self.store.undoRecipeSave(active, after: after, baseline: applied) else { return false }
-            self.draft.baseline = before
+        versionTaken = versionTaken || stored != active.sections
+        edits = []
+        explicitParts = []
+        startupParts.subtract(keys)
+        saveFailed = false
+        confirm("Saved to \(active.name)")
+        return true
+    }
+
+    public func putBack(_ id: String) {
+        settingsDidChange()
+        guard let section = editedSections.first(where: { $0.id == id }) else { return }
+        let key = section.recipePart
+        guard let before = checkpoint[key], let live = lastLive[key] else { return }
+        let wasHeldAtLaunch = startupParts.contains(key)
+        guard setSection(section, from: before) else { return }
+        if !editedSections.contains(where: { $0.recipePart == key }) { startupParts.remove(key) }
+        if !edits.isEmpty, !save() { return }
+        confirm("\(section.title) put back", undo: { [weak self] in
+            guard let self else { return false }
+            if wasHeldAtLaunch { self.startupParts.insert(key) }
+            guard self.setSection(section, from: live) else { return false }
+            if !self.edits.isEmpty { _ = self.save() }
             return true
+        }, expires: false)
+    }
+
+    private func setSection(_ section: SaveBarSection, from source: Data) -> Bool {
+        let key = section.recipePart
+        guard let current = snapshot()[key], let restored = section.copy(source, current),
+              store.restore([key: restored]).isEmpty else {
+            problem = "Could not put back \(section.title)."
+            return false
         }
+        settingsDidChange()
         return true
     }
 
     @discardableResult
     public func saveAsNew(name: String, devices: [DeviceSignature] = []) -> Bool {
-        let before = draft.baseline
-        let priorID = store.activeID
-        let applied = store.activeBaseline
-        performingAction = true
-        let created = store.saveAsNew(from: priorID, name: name, including: store.surfaceKeys, devices: devices)
-        performingAction = false
-        guard let created else { problem = "Could not save the recipe."; return false }
-        acceptAll()
-        confirm("Saved as recipe \(created.name)") { [weak self] in
-            guard let self, self.store.undoCreatedRecipe(created, priorID: priorID, baseline: applied) else { return false }
-            self.draft.baseline = before
-            return true
+        settingsDidChange()
+        guard store.saveAsNew(from: store.activeID, name: name, including: store.surfaceKeys,
+                              devices: devices, restoringOriginal: checkpointRecipe) != nil else {
+            problem = "Could not save the recipe."
+            return false
         }
+        resetCheckpoint()
+        confirm("Saved to \(name)")
         return true
-    }
-
-    /// Applying a preset is a saved choice for settings outside the active recipe.
-    public func didChoosePreset(in section: String, copy: (Data, Data) -> Data?) {
-        guard let part = sections.first(where: { $0.id == section }),
-              store.active?.sections[part.recipePart] == nil else { settingsDidChange(); return }
-        accept(part, using: snapshot(), copy: copy)
     }
 
     @discardableResult
-    public func savePreset(_ name: String, in section: String?, copy: ((Data, Data) -> Data?)? = nil,
+    public func savePreset(_ name: String,
                            write: () -> (() -> Bool)?) -> Bool {
         settingsDidChange()
-        let before = draft.baseline
-        performingAction = true
-        let undo = write()
-        performingAction = false
-        guard let undo else { return false }
-        let live = snapshot()
-        if let part = sections.first(where: { $0.id == section }) { accept(part, using: live, copy: copy ?? part.copy) }
-        else { refresh(live) }
-        confirm("Saved to preset \(name)") { [weak self] in
-            guard let self, undo() else { return false }
-            self.draft.baseline = before
-            return true
-        }
+        guard let undo = write() else { return false }
+        confirm("Saved to preset \(name)", undo: undo, expires: true)
         return true
-    }
-
-    private func accept(_ section: SaveBarSection, using live: [String: Data], copy: (Data, Data) -> Data?) {
-        let key = section.recipePart
-        if let source = live[key] {
-            let target = draft.baseline[key] ?? source
-            draft.baseline[key] = copy(source, target) ?? target
-        }
-        recipeBaseline = store.activeBaseline
-        refresh(live)
-    }
-
-    private func acceptAll() {
-        let live = snapshot()
-        recipeBaseline = store.activeBaseline
-        draft = SaveBarDraft(recipeID: store.activeID, baseline: live)
-        refresh(live)
-    }
-
-    public func putBack() {
-        settingsDidChange()
-        guard !changedSections.isEmpty else { return }
-        let live = lastLive
-        var restored: [String: Data] = [:]
-        for section in editedSections {
-            let key = section.recipePart
-            if let before = draft.baseline[key], let target = restored[key] ?? live[key] {
-                restored[key] = section.copy(before, target) ?? target
-            }
-        }
-        let failures = store.restore(restored)
-        refresh(snapshot())
-        if !failures.isEmpty { problem = "Could not put back \(failures.joined(separator: ", "))." }
-        confirm("Changes put back") { [weak self] in
-            guard let self else { return false }
-            let undo = live.filter { restored[$0.key] != nil }
-            return self.store.restore(undo).isEmpty
-        }
     }
 
     public func undoSave() {
         guard let undo else { return }
         dismissConfirmation()
-        performingAction = true
-        let restored = undo()
-        performingAction = false
-        if !restored { problem = "Could not undo the changes." }
-        draft.recipeID = store.activeID
-        recipeBaseline = store.activeBaseline
-        refresh(snapshot())
+        if !undo() { problem = "Could not undo the changes." }
     }
 
-    private func confirm(_ message: String, undo: @escaping () -> Bool) {
+    private func confirm(_ message: String, undo: (() -> Bool)? = nil, expires: Bool = true) {
         dismissConfirmation()
         self.undo = undo
-        confirmation = Confirmation(message: message, canUndo: true)
-        cancelConfirmation = scheduler.schedule(after: 4) { [weak self] in self?.dismissConfirmation() }
+        confirmation = Confirmation(message: message, canUndo: undo != nil)
+        if expires {
+            cancelConfirmation = scheduler.schedule(after: 4) { [weak self] in self?.dismissConfirmation() }
+        }
     }
 
     private func dismissConfirmation() {
@@ -291,14 +339,5 @@ public final class SaveBarController: ObservableObject {
         cancelConfirmation = nil
         undo = nil
         confirmation = nil
-    }
-
-    public func reloadDraft() {
-        dismissConfirmation()
-        let restored = drafts.load(default: nil)
-        draft = restored ?? SaveBarDraft(recipeID: store.activeID, baseline: store.activeBaseline)
-        persisted = restored
-        recipeBaseline = store.activeBaseline
-        start(sections: definitions)
     }
 }

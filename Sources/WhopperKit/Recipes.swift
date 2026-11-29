@@ -239,14 +239,12 @@ public final class RecipeStore: ObservableObject {
     private var surfaces: [String: RecipeSurface] = [:]
     @Published public private(set) var recipes: [Recipe]
     @Published public private(set) var activeID: UUID?
+    @Published public private(set) var displacedRecipeID: UUID?
     /// A short note about the last automatic or manual change ("Applied Home"), for the UI to show.
     @Published public var notice: String?
-    /// Set while the active recipe has changes left unsaved with the window closed or the app quit.
-    @Published public private(set) var stove: LeftOnStove?
     /// Set when an automatic switch is waiting for an answer.
     @Published public private(set) var pendingSwitch: PendingSwitch?
     private var applied: [String: Data]
-    private var changedAt: Date?
     /// How the file was found at launch.
     @Published public private(set) var loadOutcome: RecipeLoadOutcome
     private var canWrite: Bool {
@@ -258,23 +256,43 @@ public final class RecipeStore: ObservableObject {
     private var capturing = 0
     /// Called after anything that changes which recipe is active or what it holds, so a controller can re-check.
     public var onChange: (() -> Void)?
+    var beforeReplacingSettings: (() -> Bool)?
+    var afterReplacingSettings: (() -> Void)?
+    public private(set) var isReplacingSettings = false
+
+    @discardableResult
+    public func replaceLiveSettings(_ replace: () throws -> Void) rethrows -> Bool {
+        if isReplacingSettings { try replace(); return true }
+        guard beforeReplacingSettings?() != false else { return false }
+        isReplacingSettings = true
+        defer {
+            isReplacingSettings = false
+            afterReplacingSettings?()
+        }
+        try replace()
+        return true
+    }
+
     public var onApplyRecipe: ((Recipe, Bool, Bool) -> Void)?
-    public var additionalDraftSections: (() -> [String: String])?
+    var unaddedParts: (() -> Set<String>)?
+    var addParts: ((Set<String>) -> Bool)?
+    var protectedStartupParts: (() -> Set<String>)?
     public var activeBaseline: [String: Data] { applied }
 
     public init(url: URL? = nil, now: @escaping () -> Date = { Date() }) {
         self.now = now
         fileStore = RecipeFileStore(url: url ?? JSONStore<RecipeFile>(name: "recipes").url)
         let (f, outcome) = fileStore.load()
-        recipes = f.recipes; activeID = f.activeID; applied = f.appliedSections; changedAt = f.changedAt; stove = f.stove
+        recipes = f.recipes; activeID = f.activeID; applied = f.appliedSections
         loadOutcome = outcome
     }
 
     public func reloadAfterBackup() {
         let (file, outcome) = fileStore.load()
         recipes = file.recipes; activeID = file.activeID; applied = file.appliedSections
-        changedAt = file.changedAt; stove = file.stove; loadOutcome = outcome
+        loadOutcome = outcome
         pendingSwitch = nil
+        displacedRecipeID = nil
         notice = nil
     }
 
@@ -288,7 +306,7 @@ public final class RecipeStore: ObservableObject {
 
     private func save() {
         guard canWrite else { return }
-        _ = fileStore.save(RecipeFile(recipes: recipes, activeID: activeID, appliedSections: applied, changedAt: changedAt, stove: stove))
+        _ = fileStore.save(RecipeFile(recipes: recipes, activeID: activeID, appliedSections: applied))
     }
 
     // MARK: Capture and apply
@@ -310,10 +328,12 @@ public final class RecipeStore: ObservableObject {
 
     @discardableResult
     public func create(name: String, symbol: String, includes: Set<String>, devices: [DeviceSignature], autoApply: Bool) -> Recipe {
+        if !isReplacingSettings { _ = beforeReplacingSettings?() }
         var r = Recipe(name: name, symbol: symbol, devices: devices, sections: snapshot(includes), autoApply: autoApply)
         r.createdAt = now(); r.updatedAt = r.createdAt
-        recipes.append(r); activeID = r.id; applied = r.sections; clearUnsaved(); save()
+        recipes.append(r); activeID = r.id; applied = r.sections; save()
         onChange?()
+        if !isReplacingSettings { afterReplacingSettings?() }
         return r
     }
 
@@ -329,11 +349,44 @@ public final class RecipeStore: ObservableObject {
     }
 
     /// Replaces a recipe's stored copy (for example after a skipped line was switched on). Keeps its previous version and the author's original.
-    public func replaceTaken(_ recipe: Recipe) {
-        guard let i = recipes.firstIndex(where: { $0.id == recipe.id }) else { return }
-        recipes[i] = recipe
-        save()
+    @discardableResult
+    public func replaceTaken(_ recipe: Recipe) -> Bool {
+        guard canWrite, let i = recipes.firstIndex(where: { $0.id == recipe.id }) else { return false }
+        var next = recipes
+        next[i] = recipe
+        guard fileStore.save(RecipeFile(recipes: next, activeID: activeID, appliedSections: applied)) else { return false }
+        recipes = next
         onChange?()
+        return true
+    }
+
+    public func hasChangedTakenCopy(_ id: UUID) -> Bool {
+        guard let recipe = recipe(id), let original = recipe.authorsOriginal else { return false }
+        if canonicalSnapshot(recipe.sections) != canonicalSnapshot(original.fittedSections) { return true }
+        guard id == activeID else { return false }
+        let live = snapshot(Set(recipe.sections.keys), sync: false)
+        return !changedParts(live: live).isEmpty
+    }
+
+    /// Restores pre-take settings without treating them as edits to the recipe in use.
+    @discardableResult
+    public func restoreBeforeTake(_ sections: [String: Data], removing id: UUID?, beforeRestore: () -> Void = {}) -> Bool {
+        replaceLiveSettings {
+            beforeRestore()
+            let failures = restore(sections)
+            if let id { delete(id) }
+            if let active, !sections.isEmpty {
+                let live = canonicalSnapshot(snapshot(Set(active.sections.keys), sync: false))
+                if live != canonicalSnapshot(active.sections) && live != canonicalSnapshot(applied) {
+                    displacedRecipeID = active.id
+                    activeID = nil
+                    applied = [:]
+                            save()
+                    onChange?()
+                }
+            }
+            if !failures.isEmpty { notice = "Could not put back \(failures.joined(separator: ", "))." }
+        }
     }
 
     /// Applies each section of the recipe to its surface. Returns the surfaces that could not be applied.
@@ -348,16 +401,21 @@ public final class RecipeStore: ObservableObject {
     /// Applies every section of the recipe. Returns the surfaces that could not be applied.
     @discardableResult
     public func apply(_ id: UUID, automatic: Bool = false) -> [String] {
-        guard let r = recipes.first(where: { $0.id == id }) else { return [] }
-        let hadActiveRecipe = activeID != nil
-        let failed = applySections(r)
-        activeID = id
-        applied = snapshot(Set(r.sections.keys))      // what the surfaces hold after applying (they may normalise)
-        clearUnsaved()
-        notice = failed.isEmpty ? (automatic ? "Switched to “\(r.name)” because its gear is connected" : "Applied “\(r.name)”") : "Applied “\(r.name)”, except \(failed.joined(separator: ", "))"
-        onApplyRecipe?(r, automatic, hadActiveRecipe)
-        save()
-        onChange?()
+        guard recipe(id) != nil else { return [] }
+        var failed: [String] = []
+        guard replaceLiveSettings({
+            guard let r = recipe(id) else { return }
+            let hadActiveRecipe = activeID != nil
+            failed = applySections(r)
+            activeID = id
+            pendingSwitch = nil
+            displacedRecipeID = nil
+            applied = snapshot(Set(r.sections.keys))
+            notice = failed.isEmpty ? (automatic ? nil : "Applied “\(r.name)”") : "Applied “\(r.name)”, except \(failed.joined(separator: ", "))"
+            onApplyRecipe?(r, automatic, hadActiveRecipe)
+            save()
+            onChange?()
+        }) else { return ["Could not save the current recipe."] }
         return failed
     }
 
@@ -407,46 +465,6 @@ public final class RecipeStore: ObservableObject {
     /// The live settings of the parts the active recipe holds, for telling one change from the next.
     public func liveSnapshot() -> [String: Data]? { active.map { snapshot(Set($0.sections.keys)) } }
 
-    /// Records that the settings were just changed. `persist` writes it down so it survives a quit.
-    public func noteChange(persist: Bool = false) {
-        changedAt = now()
-        if persist { save() }
-    }
-
-    /// Forgets the unsaved state and any reminder: there is nothing left unsaved.
-    public func clearUnsaved() {
-        changedAt = nil
-        stove = nil
-    }
-
-    /// Clears the unsaved state, and writes that down, if the settings turn out to match what the recipe holds after all
-    /// (put back, saved, or changed back by hand).
-    public func clearUnsavedIfClean() {
-        guard changedAt != nil || stove != nil, changedParts().isEmpty else { return }
-        clearUnsaved(); save()
-    }
-
-    /// The window closed, the app is quitting, or the app just started: if the active recipe has unsaved changes, remember that
-    /// they were left on the stove, so the next opening can say so.
-    public func noteLeaving() {
-        let parts = changedParts()
-        guard let a = active, !parts.isEmpty else {
-            if stove != nil || changedAt != nil { clearUnsaved(); save() }
-            return
-        }
-        let when = changedAt ?? stove?.changedAt ?? now()
-        changedAt = when
-        stove = LeftOnStove(recipeID: a.id, parts: parts, changedAt: when, landed: false)
-        save()
-    }
-
-    /// Takes the key of the part to land on the first time the window opens after something was left on the stove.
-    public func takeLandingPart() -> String? {
-        guard var s = stove, !s.landed, s.recipeID == activeID else { return nil }
-        s.landed = true; stove = s; save()
-        return s.parts.first
-    }
-
     // MARK: Saving, going back
 
     /// Saves the live settings into the recipe's own sections, keeping the content they replace as its previous version.
@@ -461,12 +479,24 @@ public final class RecipeStore: ObservableObject {
         next[i] = updated
         let active = activeID == id
         let baseline = active ? updated.sections : applied
-        guard fileStore.save(RecipeFile(recipes: next, activeID: activeID, appliedSections: baseline,
-                                        changedAt: active ? nil : changedAt, stove: active ? nil : stove)) else { return false }
+        guard fileStore.save(RecipeFile(recipes: next, activeID: activeID, appliedSections: baseline)) else { return false }
         recipes = next
-        if active { applied = baseline; clearUnsaved() }
+        if active { applied = baseline }
         onChange?()
         return changed
+    }
+
+    func saveSections(_ sections: [String: Data], applied baseline: [String: Data], keepingPrevious: Bool) -> Bool {
+        guard canWrite, let i = recipes.firstIndex(where: { $0.id == activeID }) else { return false }
+        let current = recipes[i]
+        var next = recipes
+        next[i] = capturedVersion(of: current, sections: sections)
+        if keepingPrevious { next[i].previous = current.previous }
+        guard fileStore.save(RecipeFile(recipes: next, activeID: activeID, appliedSections: baseline)) else { return false }
+        recipes = next
+        applied = baseline
+        onChange?()
+        return true
     }
 
     /// Re-captures the recipe's own sections (and optionally its gear) from the current setup.
@@ -481,7 +511,7 @@ public final class RecipeStore: ObservableObject {
     /// The original keeps what it held. The new recipe has the same icon and gear, and does not switch automatically.
     @discardableResult
     public func saveAsNew(from id: UUID?, name: String, including extra: Set<String> = [],
-                          devices: [DeviceSignature] = []) -> Recipe? {
+                          devices: [DeviceSignature] = [], restoringOriginal checkpoint: Recipe? = nil) -> Recipe? {
         guard canWrite else { return nil }
         let i = recipes.firstIndex { $0.id == id }
         guard id == nil || i != nil else { return nil }
@@ -493,32 +523,31 @@ public final class RecipeStore: ObservableObject {
         r.inputSourceName = src?.inputSourceName
         r.createdAt = now(); r.updatedAt = r.createdAt
         var next = recipes
+        if let i, let checkpoint, checkpoint.id == id {
+            next[i].sections = checkpoint.sections
+            next[i].previous = checkpoint.previous
+            next[i].updatedAt = checkpoint.updatedAt
+        }
         next.insert(r, at: i.map { $0 + 1 } ?? next.endIndex)
         guard fileStore.save(RecipeFile(recipes: next, activeID: r.id, appliedSections: r.sections)) else { return nil }
         recipes = next
-        activeID = r.id; applied = r.sections; clearUnsaved()
+        activeID = r.id; applied = r.sections
         onChange?()
         return r
-    }
-
-    func undoCreatedRecipe(_ recipe: Recipe, priorID: UUID?, baseline: [String: Data]) -> Bool {
-        guard canWrite, activeID == recipe.id, self.recipe(recipe.id) == recipe,
-              priorID == nil || priorID.flatMap(self.recipe) != nil else { return false }
-        let next = recipes.filter { $0.id != recipe.id }
-        guard fileStore.save(RecipeFile(recipes: next, activeID: priorID, appliedSections: baseline)) else { return false }
-        recipes = next; activeID = priorID; applied = baseline; clearUnsaved()
-        onChange?()
-        return true
     }
 
     /// Discards unsaved changes: applies again what the recipe holds. Returns the surfaces that could not be applied.
     @discardableResult
     public func putBack(_ id: UUID) -> [String] {
-        guard let r = recipe(id) else { return [] }
-        let failed = applySections(r)
-        if activeID == id { applied = snapshot(Set(r.sections.keys)); clearUnsaved() }
-        save()
-        onChange?()
+        guard recipe(id) != nil else { return [] }
+        var failed: [String] = []
+        guard replaceLiveSettings({
+            guard let latest = recipe(id) else { return }
+            failed = applySections(latest)
+            if activeID == id { applied = snapshot(Set(latest.sections.keys)) }
+            save()
+            onChange?()
+        }) else { return ["Could not save the current recipe."] }
         return failed
     }
 
@@ -528,12 +557,18 @@ public final class RecipeStore: ObservableObject {
     /// person hears and sees the version they asked for. Doing it twice returns to where it started. Nil if there is no previous version.
     @discardableResult
     public func goBack(_ id: UUID) -> [String]? {
+        if activeID == id, !isReplacingSettings {
+            guard canGoBack(id) else { return nil }
+            var result: [String]?
+            guard replaceLiveSettings({ result = goBack(id) }) else { return ["Could not save the current recipe."] }
+            return result
+        }
         guard let i = recipes.firstIndex(where: { $0.id == id }), let swapped = swappedVersion(of: recipes[i]) else { return nil }
         recipes[i] = swapped
         var failed: [String] = []
         if activeID == id {
             failed = applySections(recipes[i])
-            applied = snapshot(Set(recipes[i].sections.keys)); clearUnsaved()
+            applied = snapshot(Set(recipes[i].sections.keys))
         }
         save()
         onChange?()
@@ -554,10 +589,6 @@ public final class RecipeStore: ObservableObject {
         return after.sections == before.sections ? nil : PresetRecipeEdit(before: before, after: after)
     }
 
-    func undoRecipeSave(_ before: Recipe, after: Recipe, baseline: [String: Data]) -> Bool {
-        commitPresetEdit(PresetRecipeEdit(before: after, after: before), apply: false, baseline: baseline)
-    }
-
     func presetUndo(_ edit: PresetRecipeEdit) -> PresetRecipeEdit? {
         guard hasPresetVersion(edit.after), let current = recipe(edit.after.id), let previous = swappedVersion(of: current) else { return nil }
         return PresetRecipeEdit(before: current, after: previous)
@@ -570,18 +601,20 @@ public final class RecipeStore: ObservableObject {
 
     /// Writes before publishing so a failed recipe write can roll the preset back without applying anything.
     func commitPresetEdit(_ edit: PresetRecipeEdit, apply: Bool, baseline: [String: Data]? = nil) -> Bool {
+        if apply, activeID == edit.before.id, !isReplacingSettings {
+            var committed = false
+            return replaceLiveSettings({ committed = commitPresetEdit(edit, apply: true, baseline: baseline) }) && committed
+        }
         guard canWrite, hasPresetVersion(edit.before), let index = recipes.firstIndex(where: { $0.id == edit.before.id }) else { return false }
         let active = activeID == edit.before.id
         var next = recipes
         next[index] = edit.after
-        let file = RecipeFile(recipes: next, activeID: activeID, appliedSections: active ? (baseline ?? edit.after.sections) : applied,
-                              changedAt: active ? nil : changedAt, stove: active ? nil : stove)
+        let file = RecipeFile(recipes: next, activeID: activeID, appliedSections: active ? (baseline ?? edit.after.sections) : applied)
         guard fileStore.save(file) else { return false }
         recipes = next
         if active {
             if apply { _ = applySections(edit.after) }
             applied = apply ? snapshot(Set(edit.after.sections.keys)) : file.appliedSections
-            clearUnsaved()
             if applied != file.appliedSections { save() }
         }
         onChange?()
@@ -621,6 +654,12 @@ public final class RecipeStore: ObservableObject {
     /// changed by saving, going back or this. Returns the surfaces that could not be applied, or nil when there is no original.
     @discardableResult
     public func goToAuthorsOriginal(_ id: UUID) -> [String]? {
+        if activeID == id, !isReplacingSettings {
+            guard canGoToAuthorsOriginal(id) else { return nil }
+            var result: [String]?
+            guard replaceLiveSettings({ result = goToAuthorsOriginal(id) }) else { return ["Could not save the current recipe."] }
+            return result
+        }
         guard let i = recipes.firstIndex(where: { $0.id == id }), let orig = recipes[i].authorsOriginal, !orig.fittedSections.isEmpty else { return nil }
         // Only what the original set: parts it never had (a skipped line later switched on elsewhere) stay as they are.
         var sections = recipes[i].sections
@@ -632,7 +671,7 @@ public final class RecipeStore: ObservableObject {
         var failed: [String] = []
         if activeID == id {
             failed = applySections(recipes[i])
-            applied = snapshot(Set(recipes[i].sections.keys)); clearUnsaved()
+            applied = snapshot(Set(recipes[i].sections.keys))
         }
         save()
         onChange?()
@@ -661,11 +700,14 @@ public final class RecipeStore: ObservableObject {
         save()
     }
     public func delete(_ id: UUID) {
+        let wasActive = activeID == id
         recipes.removeAll { $0.id == id }
-        if activeID == id { activeID = nil; applied = [:]; clearUnsaved() }
+        if wasActive { activeID = nil; applied = [:] }
+        if displacedRecipeID == id { displacedRecipeID = nil }
         if pendingSwitch?.currentID == id || pendingSwitch?.candidateID == id { pendingSwitch = nil }
         save()
         onChange?()
+        if wasActive && !isReplacingSettings { afterReplacingSettings?() }
     }
     public func move(from: IndexSet, to: Int) {
         var r = recipes
@@ -690,7 +732,7 @@ public final class RecipeStore: ObservableObject {
         guard let candidate = autoApplyCandidate(connected: connected) else { return .none }
         guard let current = active else { return .switchNow(candidate.id) }
         let extra = draftSectionsOverwritten(by: candidate, leaving: current)
-        let parts = changedPartTitles() + extra.values.sorted()
+        let parts = extra.map(title(forPart:)).sorted()
         if parts.isEmpty { return .switchNow(candidate.id) }
         return .ask(PendingSwitch(candidateID: candidate.id, candidateName: candidate.name, currentID: current.id, currentName: current.name, parts: parts))
     }
@@ -714,18 +756,19 @@ public final class RecipeStore: ObservableObject {
         pendingSwitch = nil
         guard choice != .stay, let current = active, current.id == p.currentID, let candidate = recipe(p.candidateID) else { return }
         if choice == .saveThenSwitch {
-            let extra = Set(draftSectionsOverwritten(by: candidate, leaving: current).keys)
-            _ = save(current.id, including: extra)
-            if isModified(current.id) || !extra.isSubset(of: Set(active?.sections.keys.map { $0 } ?? [])) {
-                notice = "Could not save the current recipe. It is still active."
-                return
-            }
+            let extra = draftSectionsOverwritten(by: candidate, leaving: current)
+            if !extra.isEmpty, addParts?(extra) != true { return }
         }
         apply(p.candidateID, automatic: true)
     }
 
-    private func draftSectionsOverwritten(by candidate: Recipe, leaving current: Recipe) -> [String: String] {
-        additionalDraftSections?().filter { current.sections[$0.key] == nil && candidate.sections[$0.key] != nil } ?? [:]
+    /// Live settings that switching would replace and that no recipe holds: parts not added to the current recipe, and
+    /// differences found at launch that have not been answered yet.
+    private func draftSectionsOverwritten(by candidate: Recipe, leaving current: Recipe) -> Set<String> {
+        var parts: Set<String> = unaddedParts?() ?? []
+        parts = Set(parts.filter { current.sections[$0] == nil })
+        parts.formUnion(protectedStartupParts?() ?? [])
+        return Set(parts.filter { candidate.sections[$0] != nil })
     }
 
     /// Recipes ordered by how well they fit the connected gear (complete matches first).

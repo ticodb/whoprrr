@@ -96,7 +96,7 @@ struct LicenseQuickView: View {
                 Button("Try again") { Task { await license.renewIfDue(force: true) } }.buttonStyle(.brand)
             } else {
                 Text("This Mac is not activated yet.").font(Brand.body)
-                Button("Activate this Mac…") { Shared.showWindow() }.buttonStyle(.brand)
+                Button("Activate this Mac") { Shared.showWindow() }.buttonStyle(.brand)
             }
             Divider()
             Button("Quit Whoprrr") { NSApp.terminate(nil) }.buttonStyle(.plain).font(Brand.caption).foregroundStyle(.secondary)

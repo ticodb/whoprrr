@@ -268,9 +268,35 @@ final class AppModel: ObservableObject {
 
     func deletePreset(_ p: Preset) { try? store.delete(id: p.id); loadPresets() }
 
-    func apply(_ p: Preset) {
-        guard controlsEnabled, let t = target else { return }
-        busy = true; lastRestore = nil; lastPresetName = p.name
+    struct DisplayCheckpoint: Codable {
+        var identity: DisplayIdentity?
+        var values: [String: Int]
+    }
+
+    var displayCheckpoint: DisplayCheckpoint {
+        let values = states.compactMapValues { state -> Int? in
+            guard case .value(let value) = state else { return nil }
+            return value.current
+        }
+        return DisplayCheckpoint(identity: target?.identity,
+                                 values: Dictionary(uniqueKeysWithValues: values.map { ($0.key.key, $0.value) }))
+    }
+
+    func restoreDisplayCheckpoint(_ checkpoint: DisplayCheckpoint) -> Bool {
+        guard let identity = checkpoint.identity, let target, target.identity.matches(identity),
+              !checkpoint.values.isEmpty else { return false }
+        return applyPreset(Preset(name: "Previous display settings", identity: identity, valuesByKey: checkpoint.values),
+                           selectedName: nil)
+    }
+
+    @discardableResult
+    func apply(_ p: Preset) -> Bool {
+        applyPreset(p, selectedName: p.name)
+    }
+
+    private func applyPreset(_ p: Preset, selectedName: String?) -> Bool {
+        guard controlsEnabled, let t = target else { return false }
+        busy = true; lastRestore = nil; lastPresetName = selectedName
         Task {
             defer { busy = false }
             do {
@@ -280,6 +306,7 @@ final class AppModel: ObservableObject {
             } catch { status = "Preset not applied: \(error)" }
             await refreshStates()
         }
+        return true
     }
 
     func restoreLast() {

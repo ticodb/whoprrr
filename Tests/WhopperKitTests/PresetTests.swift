@@ -100,7 +100,7 @@ final class PresetTests: RecipeHarnessCase {
         XCTAssertEqual(groups(presets).builtIn.first?.changed, false)
     }
 
-    func testCombinedUpdateSavesAndUndoesThePresetAndRecipe() throws {
+    func testPresetUpdateAndUndoLeaveRecipeAutosaveIndependent() throws {
         let h = harness()
         let presets = library()
         let recipe = h.store.create(name: "Office", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
@@ -108,78 +108,20 @@ final class PresetTests: RecipeHarnessCase {
         let entry = try XCTUnwrap(groups(presets).inUse)
         h.audio.value = "tuned"
         h.bar.settingsDidChange()
-        XCTAssertTrue(h.bar.savePreset("Desk", in: "audio") {
-            guard let update = presets.update(entry, with: Data([2]), at: location, recipePart: "audio", recipes: h.store) else { return nil }
-            return { presets.undo(update, recipes: h.store, applyRecipe: false) }
-        })
-        XCTAssertEqual(h.bar.confirmation?.message, "Saved to preset Desk")
-        XCTAssertTrue(h.bar.changedSections.isEmpty)
-        XCTAssertEqual(h.store.recipe(recipe.id)?.sections["audio"], RecipeStore.sections(["audio": "tuned"])["audio"])
-        XCTAssertEqual(groups(presets).inUse?.data, Data([2]))
-        XCTAssertFalse(h.store.isModified(recipe.id))
-        h.bar.undoSave()
-        XCTAssertNil(h.bar.confirmation)
-        XCTAssertEqual(h.store.recipe(recipe.id)?.sections, recipe.sections)
-        XCTAssertEqual(h.audio.value, "tuned")
+        h.sched.advance(2)
         XCTAssertEqual(groups(presets).inUse, entry)
-        XCTAssertTrue(h.store.recipe(recipe.id)?.previous?.isNewer == true)
-    }
-
-    func testPresetOnlyUpdateLeavesAnUnrelatedDirtyRecipeAndTimesOut() throws {
-        let h = harness()
-        let presets = library()
-        let recipe = h.store.create(name: "Office", symbol: "house", includes: ["windows"], devices: [], autoApply: false)
-        h.windows.value = "tuned"
-        h.bar.settingsDidChange()
-        XCTAssertTrue(presets.saveNew("Desk", data: Data([1]), at: location))
-        let entry = try XCTUnwrap(groups(presets).inUse)
-        XCTAssertTrue(h.bar.savePreset("Desk", in: "audio") {
-            guard let update = presets.update(entry, with: Data([2]), at: location, recipePart: "audio", recipes: h.store) else { return nil }
-            return { presets.undo(update, recipes: h.store, applyRecipe: false) }
+        XCTAssertEqual(h.store.active?.sections, RecipeStore.sections(["audio": "tuned"]))
+        XCTAssertTrue(h.bar.savePreset("Desk") {
+            guard let update = presets.update(entry, with: Data([2]), at: location) else { return nil }
+            return { presets.undo(update) }
         })
         XCTAssertEqual(h.bar.confirmation?.message, "Saved to preset Desk")
-        XCTAssertEqual(h.bar.changedSections, ["windows"])
-        h.sched.advance(4)
-        XCTAssertNil(h.bar.confirmation)
-        XCTAssertTrue(h.store.isModified(recipe.id))
         XCTAssertEqual(groups(presets).inUse?.data, Data([2]))
-    }
-
-    func testUpdatingOneAudioPresetLeavesTheOtherAudioSectionUnsaved() throws {
-        let h = harness()
-        let presets = library()
-        h.audio.value = "flat/quiet"
-        func pair(_ data: Data) -> [String]? {
-            RecipeJSON.decode([String: String].self, from: data)?["v"]?.components(separatedBy: "/")
-        }
-        let mergeEQ: (Data, Data) -> Data? = { source, target in
-            guard let eq = pair(source)?.first, let effects = pair(target)?.last else { return nil }
-            return RecipeJSON.encode(["v": eq + "/" + effects])
-        }
-        h.bar.start(sections: [
-            SaveBarSection(id: "audio.eq", title: "Equalizer", recipePart: "audio",
-                           fingerprint: { pair($0)?.first.map { Data($0.utf8) } }, copy: mergeEQ),
-            SaveBarSection(id: "audio.outputfx", title: "System effects", recipePart: "audio",
-                           fingerprint: { pair($0)?.last.map { Data($0.utf8) } }),
-        ])
-        let recipe = h.store.create(name: "Office", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
-        XCTAssertTrue(presets.saveNew("Desk", data: Data([1]), at: location))
-        let entry = try XCTUnwrap(groups(presets).inUse)
-        h.audio.value = "bass/loud"
-        h.bar.settingsDidChange()
-        XCTAssertEqual(h.bar.changedTitles, ["Equalizer", "System effects"])
-
-        XCTAssertTrue(h.bar.savePreset("Desk", in: "audio.eq", copy: mergeEQ) {
-            guard let update = presets.update(entry, with: Data([2]), at: location, recipePart: "audio",
-                                              recipes: h.store, mergeRecipePart: mergeEQ) else { return nil }
-            return { presets.undo(update, recipes: h.store, applyRecipe: false) }
-        })
-        XCTAssertEqual(h.store.active?.sections, RecipeStore.sections(["audio": "bass/quiet"]))
-        XCTAssertEqual(h.bar.changedTitles, ["System effects"])
         h.bar.undoSave()
-        XCTAssertEqual(h.store.active?.sections, recipe.sections)
-        XCTAssertEqual(h.audio.value, "bass/loud")
-        XCTAssertEqual(h.bar.changedTitles, ["Equalizer", "System effects"])
+        XCTAssertEqual(groups(presets).inUse, entry)
+        XCTAssertEqual(h.store.active?.sections, RecipeStore.sections(["audio": "tuned"]))
+        XCTAssertEqual(h.store.active?.previous?.sections, recipe.sections)
+        XCTAssertEqual(h.bar.changedSections, ["audio"])
     }
 
     func testUpdatingADifferentRowKeepsTheRecipeUnsaved() throws {

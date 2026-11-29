@@ -1,5 +1,6 @@
 import SwiftUI
 import AudioCore
+import DisplayCore
 import WindowCore
 import ClipboardCore
 import InputCore
@@ -91,10 +92,25 @@ final class DisplaySurface: RecipeSurface {
     var recipeKey: String { "display" }
     var recipeTitle: String { "Display preset" }
     func captureRecipeData() -> Data? { model.lastPresetName.flatMap { RecipeJSON.encode(["preset": $0]) } }
+    func captureLiveRecipeData() -> Data? {
+        captureRecipeData() ?? RecipeJSON.encode(model.displayCheckpoint)
+    }
+
+    func canonicalRecipeData(_ data: Data) -> Data {
+        Self.isRecipeValue(data) ? data : Data()
+    }
+
+    nonisolated static func isRecipeValue(_ data: Data) -> Bool {
+        RecipeJSON.decode([String: String].self, from: data)?["preset"] != nil
+    }
+
     func applyRecipeData(_ data: Data) -> Bool {
-        guard let d = RecipeJSON.decode([String: String].self, from: data), let name = d["preset"] else { return false }
-        guard let p = model.presetsForSelected().first(where: { $0.name == name }) else { return false }
-        model.apply(p); return true
+        if let checkpoint = RecipeJSON.decode(AppModel.DisplayCheckpoint.self, from: data) {
+            return model.restoreDisplayCheckpoint(checkpoint)
+        }
+        guard let d = RecipeJSON.decode([String: String].self, from: data), let name = d["preset"],
+              let p = model.presetsForSelected().first(where: { $0.name == name }) else { return false }
+        return model.apply(p)
     }
 }
 
@@ -294,7 +310,11 @@ enum SaveBarSurfaces {
             SaveBarSection(id: "input", title: "Keys"),
             SaveBarSection(id: "windows", title: "Windows"),
             SaveBarSection(id: "clipboard", title: "Clipboard"),
-            SaveBarSection(id: "display", title: "Display preset"),
+            SaveBarSection(id: "display", title: "Display preset", isRecipeValue: DisplaySurface.isRecipeValue,
+                           hasCheckpointValue: { data in
+                               DisplaySurface.isRecipeValue(data) ||
+                                   RecipeJSON.decode(AppModel.DisplayCheckpoint.self, from: data)?.values.isEmpty == false
+                           }),
             SaveBarSection(id: "features", title: "Installed features"),
         ]
     }
@@ -316,37 +336,5 @@ enum SaveBarSurfaces {
                                               value: KeyPath<AudioSettings, Value>,
                                               write: @escaping (Value, inout AudioSettings) -> Void) -> SaveBarSection {
         audio(id, title, capture: { normalize($0[keyPath: value]) }, write: write)
-    }
-
-    static func mergePreset(_ surface: PresetSurface, from live: Data, into stored: Data,
-                            applying entry: PresetEntry? = nil) -> Data? {
-        guard surface.recipePart == "audio" else { return live }
-        guard let source = RecipeJSON.decode(AudioSettings.self, from: live),
-              var target = RecipeJSON.decode(AudioSettings.self, from: stored) else { return nil }
-        switch surface.key {
-        case "audio.eq":
-            if let device = surface.device { target.eq.profiles[device] = source.eq.profiles[device] }
-            else { target.eq.defaultProfile = source.eq.defaultProfile }
-            if entry == nil || entry.flatMap({ RecipeJSON.decode(SystemSoundPreset.self, from: $0.data) }) != nil {
-                target.mix = source.mix
-            }
-        case "audio.outputfx":
-            target.eq.dynamics = source.eq.dynamics
-            target.eq.plugins = source.eq.plugins
-        case "audio.mic":
-            let m = source.mic
-            target.mic.gainDB = m.gainDB
-            target.mic.highPassEnabled = m.highPassEnabled
-            target.mic.highPassHz = m.highPassHz
-            target.mic.eq = m.eq
-            target.mic.gate = m.gate
-            target.mic.compressor = m.compressor
-            target.mic.plugins = m.plugins
-        case "audio.routing":
-            target.inputPin = source.inputPin
-            target.keepAlive = source.keepAlive
-        default: return nil
-        }
-        return RecipeJSON.encode(target)
     }
 }

@@ -38,7 +38,7 @@ struct AboutView: View {
                             StatusChip(text: "Update available", tone: .warn)
                             Text("Whoprrr \(newer) is ready to install. You have \(AppInfo.shortVersionLine).").font(Brand.callout).fixedSize(horizontal: false, vertical: true)
                         }
-                        Button("Install Whoprrr \(newer)…") { updates.checkForUpdates() }.buttonStyle(.brand).disabled(!updates.canCheck)
+                        Button("Install Whoprrr \(newer)") { updates.checkForUpdates() }.buttonStyle(.brand).disabled(!updates.canCheck)
                     } else {
                         HStack(spacing: 8) {
                             StatusChip(text: "Up to date", tone: .good)

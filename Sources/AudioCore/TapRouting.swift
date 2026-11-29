@@ -55,8 +55,7 @@ final class TapRouting {
         failedApps = resolved.failed
 
         do {
-            let global = try Tap(CATapDescription(stereoGlobalTapButExcludeProcesses: resolved.exclusions),
-                                 name: "Whoprrr EQ tap", muted: muted)
+            let global = try Self.outputTap(excluding: resolved.exclusions, deviceUID: deviceUID, muted: muted)
             taps.insert(global, at: 0)
             let uids = taps.map(\.uid)
             let aggregate: [String: Any] = [
@@ -93,6 +92,19 @@ final class TapRouting {
             close()
             throw error
         }
+    }
+
+    /// Captures only sound heading to the output being equalized, so a notification sent to another output stays there
+    /// instead of being replayed here. Outputs whose first stream is not two float channels keep the tap of everything.
+    @available(macOS 14.2, *)
+    private static func outputTap(excluding: [AudioObjectID], deviceUID: String, muted: Bool) throws -> Tap {
+        if let tap = try? Tap(CATapDescription(excludingProcesses: excluding, deviceUID: deviceUID, stream: 0),
+                              name: "Whoprrr EQ tap", muted: muted) {
+            if tap.planar != nil { NSLog("Whoprrr EQ tap: this output only"); return tap }
+            AudioHardwareDestroyProcessTap(tap.objectID)
+        }
+        NSLog("Whoprrr EQ tap: all outputs (this output's format is not supported)")
+        return try Tap(CATapDescription(stereoGlobalTapButExcludeProcesses: excluding), name: "Whoprrr EQ tap", muted: muted)
     }
 
     private static func ownProcess() -> [AudioObjectID] {

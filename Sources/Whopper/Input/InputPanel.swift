@@ -30,7 +30,7 @@ struct InputPanel: View {
                 Menu {
                     ForEach(InputPresets.all) { p in Button(p.title) { c.apply(preset: p) } }
                     Divider()
-                    Button("Import from Karabiner…") { c.importKarabiner() }
+                    Button("Import from Karabiner") { c.importKarabiner() }
                 } label: { Text("Presets & import") }
                     .menuStyle(.button).buttonStyle(.brandQuiet).fixedSize()
                 Button("Add rule") { editing = Rule(trigger: .key(0), tap: .chord(Chord(0))) }.buttonStyle(.brand)
@@ -261,8 +261,8 @@ struct InputPanel: View {
                 }
             }
             Divider()
-            Button("Open an app…") { if let b = OutputEditor.chooseApp() { give(.openApp(b)) } }
-            Button("Key combo or something else…") { editing = Rule(name: title, trigger: trigger, tap: .chord(Chord(0))) }
+            Button("Open an app") { if let b = OutputEditor.chooseApp() { give(.openApp(b)) } }
+            Button("Key combo or something else") { editing = Rule(name: title, trigger: trigger, tap: .chord(Chord(0))) }
         }.menuStyle(.button).buttonStyle(.brandQuiet).fixedSize()
     }
 
@@ -385,7 +385,7 @@ struct RuleEditor: View {
                     ForEach(rule.scope.bundleIDs, id: \.self) { b in
                         HStack { Text(b).font(Brand.caption); Spacer(); Button { rule.scope.bundleIDs.removeAll { $0 == b } } label: { Image(systemName: "xmark.circle") }.buttonStyle(.plain) }
                     }
-                    Button("Add app…") { if let b = OutputEditor.chooseApp(), !rule.scope.bundleIDs.contains(b) { rule.scope.bundleIDs.append(b) } }.buttonStyle(.brandQuiet)
+                    Button("Add app") { if let b = OutputEditor.chooseApp(), !rule.scope.bundleIDs.contains(b) { rule.scope.bundleIDs.append(b) } }.buttonStyle(.brandQuiet)
                 }
                 DisclosureGroup("Layer") {
                     TextField("Only while this layer is on (optional)", text: Binding(get: { rule.layer ?? "" }, set: { rule.layer = $0.isEmpty ? nil : $0 })).textFieldStyle(.roundedBorder)

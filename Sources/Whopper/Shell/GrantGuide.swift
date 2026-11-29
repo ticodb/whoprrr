@@ -197,14 +197,14 @@ struct PermissionAssistantCard: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Click + below the list in System Settings, choose this copy of Whoprrr, then click Add. If an old entry won’t work, remove it with − first.")
                         Button("Show app in Finder", action: showFinder).buttonStyle(AssistantLinkStyle())
-                        if canRepair { Button("Try repairing this permission…", action: repair).buttonStyle(AssistantLinkStyle()) }
+                        if canRepair { Button("Try repairing this permission", action: repair).buttonStyle(AssistantLinkStyle()) }
                     }.font(Brand.caption).foregroundStyle(.secondary).padding(.top, 8)
                 }.font(Brand.caption).padding(.top, 10)
             } else if canRepair {
                 DisclosureGroup("Access still isn’t working?", isExpanded: $help) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Check Whoprrr’s switch in System Settings. If access still won’t work, repair this permission and try again.")
-                        Button("Repair \(grant.title)…", action: repair).buttonStyle(AssistantLinkStyle())
+                        Button("Repair \(grant.title)", action: repair).buttonStyle(AssistantLinkStyle())
                     }.font(Brand.caption).foregroundStyle(.secondary).padding(.top, 8)
                 }.font(Brand.caption).padding(.top, 10)
             }

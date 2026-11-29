@@ -190,13 +190,37 @@ final class AudioModel: ObservableObject {
     private var micRunning = true
     private let engineControl = DispatchQueue(label: "gg.tico.whopper.audio.control", qos: .userInitiated)
 
+    private var grantWatch = LateGrantWatch()
+    private var grantTimer: Timer?
+
+    /// While the equalizer runs without the System Audio Recording permission, look for it once a second.
+    private func watchForAudioGrant() {
+        _ = grantWatch.grantArrived(LivePermissionChecker().status(.systemAudio))
+        guard grantWatch.wasMissing, grantTimer == nil else { return }
+        grantTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.grantWatch.grantArrived(LivePermissionChecker().status(.systemAudio)) else { return }
+                self.stopWatchingForAudioGrant()
+                let engine = self.eqEngine
+                self.engineControl.async { engine.restartCapture() }
+            }
+        }
+    }
+
+    private func stopWatchingForAudioGrant() {
+        grantTimer?.invalidate()
+        grantTimer = nil
+    }
+
     private func applyEQ(_ s: OutputEQSettings, mix: MixSettings = MixSettings()) {
+        if s.enabled { watchForAudioGrant() } else { stopWatchingForAudioGrant() }
         eqRunning = true
         let engine = eqEngine
         engineControl.async { engine.apply(s, mix: mix) }
     }
 
     private func stopEQ() {
+        stopWatchingForAudioGrant()
         guard eqRunning else { return }
         eqRunning = false
         let engine = eqEngine

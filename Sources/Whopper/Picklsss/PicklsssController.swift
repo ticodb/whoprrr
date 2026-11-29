@@ -413,15 +413,15 @@ final class PicklsssController: ObservableObject {
     /// "Put back": the parts the take changed go back to how they were just before it, and the copy that was taken is removed.
     func putBack(_ n: ShelfNotice) {
         guard let t = state.take(for: n.picklsssId) else { return }
-        putBack(take: t)
-        dismissNotice(n.id)
+        if putBack(take: t) { dismissNotice(n.id) }
     }
 
-    func putBack(take t: TakeRecord) {
-        recipes.restore(t.before)
-        if let id = t.recipeID { recipes.delete(id) }
+    @discardableResult
+    func putBack(take t: TakeRecord) -> Bool {
+        guard recipes.restoreBeforeTake(t.before, removing: t.recipeID) else { return false }
         recipes.notice = "Put back: \(t.title) is off this Mac."
         save { s in if let i = s.takes.firstIndex(where: { $0.picklsssId == t.picklsssId }) { s.takes[i].before = [:]; s.takes[i].recipeID = nil } }
+        return true
     }
 
     /// An update is offered with the author's note and a before-and-after: a plain choice between yours and the new one.

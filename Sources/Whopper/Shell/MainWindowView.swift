@@ -34,12 +34,6 @@ struct MainWindowView: View {
                 Divider()
             }
             VStack(spacing: 0) {
-                if !saveBar.changedSections.isEmpty || saveBar.confirmation != nil {
-                    SaveBarArea()
-                        .padding(.horizontal, 28)
-                        .frame(maxWidth: 680, alignment: .leading)
-                        .padding(.top, 14)
-                }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         HandoverNotice()
@@ -55,7 +49,7 @@ struct MainWindowView: View {
                         } else { PageContent(page: nav.page) }
                     }
                     .padding(28)
-                    .frame(maxWidth: 680, alignment: .topLeading)
+                    .frame(maxWidth: inDrawer ? .infinity : 680, alignment: .topLeading)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 .overlay(alignment: .top) {

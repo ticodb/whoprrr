@@ -14,7 +14,6 @@ struct QuickView: View {
     @EnvironmentObject var clipboard: ClipboardController
     @EnvironmentObject var display: AppModel
     @EnvironmentObject var recipes: RecipeStore
-    @EnvironmentObject private var saveBar: SaveBarController
     @ObservedObject private var typingLanguage = Shared.typingLanguage
     @ObservedObject private var setup = SetupController.shared
     @ObservedObject private var updates = UpdateController.shared
@@ -46,6 +45,8 @@ struct QuickView: View {
         // The .window menu-bar style is translucent; without a mostly opaque base, whatever is behind the drawer shows
         // through the faint card and button tints and the small text loses contrast.
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.94))
+        .sheet(item: Binding(get: { recipes.pendingSwitch },
+                             set: { if $0 == nil { recipes.resolveSwitch(.stay) } })) { AutoSwitchSheet(pending: $0) }
         .onAppear { refreshPermissions(); windows.refreshTrust(); updates.lookQuietly() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }
     }
@@ -79,6 +80,7 @@ struct QuickView: View {
             LogoMark(size: 38).shadow(color: Brand.violetDeep.opacity(0.35), radius: 4, y: 2)
             Wordmark(size: 24)
             Spacer()
+            RecipeSaveMark()
         }
     }
 
@@ -114,12 +116,9 @@ struct QuickView: View {
         var value = "Pick one to set everything up at once"
         if let a = active {
             let g = a.gear(connected: connected)
-            if !saveBar.changedSections.isEmpty { value = "Unsaved changes · " + saveBar.changedTitles.joined(separator: ", ") }
-            else if a.devices.isEmpty { value = "Not tied to gear" }
+            if a.devices.isEmpty { value = "Not tied to gear" }
             else if g.missing.isEmpty { value = "All gear connected" }
             else { value = "\(g.present.count) of \(a.devices.count) pieces of gear connected" }
-        } else if !saveBar.changedSections.isEmpty {
-            value = "Unsaved changes · " + saveBar.changedTitles.joined(separator: ", ")
         } else if recipes.recipes.isEmpty { value = "Save your setup for this gear" }
         return VStack(alignment: .leading, spacing: 6) {
             QuickRow(symbol: active?.symbol ?? "fork.knife", title: active?.name ?? "Recipe", value: value, opens: .recipes) {
@@ -129,8 +128,8 @@ struct QuickView: View {
                             Button { recipes.apply(r.id) } label: { Label(r.name, systemImage: r.id == active?.id ? "checkmark" : r.symbol) }
                         }
                         Divider()
-                        Button("New recipe from this setup…") { Shared.nav.newRecipeRequested = true; Shared.openSection(.recipes) }
-                        Button("Manage recipes…") { Shared.openSection(.recipes) }
+                        Button("New recipe from this setup") { Shared.nav.newRecipeRequested = true; Shared.openSection(.recipes) }
+                        Button("Manage recipes") { Shared.openSection(.recipes) }
                     } label: { Text("Switch") }.menuStyle(.button).buttonStyle(.brandQuiet).fixedSize()
                 }
             }
