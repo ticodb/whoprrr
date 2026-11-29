@@ -32,20 +32,58 @@ final class PanelPlacementTests: XCTestCase {
         XCTAssertEqual(f.minX, d.maxX + 8)
     }
 
-    func testReusedDrawerFitsOverviewEvenWhenItsContentHasNotChanged() {
-        let large = CGRect(x: 120, y: 20, width: 720, height: 720)
-        let overview = CGSize(width: 400, height: 320)
-        let fitted = PanelPlacement.drawerFrame(current: large, size: overview, visible: nil)
-        XCTAssertEqual(fitted, CGRect(x: 280, y: 420, width: 400, height: 320))
-        XCTAssertNil(PanelPlacement.drawerFrame(current: fitted!, size: overview, visible: nil))
+    func testDrawerGrowsLeftAndDownAndReturnsToOriginalFrame() throws {
+        let overview = CGRect(x: 3000, y: 900, width: 400, height: 480)
+        let corner = CGPoint(x: overview.maxX, y: overview.maxY)
+        let section = try XCTUnwrap(PanelPlacement.drawerFrame(current: overview, size: CGSize(width: 720, height: 720), anchoredAt: corner))
+        XCTAssertEqual(section, CGRect(x: 2680, y: 660, width: 720, height: 720))
+        XCTAssertEqual(PanelPlacement.drawerFrame(current: section, size: overview.size, anchoredAt: corner), overview)
+        XCTAssertNil(PanelPlacement.drawerFrame(current: overview, size: overview.size, anchoredAt: corner))
     }
 
-    func testDrawerFitStaysOnItsScreenAndIgnoresEmptyLayout() {
-        let old = CGRect(x: -410, y: 100, width: 400, height: 320)
-        let screen = CGRect(x: -1000, y: 0, width: 1000, height: 800)
-        let size = CGSize(width: 720, height: 400)
-        XCTAssertEqual(PanelPlacement.drawerFrame(current: old, size: size, visible: screen),
-                       CGRect(x: -720, y: 20, width: 720, height: 400))
-        XCTAssertNil(PanelPlacement.drawerFrame(current: old, size: .zero, visible: screen))
+    func testDrawerFitCorrectsMovesEvenWhenItsContentHasNotChanged() {
+        let target = CGRect(x: -1100, y: -630, width: 720, height: 720)
+        let corner = CGPoint(x: target.maxX, y: target.maxY)
+        let moved = target.offsetBy(dx: -160, dy: 12)
+        XCTAssertEqual(PanelPlacement.drawerFrame(current: moved, size: target.size, anchoredAt: corner), target)
+        XCTAssertNil(PanelPlacement.drawerFrame(current: moved, size: .zero, anchoredAt: corner))
+    }
+
+    func testMainWindowUsesDrawerCornerNearRightEdge() {
+        let corner = CGPoint(x: drawer.maxX, y: drawer.maxY)
+        let frame = PanelPlacement.frame(anchoredAt: corner, size: CGSize(width: 940, height: 700), visible: screen)
+        XCTAssertEqual(frame, CGRect(x: 2460, y: 680, width: 940, height: 700))
+    }
+
+    func testMainWindowUsesTheSecondaryScreenWithNegativeOrigin() {
+        let secondary = CGRect(x: -1920, y: -360, width: 1920, height: 1050)
+        let corner = CGPoint(x: -80, y: 670)
+        let frame = PanelPlacement.frame(anchoredAt: corner, size: CGSize(width: 940, height: 700), visible: secondary)
+        XCTAssertEqual(frame, CGRect(x: -1020, y: -30, width: 940, height: 700))
+    }
+
+    func testMainWindowShiftsOnlyAsNeededWhenThereIsTooLittleRoomFromTheCorner() {
+        let visible = CGRect(x: 0, y: 0, width: 1200, height: 780)
+        let size = CGSize(width: 940, height: 700)
+        XCTAssertEqual(PanelPlacement.frame(anchoredAt: CGPoint(x: 750, y: 760), size: size, visible: visible),
+                       CGRect(x: 0, y: 60, width: 940, height: 700))
+        XCTAssertEqual(PanelPlacement.frame(anchoredAt: CGPoint(x: 1150, y: 600), size: size, visible: visible),
+                       CGRect(x: 210, y: 0, width: 940, height: 700))
+    }
+
+    func testMainWindowLargerThanItsScreenFitsTheVisibleFrame() {
+        let visible = CGRect(x: -1280, y: 40, width: 1280, height: 780)
+        let corner = CGPoint(x: -30, y: 840)
+        let frame = PanelPlacement.frame(anchoredAt: corner, size: CGSize(width: 1600, height: 1000), visible: visible)
+        XCTAssertEqual(frame, visible)
+    }
+
+    func testMenuIconNearMiddleKeepsBothWindowsAwayFromTheScreenEdges() throws {
+        let overview = CGRect(x: 1540, y: 1060, width: 400, height: 320)
+        let corner = CGPoint(x: overview.maxX, y: overview.maxY)
+        let section = try XCTUnwrap(PanelPlacement.drawerFrame(current: overview, size: CGSize(width: 720, height: 720), anchoredAt: corner))
+        XCTAssertEqual(section, CGRect(x: 1220, y: 660, width: 720, height: 720))
+        XCTAssertEqual(PanelPlacement.frame(anchoredAt: corner, size: CGSize(width: 940, height: 700), visible: screen),
+                       CGRect(x: 1000, y: 680, width: 940, height: 700))
     }
 }

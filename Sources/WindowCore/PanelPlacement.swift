@@ -1,7 +1,6 @@
 import CoreGraphics
 
-/// Where the main window goes when it is opened from the menu-bar drawer: beside it, top edges aligned, never off screen.
-/// Coordinates are AppKit's (origin bottom-left).
+/// Window frames in AppKit coordinates (origin bottom-left).
 public enum PanelPlacement {
     public static func frame(beside drawer: CGRect, size: CGSize, visible: CGRect, gap: CGFloat = 8) -> CGRect {
         let w = min(size.width, visible.width)
@@ -18,14 +17,22 @@ public enum PanelPlacement {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
-    /// The frame for the current drawer content, including any window chrome.
-    public static func drawerFrame(current: CGRect, size: CGSize, visible: CGRect?) -> CGRect? {
-        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
-              abs(current.width - size.width) > 1 || abs(current.height - size.height) > 1 else { return nil }
-        var x = current.midX - size.width / 2
-        if let visible {
-            x = max(visible.minX, min(x, visible.maxX - size.width))
-        }
-        return CGRect(x: x, y: current.maxY - size.height, width: size.width, height: size.height)
+    /// Keep the requested size when it fits the screen, shifting the corner only as far as needed.
+    public static func frame(anchoredAt topRight: CGPoint, size: CGSize, visible: CGRect) -> CGRect {
+        let width = min(size.width, visible.width)
+        let height = min(size.height, visible.height)
+        let x = max(visible.minX, min(topRight.x, visible.maxX) - width)
+        let y = max(visible.minY, min(topRight.y, visible.maxY) - height)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    /// Match the drawer's content, including window chrome, while preserving its opening corner.
+    public static func drawerFrame(current: CGRect, size: CGSize, anchoredAt topRight: CGPoint) -> CGRect? {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
+        // AppKit can round the fitted frame to pixels. Ignore subpixel differences on each edge.
+        let target = CGRect(x: topRight.x - size.width, y: topRight.y - size.height, width: size.width, height: size.height)
+        guard abs(current.minX - target.minX) > 0.5 || abs(current.minY - target.minY) > 0.5 ||
+              abs(current.maxX - target.maxX) > 0.5 || abs(current.maxY - target.maxY) > 0.5 else { return nil }
+        return target
     }
 }

@@ -7,6 +7,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - Edit or delete a recipe from its header. Update gear appears when a newly connected device can be added.
 - Share a recipe or section from one menu, publicly on Picklsss or as a file.
 - User-started dialogs bring the main window forward. Overview in a menu-bar section opens that section in the main window and returns the drawer to its overview.
+- Menu-bar sections grow from the drawer’s top-right corner. The main window opens at that same corner and shifts only as needed to fit on the same display.
 - Single-section shelf cards leave out gear tags. Open the setup to see the models it was made for. The detail and review show what this Mac needs and explain device differences or lines that stay off.
 
 - Microphone input is on the Microphone page when that feature is installed. Audio lists Bluetooth speakers and devices that already have keep-awake on. Copying either setting leaves the other alone.

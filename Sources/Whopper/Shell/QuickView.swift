@@ -310,19 +310,41 @@ struct DrawerWindowReader: NSViewRepresentable {
     func updateNSView(_ nsView: Reader, context: Context) { nsView.requestFit() }
 
     final class Reader: NSView {
+        struct OpeningPlacement {
+            let topRight: NSPoint
+            let screen: NSScreen?
+        }
+
+        private var opening: OpeningPlacement?
         private var fitQueued = false
+        private var applyingFrame = false
+
+        func captureOpeningPlacement() -> OpeningPlacement? {
+            guard let window, window.isVisible else {
+                opening = nil
+                return nil
+            }
+            if let opening { return opening }
+            let frame = window.frame
+            let placement = OpeningPlacement(topRight: NSPoint(x: frame.maxX, y: frame.maxY), screen: window.screen)
+            opening = placement
+            return placement
+        }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             super.viewWillMove(toWindow: newWindow)
             NotificationCenter.default.removeObserver(self)
-            if let window, Shared.drawerWindow === window { Shared.drawerWindow = nil }
+            if Shared.drawerReader === self { Shared.drawerReader = nil }
+            opening = nil
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
-            Shared.drawerWindow = window
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
+            Shared.drawerReader = self
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
+                         NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification,
+                         NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
                 NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)), name: name, object: window)
             }
             requestFit()
@@ -333,7 +355,11 @@ struct DrawerWindowReader: NSViewRepresentable {
             requestFit()
         }
 
-        @objc private func windowChanged(_ notification: Notification) { requestFit() }
+        @objc private func windowChanged(_ notification: Notification) {
+            guard !applyingFrame else { return }
+            if notification.name == NSWindow.willCloseNotification || window?.isVisible == false { opening = nil }
+            requestFit()
+        }
 
         func requestFit() {
             guard !fitQueued else { return }
@@ -342,8 +368,25 @@ struct DrawerWindowReader: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 fitQueued = false
-                guard let window, Shared.drawerWindow === window, bounds.width > 0, bounds.height > 0 else { return }
-                Shared.fitDrawer(to: bounds.size)
+                fit()
+            }
+        }
+
+        private func fit() {
+            guard let window, Shared.drawerReader === self, bounds.width > 0, bounds.height > 0 else { return }
+            let current = window.frame
+            let topRight = captureOpeningPlacement()?.topRight ?? NSPoint(x: current.maxX, y: current.maxY)
+            let size = window.frameRect(forContentRect: NSRect(origin: .zero, size: bounds.size)).size
+            guard let frame = PanelPlacement.drawerFrame(current: current, size: size, anchoredAt: topRight) else { return }
+            // A move-only correction avoids another resize that would make MenuBarExtra position itself again.
+            applyingFrame = true
+            defer { applyingFrame = false }
+            if current.size == frame.size {
+                window.setFrameOrigin(frame.origin)
+            } else {
+                window.setFrame(frame, display: window.isVisible)
+                // Catch a synchronous native reposition during setFrame with one move-only follow-up.
+                if window.frame.size == frame.size && window.frame.origin != frame.origin { requestFit() }
             }
         }
     }
