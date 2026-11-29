@@ -75,6 +75,14 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(groups.count, 3)
     }
 
+    func testASilentRouteIsKeptAndOnlyAPlayingHeldAppCanFailIt() {
+        XCTAssertEqual(MixerReadiness(rendered: true, deadlinePassed: true, adjustedAppPlaying: true), .ready)
+        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: false, adjustedAppPlaying: true), .wait)
+        // Trial 4 tore the equalizer down here, with nothing playing.
+        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: true, adjustedAppPlaying: false), .idle)
+        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: true, adjustedAppPlaying: true), .failed)
+    }
+
     func testALevelSavedForSystemSoundsIsDropped() throws {
         let saved = Data(#"{"gg.tico.whopper.system-sounds":{"volume":0.2,"muted":false,"name":"System sounds"},"org.music":{"volume":0.5,"muted":false,"name":"Music"}}"#.utf8)
         let mix = try JSONDecoder().decode(MixSettings.self, from: saved)

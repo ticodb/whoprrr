@@ -561,7 +561,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             chain = c
             appliedSettings = s
             reportFailures(failures)
-            readyDeadline = .now() + .milliseconds(500)
+            readyDeadline = .now() + .milliseconds(1500)
             startMeter()
         } catch {
             rack.clear()
@@ -574,17 +574,31 @@ public final class OutputEQEngine: @unchecked Sendable {
         let t = DispatchSource.makeTimerSource(queue: work)
         t.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(50))
         var ticks = 0
+        var saidIdle = false
         t.setEventHandler { [weak self] in
             guard let self, let c = self.chain else { return }
             if c.layoutFailed { self.reconcile(); return }
             if let deadline = self.readyDeadline {
-                if c.renderedAt != 0, !c.suspended, self.fadeDeadline == nil {
+                let mix = self.configuration().1
+                switch MixerReadiness(rendered: c.renderedAt != 0 && !c.suspended && self.fadeDeadline == nil,
+                                      deadlinePassed: .now() >= deadline,
+                                      adjustedAppPlaying: self.liveApps.contains { $0.isPlaying && mix.apps[$0.id] != nil }) {
+                case .ready:
                     self.currentTrace?.log("rendering", reason: "first IO", kind: c.kind, gapStart: self.gapStart, at: c.renderedAt)
                     self.gapStart = nil
                     self.readyDeadline = nil
                     if c.muted { self.checkHolds(rendering: true) }
                     self.onState?(.running(device: self.currentTrace?.device ?? "unknown", muted: c.muted))
-                } else if .now() >= deadline {
+                case .wait: break
+                case .idle:
+                    // Keep the route and keep looking; a turned-down app that starts now gets a fresh deadline.
+                    self.readyDeadline = .now() + .milliseconds(1500)
+                    if !saidIdle {
+                        saidIdle = true
+                        self.currentTrace?.log("idle", reason: "nothing to play yet", kind: c.kind, gapStart: self.gapStart)
+                        self.onState?(.running(device: self.currentTrace?.device ?? "unknown", muted: c.muted))
+                    }
+                case .failed:
                     self.reconcile(startTimedOut: true)
                     return
                 }

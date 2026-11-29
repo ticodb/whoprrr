@@ -55,6 +55,18 @@ struct MixerFallback: Equatable {
     }
 }
 
+/// Whether a newly built route has proved itself. A tapped route can sit idle, with no IO at all, until something plays,
+/// so silence is only a failure when an app being held down is playing and still nothing comes through.
+enum MixerReadiness: Equatable {
+    case ready, wait, idle, failed
+
+    init(rendered: Bool, deadlinePassed: Bool, adjustedAppPlaying: Bool) {
+        if rendered { self = .ready }
+        else if !deadlinePassed { self = .wait }
+        else { self = adjustedAppPlaying ? .failed : .idle }
+    }
+}
+
 struct MixerHoldWindow {
     enum Action: Equatable { case wait, release, expire }
 
