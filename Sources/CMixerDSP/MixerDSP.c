@@ -43,6 +43,7 @@ struct WhoprrrMixer {
     uint32_t count;
     uint32_t inputBuffers;
     uint32_t rampFrames;
+    _Atomic(float) sharedCeiling;
     _Atomic(float) masterTarget;
     _Atomic(float) peak;
     _Atomic(float) outputPeak;
@@ -61,6 +62,7 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     mixer->count = count;
     mixer->inputBuffers = inputBuffers;
     mixer->rampFrames = rampFrames;
+    atomic_init(&mixer->sharedCeiling, 1);
     atomic_init(&mixer->masterTarget, 1);
     atomic_init(&mixer->peak, 0);
     atomic_init(&mixer->outputPeak, 0);
@@ -83,6 +85,14 @@ void whoprrr_mixer_destroy(WhoprrrMixer *mixer) { free(mixer); }
 
 void whoprrr_mixer_set_gain(WhoprrrMixer *mixer, uint32_t index, float gain) {
     if (index < mixer->count) atomic_store_explicit(&mixer->channels[index].target, gain, memory_order_relaxed);
+}
+
+void whoprrr_mixer_set_shared_ceiling(WhoprrrMixer *mixer, float gain) {
+    atomic_store_explicit(&mixer->sharedCeiling, gain, memory_order_relaxed);
+}
+
+float whoprrr_mixer_shared_ceiling(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->sharedCeiling, memory_order_relaxed);
 }
 
 void whoprrr_mixer_fade_out(WhoprrrMixer *mixer) {

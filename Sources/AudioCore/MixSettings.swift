@@ -20,6 +20,11 @@ public struct MixSettings: Codable, Equatable, Sendable {
     public private(set) var apps: [String: Adjustment] = [:]
     public init() {}
 
+    /// A saved mute or 0% level only applies to audio we can attribute to that app.
+    var unidentifiedGainCeiling: Float {
+        apps.values.lazy.map(\.gain).filter { $0 > 0 }.min() ?? 1
+    }
+
     public mutating func set(_ bundleID: String, volume: Double, muted: Bool, name: String) {
         // A level saved for system sounds by an earlier version is dropped: they only follow the system volume.
         guard bundleID != MixApp.systemID else { apps[bundleID] = nil; return }

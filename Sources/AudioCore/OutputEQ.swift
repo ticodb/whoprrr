@@ -46,6 +46,7 @@ final class TapChain {
     private var didRender = false // IO thread only
     private let trace: MixerTrace
     private let sharedGain: Float
+    private let limitsSharedAudio: Bool
     var layoutFailed: Bool { whoprrr_mixer_layout_failed(mixer) }
     private var aggregateID: AudioObjectID { routing.aggregateID }
     private var procID: AudioDeviceIOProcID?
@@ -88,6 +89,7 @@ final class TapChain {
 
         routing = try TapRouting(deviceUID: deviceUID, muted: muted, plan: plan, mix: mix,
                                  trace: trace, reason: reason, gapStart: gapStart)
+        limitsSharedAudio = muted && routing.appIDs.isEmpty
         let rampFrames = UInt32(max(1, sampleRate * 0.020))
         let streams = routing.streams
         guard let mixer = whoprrr_mixer_create(streams, UInt32(streams.count), routing.inputBufferCount, rampFrames, fadeIn) else {
@@ -95,6 +97,7 @@ final class TapChain {
             throw BuildError.mixerMemory
         }
         self.mixer = mixer
+        if limitsSharedAudio { whoprrr_mixer_set_shared_ceiling(mixer, mix.unidentifiedGainCeiling) }
         scratchL = .allocate(capacity: capacity); scratchR = .allocate(capacity: capacity)
     }
 
@@ -120,9 +123,11 @@ final class TapChain {
             rack.process(left: scratchL, right: scratchR, frames: frames)
             dynamics.process(left: scratchL, right: scratchR, frames: frames)
             whoprrr_mixer_finish(mixer, scratchL, scratchR, UInt32(frames))
-            // Apply the fallback ceiling after effects, including compressor makeup gain.
-            if sharedGain < 1 {
-                for i in 0..<frames { scratchL[i] *= sharedGain; scratchR[i] *= sharedGain }
+            // Keep the fallback ceiling after effects. A route with only a shared
+            // tap can use a lower ceiling without turning down dedicated app streams.
+            let outputGain = limitsSharedAudio ? min(sharedGain, whoprrr_mixer_shared_ceiling(mixer)) : sharedGain
+            if outputGain < 1 {
+                for i in 0..<frames { scratchL[i] *= outputGain; scratchR[i] *= outputGain }
             }
             if hasInput { whoprrr_mixer_measure_output(mixer, scratchL, scratchR, UInt32(frames)) }
         }
@@ -155,6 +160,7 @@ final class TapChain {
     func takeOutputPeak() -> Float { whoprrr_mixer_take_output_peak(mixer) }
 
     func updateGains(_ mix: MixSettings) {
+        if limitsSharedAudio { whoprrr_mixer_set_shared_ceiling(mixer, mix.unidentifiedGainCeiling) }
         for (i, id) in routing.appIDs.enumerated() {
             whoprrr_mixer_set_gain(mixer, UInt32(i + 1), mix.apps[id]?.gain ?? 1)
         }

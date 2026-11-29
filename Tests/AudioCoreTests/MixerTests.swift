@@ -36,6 +36,19 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(decoded.apps["b"]?.volume, 0)
     }
 
+    func testUnidentifiedAudioCeilingIgnoresSavedMutesAndZeroLevels() {
+        var mix = MixSettings()
+        mix.set("mute", volume: 0.05, muted: true, name: "Muted")
+        mix.set("zero", volume: 0, muted: false, name: "Zero")
+        XCTAssertEqual(mix.unidentifiedGainCeiling, 1)
+
+        mix.set("quiet", volume: 0.16, muted: false, name: "Quiet")
+        mix.set("louder", volume: 0.40, muted: false, name: "Louder")
+        XCTAssertEqual(mix.unidentifiedGainCeiling, 0.16)
+        mix.reset("quiet")
+        XCTAssertEqual(mix.unidentifiedGainCeiling, 0.40)
+    }
+
     func testEncodedOrderDoesNotDependOnTheOrderOfAdjustments() throws {
         func mix(_ ids: [String]) -> MixSettings {
             var result = MixSettings()

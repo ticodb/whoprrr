@@ -30,6 +30,8 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
                                   uint32_t rampFrames, bool fadeIn);
 void whoprrr_mixer_destroy(WhoprrrMixer *mixer);
 void whoprrr_mixer_set_gain(WhoprrrMixer *mixer, uint32_t index, float gain);
+void whoprrr_mixer_set_shared_ceiling(WhoprrrMixer *mixer, float gain);
+float whoprrr_mixer_shared_ceiling(const WhoprrrMixer *mixer);
 void whoprrr_mixer_fade_out(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_faded_out(const WhoprrrMixer *mixer);
 bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer);

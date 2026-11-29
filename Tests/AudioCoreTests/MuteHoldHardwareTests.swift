@@ -131,4 +131,66 @@ final class MuteHoldHardwareTests: XCTestCase {
         assertQuiet(peaks.stop(), "playback starting on an idle route")
         route.stop(reason: "hardware test")
     }
+
+    func testUnidentifiedAudioOnASharedOnlyRoute() throws {
+        var mix = MixSettings()
+        mix.set("tone", volume: Double(gain), muted: false, name: "Tone")
+        mix.set("closed-mute", volume: 0.8, muted: true, name: "Closed mute")
+        mix.set("closed-zero", volume: 0, muted: false, name: "Closed zero")
+        let rate = try XCTUnwrap(HAL.get(deviceID, kAudioDevicePropertyNominalSampleRate, Double(0)))
+        XCTAssertEqual(rate, 48000, "audioprobe generates its reference tone at 48 kHz")
+        var dynamics = OutputDynamicsSettings()
+        dynamics.compressor.enabled = true
+        dynamics.compressor.thresholdDB = 0
+        dynamics.compressor.makeupDB = 6
+        dynamics.limiterEnabled = true
+        dynamics.ceilingDB = -18
+        let trace = MixerTrace(device: "loopback", rate: rate, mix: mix)
+        // Keep the source in the shared tap to isolate the interval before it can be attributed.
+        let route = try TapChain(deviceUID: uid, sampleRate: rate, muted: true, renders: true, profile: .flat,
+                                 dynamics: dynamics, mix: mix, trace: trace, reason: "hardware test", gapStart: nil)
+        try route.start()
+        defer { route.stop(reason: "hardware test") }
+
+        func play() throws -> (loopback: Float, rendered: Float) {
+            let probe = Process()
+            probe.executableURL = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("audioprobe")
+            probe.arguments = ["tone", uid, "0.12", "0.22"]
+            probe.standardOutput = FileHandle.nullDevice
+            _ = route.takeOutputPeak()
+            peaks.start()
+            try probe.run()
+            probe.waitUntilExit()
+            XCTAssertEqual(probe.terminationStatus, 0)
+            wait(0.04)
+            return (try XCTUnwrap(peaks.stop().max()), route.takeOutputPeak())
+        }
+
+        // The makeup takes the 0.1 tone above the limiter ceiling. A pre-effects
+        // gain would keep it below the limiter and produce a louder result.
+        let wetPeak = Float(pow(10.0, dynamics.ceilingDB / 20))
+        let expected = wetPeak * gain
+        let tolerance: Float = 0.003
+        let rounds = 96
+        var loopbackOver = 0, rendererOver = 0, missingOutput = 0
+        var highestLoopback: Float = 0, highestRenderer: Float = 0
+        for _ in 0..<rounds {
+            let measurement = try play()
+            if measurement.loopback > expected + tolerance { loopbackOver += 1 }
+            if measurement.rendered > expected + tolerance { rendererOver += 1 }
+            if measurement.loopback < expected - tolerance || measurement.rendered < expected - tolerance { missingOutput += 1 }
+            highestLoopback = max(highestLoopback, measurement.loopback)
+            highestRenderer = max(highestRenderer, measurement.rendered)
+        }
+        print("SHARED: \(loopbackOver)/\(rounds) loopback starts over level (peak \(highestLoopback)), \(rendererOver)/\(rounds) over renderer level (peak \(highestRenderer)), \(missingOutput) below level")
+        XCTAssertEqual(loopbackOver, 0)
+        XCTAssertEqual(rendererOver, 0)
+        XCTAssertEqual(missingOutput, 0)
+
+        mix.reset("tone")
+        route.updateGains(mix)
+        let control = try play()
+        XCTAssertEqual(control.loopback, wetPeak, accuracy: tolerance)
+        XCTAssertEqual(control.rendered, wetPeak, accuracy: tolerance)
+    }
 }

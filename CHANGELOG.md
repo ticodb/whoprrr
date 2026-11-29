@@ -4,12 +4,15 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+### Fixed
+- When the mixer captures playback through only a shared tap, it caps gain after effects at the lowest positive saved app level. This reduces bursts from new audio the mixer has yet to identify. Saved mutes and 0% levels are excluded from this shared ceiling.
+
 ## 0.9.0 beta 12: quiet stays quiet
 
 Released 2026-11-29.
 
 ### Fixed
-- **Sudden loud playback.** An app turned down in the mixer no longer jumps to full volume for a moment when another app or browser tab opens or closes audio. Beta 11 said this was fixed; it was not. Expect a brief dip instead.
+- **Sudden loud playback.** The mixer added temporary mute holds for adjusted apps during route changes. A hold can be unconfirmed, and a new route can start before every adjusted stream is covered. Brief dips and full-volume bursts are still possible.
 
 ### Beta notes
 - Quitting or updating Whoprrr returns apps to their own full volume. Pause playback before you update.
