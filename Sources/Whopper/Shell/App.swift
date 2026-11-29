@@ -32,40 +32,24 @@ enum Shared {
             .environmentObject(clipboard).environmentObject(input).environmentObject(nav).environmentObject(recipes).environmentObject(saveBar).environmentObject(presets)
     }
 
-    /// The window that hosts the menu-bar drawer (set by the drawer's own view).
-    weak static var drawerWindow: NSWindow?
+    weak static var drawerReader: DrawerWindowReader.Reader?
+    private static var drawerWindow: NSWindow? { drawerReader?.window }
 
-    /// Keeps the drawer's window the size of its content, with the same top edge and centre.
-    static func fitDrawer(to content: CGSize) {
-        guard let w = drawerWindow, w !== window else { return }
-        let size = w.frameRect(forContentRect: NSRect(origin: .zero, size: content)).size
-        guard let frame = PanelPlacement.drawerFrame(current: w.frame, size: size, visible: w.screen?.visibleFrame) else { return }
-        w.setFrame(frame, display: w.isVisible)
-    }
-
-    /// The drawer's frame if it is open right now.
-    private static func drawerFrame() -> NSRect? {
-        guard let w = drawerWindow, w.isVisible, w !== window else { return nil }
-        return w.frame
-    }
-
-    /// The main window: sidebar of features and a page for each. When it is opened from the menu-bar drawer it appears right beside
-    /// the drawer (top edges aligned); otherwise it comes back where you left it. While it is open Whoprrr shows in the Dock and
-    /// ⌘-Tab, and goes back to menu-bar only when it closes.
-    /// `activate: false` puts the window on screen without taking focus from the app the person is typing in,
-    /// so no keystroke meant for another app can press a button here.
     static var windowIsKey: Bool { window?.isKeyWindow == true && NSApp.isActive }
 
     static func openSection(_ page: AppPage) {
-        guard drawerWindow?.isVisible == true else { showWindow(page: page); return }
+        // Capture the corner before SwiftUI changes the drawer's content and frame.
+        guard drawerReader?.captureOpeningPlacement() != nil else { showWindow(page: page); return }
         nav.openDrawerSection(page)
     }
 
+    /// Use the drawer's opening corner when it is on screen. Otherwise use the window's saved placement.
+    /// `activate: false` shows the window without taking keyboard focus.
     static func showWindow(page: AppPage? = nil, activate: Bool = true) {
         if SetupController.shared.hasPermissionAssistant { SetupController.shared.showPermissionAssistant(); return }
+        let drawer = drawerReader?.captureOpeningPlacement()
         SetupController.shared.refreshGrants()
         SetupController.shared.reconcileSetupGrants()
-        let drawer = drawerFrame()          // read before activating: activating can close the drawer
         let wasVisible = window?.isVisible == true
         let movesSpace = wasVisible && window?.isOnActiveSpace == false
         if activate || drawer != nil {
@@ -99,12 +83,12 @@ enum Shared {
             if !w.setFrameUsingName("WhoprrrMainWindow") { w.center() }
             window = w
         }
-        if (!wasVisible || movesSpace), let drawer,
-           let screen = NSScreen.screens.first(where: { $0.frame.intersects(drawer) }) ?? NSScreen.main {
-            w.setFrame(PanelPlacement.frame(beside: drawer, size: w.frame.size, visible: screen.visibleFrame), display: true)
+        if activate, w.isMiniaturized { w.deminiaturize(nil) }
+        if let drawer, let screen = drawer.screen ?? NSScreen.main {
+            let frame = PanelPlacement.frame(anchoredAt: drawer.topRight, size: w.frame.size, visible: screen.visibleFrame)
+            if w.frame != frame { w.setFrame(frame, display: true) }
         }
         if activate {
-            if w.isMiniaturized { w.deminiaturize(nil) }
             w.orderFrontRegardless()
             NSApp.activate(ignoringOtherApps: true)
             w.makeKeyAndOrderFront(nil)
@@ -145,8 +129,9 @@ enum Shared {
 
     /// Hide the originating surface without closing it or changing its selected page.
     static func beginPermissionGuide() -> NSRect? {
-        let previous = drawerFrame() ?? (window?.isVisible == true ? window?.frame : nil)
-        if !permissionGuideActive { permissionReturnToDrawer = drawerFrame() != nil }
+        let drawer = drawerWindow.flatMap { $0.isVisible ? $0.frame : nil }
+        let previous = drawer ?? (window?.isVisible == true ? window?.frame : nil)
+        if !permissionGuideActive { permissionReturnToDrawer = drawer != nil }
         permissionGuideActive = true
         nav.drawerOpen = false
         drawerWindow?.orderOut(nil)
