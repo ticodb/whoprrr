@@ -4,6 +4,17 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 12: quiet stays quiet
+
+Released 2026-11-29.
+
+### Fixed
+- **Sudden loud playback.** An app turned down in the mixer no longer jumps to full volume for a moment when another app or browser tab opens or closes audio. Beta 11 said this was fixed; it was not. Expect a brief dip instead.
+
+### Beta notes
+- Quitting or updating Whoprrr returns apps to their own full volume. Pause playback before you update.
+- Public beta builds remain ad-hoc signed. macOS can require permissions to be renewed after an update, and the mixer does not work until you allow System Audio Recording again.
+
 ## 0.9.0 beta 11: it saves itself
 
 Released 2026-11-29.
