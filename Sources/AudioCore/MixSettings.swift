@@ -21,6 +21,8 @@ public struct MixSettings: Codable, Equatable, Sendable {
     public init() {}
 
     public mutating func set(_ bundleID: String, volume: Double, muted: Bool, name: String) {
+        // A level saved for system sounds by an earlier version is dropped: they only follow the system volume.
+        guard bundleID != MixApp.systemID else { apps[bundleID] = nil; return }
         let adjustment = Adjustment(volume: volume, muted: muted, name: name)
         apps[bundleID] = adjustment.isAdjusted ? adjustment : nil
     }

@@ -67,10 +67,18 @@ final class MixerTests: XCTestCase {
         XCTAssertTrue(app.isPlaying)
         XCTAssertEqual(app.processIDs, [70, 71, 72])
         XCTAssertEqual(groups.first { $0.id == "org.unowned.helper" }?.name, "Orphan Helper")
-        XCTAssertEqual(groups.first { $0.id == MixApp.systemID }?.processIDs, [90, 91])
+        // System and alert sounds get no fader and no tap of their own: they follow the system volume.
+        XCTAssertNil(groups.first { $0.id == MixApp.systemID })
+        XCTAssertFalse(groups.flatMap(\.processIDs).contains { $0 == 90 || $0 == 91 })
         XCTAssertEqual(groups.first { $0.id == "org.idle" }?.isPlaying, false)
         XCTAssertEqual(groups.first { $0.id == "org.idle" }?.processIDs, [])
-        XCTAssertEqual(groups.count, 4)
+        XCTAssertEqual(groups.count, 3)
+    }
+
+    func testALevelSavedForSystemSoundsIsDropped() throws {
+        let saved = Data(#"{"gg.tico.whopper.system-sounds":{"volume":0.2,"muted":false,"name":"System sounds"},"org.music":{"volume":0.5,"muted":false,"name":"Music"}}"#.utf8)
+        let mix = try JSONDecoder().decode(MixSettings.self, from: saved)
+        XCTAssertEqual(Array(mix.apps.keys), ["org.music"])
     }
 
     func testAudioProcessBundleWinsOverTheLauncherAndKeepsBrowserHelpersTogether() throws {

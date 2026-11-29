@@ -4,6 +4,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+- System sounds are no longer a separate fader in the mixer. They follow the system volume.
 - Whoprrr keeps restore points on this Mac after editing visits and before restores and updates. In Recipes, choose Restore points to see what changed, restore selected settings, or undo the restore. Use Export a backup file or Open a backup file to move a backup between Macs.
 
 - The mixer keeps adjusted apps quiet while the equalizer changes audio routes.

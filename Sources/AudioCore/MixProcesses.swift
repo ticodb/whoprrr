@@ -3,6 +3,8 @@ import CoreAudio
 import Darwin
 
 public struct MixApp: Identifiable, Equatable, Sendable {
+    /// The id earlier versions gave to everything that is not an app (alert and system sounds). It is never a fader now:
+    /// those sounds follow the system's own volume.
     public static let systemID = "gg.tico.whopper.system-sounds"
     public let id: String
     public let name: String
@@ -61,9 +63,9 @@ func groupMixProcesses(_ processes: [MixProcess], apps: [MixRunningApp], ownPID:
         let owner = owners[process.pid] ?? matchingBundle ?? process.ancestors.lazy.compactMap { owners[$0] }.first
         if owner?.pid == ownPID || process.ancestors.contains(ownPID) { continue }
         let fallback = owner == nil ? process.unownedApp : nil
-        let id = owner?.id ?? fallback?.id ?? MixApp.systemID
+        guard let id = owner?.id ?? fallback?.id else { continue }
         let existing = groups[id]
-        groups[id] = MixApp(id: id, name: existing?.name ?? owner?.name ?? fallback?.name ?? "System sounds",
+        groups[id] = MixApp(id: id, name: existing?.name ?? owner?.name ?? fallback?.name ?? id,
                             bundleURL: existing?.bundleURL ?? owner?.url ?? fallback?.url,
                             isPlaying: process.isPlaying || existing?.isPlaying == true,
                             processIDs: (existing?.processIDs ?? []) + [process.objectID])

@@ -25,7 +25,6 @@ struct MixerSection: View {
             Row(id: id, name: apps[id]?.name ?? adjusted[id]?.name ?? id, app: apps[id])
         }.sorted {
             if ($0.app == nil) != ($1.app == nil) { return $0.app != nil }
-            if ($0.id == MixApp.systemID) != ($1.id == MixApp.systemID) { return $1.id == MixApp.systemID }
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
@@ -139,7 +138,7 @@ struct MixerSection: View {
             if let url {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().scaledToFit()
             } else {
-                Image(systemName: row.id == MixApp.systemID ? "speaker.wave.2" : "app")
+                Image(systemName: "app")
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
