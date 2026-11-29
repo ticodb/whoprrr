@@ -134,8 +134,10 @@ public enum SharedSetupTable {
     /// Emergency off: Escape with all four modifiers.
     public static let emergencyKey = 53
     public static let emergencyMods = ["command", "control", "option", "shift"]
-    /// Return, keypad Enter, Space, Escape, Tab, Delete, forward Delete and the four arrows: never left doing nothing.
-    public static let protectedKeys = [36, 76, 49, 53, 48, 51, 117, 123, 124, 125, 126]
+    /// Return, Enter, Space, Escape, Tab, Delete, forward Delete and the arrows, plus the keys used
+    /// for Emergency off and basic system shortcuts: both sets of modifiers, Fn, Q, W and the grave accent.
+    public static let protectedKeys = [36, 76, 49, 53, 48, 51, 117, 123, 124, 125, 126,
+                                       54, 55, 56, 58, 59, 60, 61, 62, 63, 12, 13, 50]
     /// Left click.
     public static let primaryMouseButton = 0
 

@@ -1,3 +1,4 @@
+import InputCore
 import XCTest
 @testable import WhopperKit
 
@@ -258,5 +259,108 @@ extension SharedSetupVectorTests {
                 XCTAssertEqual(SharedSetupLimits.check(value: document).limits, blocked ? ["keys-protected-key"] : [], "\(fixture): \(name)")
             }
         }
+    }
+}
+
+extension SharedSetupVectorTests {
+    private func keyVectors(_ name: String) throws -> [JSONValue] {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
+        return try XCTUnwrap(JSONValue.parse(Data(contentsOf: url))?.array)
+    }
+
+    private func rule(_ key: Int, tap: JSONValue? = nil, hold: JSONValue? = nil, layer: JSONValue? = nil,
+                      mods: JSONValue = .array([]), app: JSONValue? = nil, enabled: JSONValue = .bool(true)) -> JSONValue {
+        .object([
+            "trigger": .object(["type": .string("key"), "code": .int(key)]), "enabled": enabled,
+            "tap": tap ?? .object(["type": .string("chord"), "key": .int(key), "mods": .array([])]),
+            "hold": hold, "layer": layer, "mods": mods, "holdMs": .int(200), "anyExtraMods": .bool(false),
+            "scope": .object(["mode": .string(app == nil ? "everywhere" : "only"), "apps": .array(app.map { [$0] } ?? [])]),
+        ].compactMapValues { $0 })
+    }
+
+    func testSharedLayerSafetyVectors() throws {
+        let document = SharedVectors.document("full-example")
+        for vector in try keyVectors("shared-key-layer-vectors") {
+            let rules = try XCTUnwrap(vector["rules"]?.array).map {
+                rule($0["key"]!.integer!, tap: $0["tap"], hold: $0["hold"], layer: $0["layer"],
+                     mods: $0["mods"] ?? .array([]), app: $0["app"], enabled: $0["enabled"] ?? .bool(true))
+            }
+            let result = SharedSetupLimits.check(value: document.with("settings.keys.rules", .array(rules)))
+            XCTAssertEqual(result.ok, vector["blocked"]?.bool == false, "\(vector["name"]?.string ?? ""): \(result.limits)")
+        }
+    }
+
+    func testAcceptedSharedRulesProduceOutputInTheRemapEngine() throws {
+        let document = SharedVectors.document("full-example")
+        let actionVectors = try keyVectors("shared-key-action-vectors")
+        let actions = actionVectors.compactMap { $0["action"] } + [
+            .object(["type": .string("text"), "text": .string("")]),
+            .object(["type": .string("openURL"), "url": .string("")]),
+            .object(["type": .string("openApp"), "bundle": .string("")]),
+            .object(["type": .string("shell"), "command": .string("")]),
+            .object(["type": .string("future-action")]),
+        ]
+        let app = JSONValue.string("com.apple.Safari")
+        let nav = JSONValue.string("nav")
+        let more = JSONValue.string("more")
+        let activator = rule(79, hold: .object(["type": .string("layer"), "name": nav]))
+        let nested = rule(80, hold: .object(["type": .string("layer"), "name": more]), layer: nav)
+        var accepted = 0
+        var refused = 0
+        for key in SharedSetupTable.protectedKeys {
+            let trigger = Trigger.key(key)
+            for action in actions {
+                for onHold in [false, true] {
+                    for layerDepth in 0...2 {
+                        let inLayer = layerDepth > 0
+                        let activeLayer = layerDepth == 2 ? more : nav
+                        let mods: Mods = inLayer ? .shift : []
+                        let bundle = inLayer ? app.string : nil
+                        let candidate = rule(key, tap: onHold ? nil : action, hold: onHold ? action : nil,
+                                             layer: inLayer ? activeLayer : nil, mods: inLayer ? .strings(["shift"]) : .array([]),
+                                             app: inLayer ? app : nil)
+                        let fallback = rule(key)
+                        var values = inLayer ? [fallback, activator, rule(34, layer: nav), candidate] : [candidate]
+                        if layerDepth == 2 { values += [nested, rule(35, layer: more)] }
+                        let share = document.with("settings.keys.rules", .array(values))
+                        guard SharedSetupLimits.check(value: share).ok else { refused += 1; continue }
+                        accepted += 1
+                        let rules = try values.map { try XCTUnwrap(SharedSetupFit.itemRule($0).decode(Rule.self)) }
+                        for (releaseAt, tick, interrupt) in [(0.1, false, false), (0.4, true, false), (0.1, false, true)] {
+                            let engine = RemapEngine(rules: rules)
+                            if inLayer {
+                                _ = engine.handle(InputEvent(.down, .key(79), time: 0))
+                                _ = engine.tick(now: 0.3)
+                                XCTAssertEqual(engine.layers, ["nav"])
+                            }
+                            if layerDepth == 2 {
+                                _ = engine.handle(InputEvent(.down, .key(80), time: 0.4))
+                                _ = engine.tick(now: 0.7)
+                                XCTAssertEqual(engine.layers, ["nav", "more"])
+                            }
+                            let down = engine.handle(InputEvent(.down, trigger, mods: mods, bundle: bundle, time: 1))
+                            var output = down.emits
+                            if tick { output += engine.tick(now: 1.3) }
+                            if interrupt {
+                                output += engine.handle(InputEvent(.down, .key(95), mods: mods, bundle: bundle, time: 1.05)).emits
+                            }
+                            let up = engine.handle(InputEvent(.up, trigger, mods: mods, bundle: bundle, time: 1 + releaseAt))
+                            output += up.emits
+                            let meaningful = output.contains { emit in
+                                switch emit {
+                                case .key, .media, .mouse: return true
+                                case .modifier(let mods, _): return !mods.isEmpty
+                                case .command(let id): return SharedSetupTable.commands.contains(id)
+                                default: return false
+                                }
+                            }
+                            XCTAssertTrue(!down.swallow || meaningful, "key \(key), hold \(onHold), layer depth \(layerDepth): \(action)")
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(accepted, 100)
+        XCTAssertGreaterThan(refused, 100)
     }
 }

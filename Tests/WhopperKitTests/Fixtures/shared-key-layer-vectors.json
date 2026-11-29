@@ -1,0 +1,16 @@
+[
+  {"name":"empty layer","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}}],"blocked":true},
+  {"name":"working momentary layer","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"}],"blocked":false},
+  {"name":"working hold layer","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"}],"blocked":false},
+  {"name":"tap released before any binding can run","rules":[{"key":79,"tap":{"type":"layer","name":"nav"},"hold":{"type":"chord","key":0,"mods":[]}},{"key":34,"layer":"nav"}],"blocked":true},
+  {"name":"disabled binding","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav","enabled":false}],"blocked":true},
+  {"name":"only binds the key that must already be held","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":79,"layer":"nav"}],"blocked":true},
+  {"name":"layer scoped to the same app as its binding","rules":[{"key":79,"tap":{"type":"layer","name":"nav"},"app":"com.apple.Safari"},{"key":34,"layer":"nav","app":"com.apple.Safari"}],"blocked":false},
+  {"name":"layer active outside its binding's app","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav","app":"com.apple.Safari"}],"blocked":true},
+  {"name":"layer with a disabled key","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"},{"key":35,"layer":"nav","hold":{"type":"nothing"}}],"blocked":true},
+  {"name":"essential key switches to a populated layer","rules":[{"key":36,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"}],"blocked":true},
+  {"name":"modified app-scoped essential key in a layer holds silently","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"},{"key":36,"layer":"nav","app":"com.apple.Safari","mods":["shift"],"hold":{"type":"nothing"}}],"blocked":true},
+  {"name":"nested layers with output","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"},{"key":35,"layer":"nav","hold":{"type":"layer","name":"more"}},{"key":36,"layer":"more"}],"blocked":false},
+  {"name":"nested layer without output","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"},{"key":35,"layer":"nav","hold":{"type":"layer","name":"more"}}],"blocked":true},
+  {"name":"cycle of silent layers","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav","hold":{"type":"layer","name":"more"}},{"key":35,"layer":"more","hold":{"type":"layer","name":"nav"}}],"blocked":true}
+]
