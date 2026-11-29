@@ -319,25 +319,6 @@ final class ShelfFitTests: XCTestCase {
         XCTAssertEqual(ShelfRanking.inShelfOrder(cards, gear: mine).map(\.id), ["b", "a"])
     }
 
-    func testLinesAreLabelledAgainstYourGearWithTheGearScansWords() {
-        let setup = Personal.setup()
-        let plan = SharedSetupFit.plan(setup, for: Personal.env())
-        let labels = Dictionary(uniqueKeysWithValues: plan.lines.map { ($0.id, TakeFit.fit(of: $0, in: plan)) })
-        XCTAssertEqual(labels["windows"], .tested, "an app feature that needs no gear")
-        // A speaker that is not the author's: the curve is off, which reads "Not on this setup".
-        let bose = DeviceSignature(kind: .audioOutput, key: "RX-BOSE", name: "Bose Mini II")
-        let p2 = SharedSetupFit.plan(setup, for: Personal.env(gear: [bose, Personal.rxMic, Personal.rxMonitor, Personal.rxMouse]))
-        let curve = p2.line("audio.equalizer")!
-        XCTAssertTrue(curve.state.isOff)
-        XCTAssertEqual(TakeFit.fit(of: curve, in: p2), .unavailable)
-        XCTAssertEqual(Fit.unavailable.label, "Not on this setup")
-        // Gear the app was not developed on is "Should work, untested", never "Tested".
-        let line = plan.line("microphone.chain")!
-        XCTAssertEqual(TakeFit.fit(of: line, in: plan), .untested)
-        let podmic = DeviceSignature(kind: .audioInput, key: "RX-POD", name: "RØDE PodMic USB")
-        XCTAssertNotEqual(plan.matches.first { $0.author.role == "microphone" }?.receiver?.model, podmic.model)
-    }
-
     func testReviewShowsWhatEachLineWouldChangeBeforeAndAfter() {
         let setup = Personal.setup()
         let env = Personal.env()

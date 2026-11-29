@@ -8,7 +8,6 @@ struct ClipboardPanel: View {
     @EnvironmentObject var c: ClipboardController
     @State private var newTitle = ""
     @State private var newText = ""
-    @State private var confirmClear = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -39,10 +38,9 @@ struct ClipboardPanel: View {
             Divider()
             ignoredApps
             Divider()
-            Button("Clear history", role: .destructive) { confirmClear = true }
-                .confirmationDialog("Clear all unpinned history?", isPresented: $confirmClear) {
-                    Button("Clear", role: .destructive) { c.clearHistory() }
-                }
+            Button("Clear history", role: .destructive) {
+                Shared.confirm("Clear all unpinned history?", action: "Clear") { c.clearHistory() }
+            }
         }
     }
 
@@ -77,6 +75,7 @@ struct ClipboardPanel: View {
     }
 
     private func addApp() {
+        Shared.showWindow()
         let p = NSOpenPanel()
         p.allowedContentTypes = [.application]; p.directoryURL = URL(fileURLWithPath: "/Applications")
         if p.runModal() == .OK, let u = p.url, let id = Bundle(url: u)?.bundleIdentifier, !c.settings.ignoredBundles.contains(id) {

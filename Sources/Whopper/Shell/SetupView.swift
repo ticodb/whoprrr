@@ -148,7 +148,7 @@ struct SetupView: View {
             grantRows
             HStack {
                 Button(grantAction(grant)) { setup.beginCurrentGrant(grant) }.buttonStyle(.brand)
-                Button("Not now") { skipGrant = grant }.buttonStyle(.brandPlain)
+                Button("Not now") { Shared.showWindow(); skipGrant = grant }.buttonStyle(.brandPlain)
             }.disabled(setup.working)
         } else {
             PanelHeader("Permissions are ready", symbol: "lock.shield", subtitle: "Your setup can continue. Checks are optional.")

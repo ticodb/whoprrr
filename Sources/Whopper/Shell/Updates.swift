@@ -85,7 +85,7 @@ final class UpdateController: ObservableObject {
 
     func lookQuietly() { look(force: false) }
 
-    func checkForUpdates() { controller.checkForUpdates(nil) }
+    func checkForUpdates() { Shared.showWindow(); controller.checkForUpdates(nil) }
 
     /// Automatic checks respect the About setting and share a throttle across the window and drawer.
     func look(force: Bool) {

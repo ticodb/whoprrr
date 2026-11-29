@@ -73,9 +73,9 @@ enum Shared {
         let drawer = drawerFrame()          // read before activating: activating can close the drawer
         let wasVisible = window?.isVisible == true
         let movesSpace = wasVisible && window?.isOnActiveSpace == false
-        if drawer != nil {
+        if activate || drawer != nil {
             nav.drawerOpen = false
-            nav.drawerPage = nil
+            nav.returnToOverview()
             drawerWindow?.orderOut(nil)
         }
         if movesSpace { window?.orderOut(nil) }
@@ -109,10 +109,39 @@ enum Shared {
             w.setFrame(PanelPlacement.frame(beside: drawer, size: w.frame.size, visible: screen.visibleFrame), display: true)
         }
         if activate {
-            w.makeKeyAndOrderFront(nil)
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            w.orderFrontRegardless()
             NSApp.activate(ignoringOtherApps: true)
+            w.makeKeyAndOrderFront(nil)
         } else {
             w.orderFrontRegardless()
+        }
+    }
+
+    static func presentSheet<Content: View>(page: AppPage? = nil, @ViewBuilder content: () -> Content) {
+        showWindow(page: page)
+        nav.userSheet = WindowNav.UserSheet(content: AnyView(content()))
+    }
+
+    static func newRecipe() {
+        nav.selectedRecipe = nil
+        presentSheet(page: .recipes) { NewRecipeSheet(connected: Gear.current()) }
+    }
+
+    static func confirm(_ title: String, message: String = "", action: String? = nil, perform: @escaping () -> Void = {}) {
+        showWindow()
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        if let action {
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: action).keyEquivalent = ""
+        } else {
+            alert.addButton(withTitle: "OK")
+        }
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertSecondButtonReturn { perform() }
         }
     }
 
@@ -366,7 +395,7 @@ struct QuickRoot: View {
             } else if nav.drawerPage != nil {
                 VStack(spacing: 0) {
                     HStack {
-                        Button { nav.returnToOverview() } label: { Label("Overview", systemImage: "chevron.left") }
+                        Button { Shared.showWindow(page: nav.page) } label: { Label("Overview", systemImage: "chevron.left") }
                             .buttonStyle(.brandPlain)
                         Spacer()
                         Menu("Sections") {

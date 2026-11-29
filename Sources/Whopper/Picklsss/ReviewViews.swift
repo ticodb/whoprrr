@@ -28,16 +28,6 @@ struct ReviewSummary: View {
     }
 }
 
-/// "Audio", "Windows": a part named small, after a line's name.
-struct PartTag: View {
-    var part: String
-    var body: some View {
-        Text(PicklsssWords.partTitle(part)).font(Brand.caption2).foregroundStyle(.secondary)
-            .padding(.horizontal, 7).padding(.vertical, 1)
-            .background(Color.primary.opacity(0.09), in: Capsule())
-    }
-}
-
 /// "3 settings change · before → after", opening to the examples. As it always was.
 struct ChangeDisclosure: View {
     var ch: LineChange
@@ -58,7 +48,7 @@ struct ChangeDisclosure: View {
 struct GoesOnSection: View {
     @ObservedObject var s: TakeSession
     var g: ReviewGrouping
-    /// The review has switches and the before-and-after; the detail page shows a fit label instead.
+    /// The review has switches and the before-and-after; the detail page shows what goes on.
     var editable: Bool
 
     var body: some View {
@@ -78,7 +68,7 @@ struct GoesOnSection: View {
                     } else {
                         ForEach(Array(g.goesOn.enumerated()), id: \.element.id) { i, item in
                             if i > 0 { Divider() }
-                            row(item, tag: true)
+                            row(item, tag: g.blocks.count > 1)
                         }
                     }
                 }
@@ -111,15 +101,17 @@ struct GoesOnSection: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 if tag {
-                    WrapLayout(spacing: 6) { Text(item.title).font(Brand.headline); PartTag(part: item.part) }
+                    WrapLayout(spacing: 6) {
+                        Text(item.title).font(Brand.headline)
+                        Text(PicklsssWords.partTitle(item.part)).font(Brand.caption2).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text(item.title).font(Brand.headline).fixedSize(horizontal: false, vertical: true)
                 }
-                if let n = item.note { Text(n).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text).fixedSize(horizontal: false, vertical: true) }
+                if let n = item.note { Text(n).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 if editable, item.isOn, let ch = s.changes[item.id] { ChangeDisclosure(ch: ch) }
             }
             Spacer(minLength: 8)
-            if !editable, let line = s.plan?.line(item.id) { FitChip(fit: s.fitLabel(line)).fixedSize() }
         }
     }
 }
@@ -202,11 +194,10 @@ struct GroupedLines: View {
         if let g = s.grouping {
             VStack(alignment: .leading, spacing: 12) {
                 if editable, let sum = g.summary { ReviewSummary(text: sum) }
-                if let rr = s.reviewRequirements, !rr.blocking.isEmpty { RequirementsList(rows: rr.blocking) }
                 GoesOnSection(s: s, g: g, editable: editable)
                 StaysOffSection(s: s, g: g)
                 if plan.lines.isEmpty { BrandCard { Text("Nothing in this setup can be used on this Mac.").font(Brand.subheadline).foregroundStyle(.secondary) } }
-                if let t = s.reviewRequirements?.sentence { Text(t).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                if let requirements = s.reviewRequirements { ReviewNeeds(requirements: requirements) }
             }
         }
     }
@@ -225,13 +216,19 @@ struct WaitingCards: View {
                         ForEach(g.onNowByPart) { b in
                             (Text("\(PicklsssWords.partTitle(b.part)): ").font(Brand.caption.weight(.semibold)) + Text(b.items.map(\.title).joined(separator: ", ")).font(Brand.caption))
                                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            ForEach(b.items) { item in
+                                if let note = item.note {
+                                    Text("\(item.title): \(note)").font(Brand.caption).foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
                         }
                     }
                 }
                 let mine = g.switchedOffByPerson
                 if !g.stays.isEmpty || !mine.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
-                        SectionHead(title: "Off for now", count: "\(g.stayCount + mine.count)")
+                        SectionHead(title: "Stays off for now", count: "\(g.stayCount + mine.count)")
                         BrandCard {
                             if !mine.isEmpty {
                                 (Text("You switched off: ").font(Brand.caption.weight(.semibold)) + Text(mine.map(\.title).joined(separator: ", ")).font(Brand.caption))
@@ -244,6 +241,23 @@ struct WaitingCards: View {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+struct ReviewNeeds: View {
+    var requirements: ReviewRequirements
+
+    var body: some View {
+        if let sentence = requirements.sentence {
+            Text(sentence).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        ForEach(requirements.missingPlugins) { row in
+            Text("\(row.title). \(row.detail).").font(Brand.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let name = row.pluginName, let url = TakeSession.pluginLink(name) {
+                Link("Where to get \(name)", destination: url).font(Brand.caption)
             }
         }
     }

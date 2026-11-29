@@ -4,6 +4,7 @@ import WhopperKit
 /// Opening one shared setup, in the prototype's order: see how it fits, match the gear, review before and after, Cookin', applied.
 struct TakeFlowView: View {
     @ObservedObject var s: TakeSession
+    @Environment(\.isMainWindow) private var isMainWindow
     @ObservedObject private var c = PicklsssController.shared
     @EnvironmentObject var nav: WindowNav
 
@@ -23,7 +24,8 @@ struct TakeFlowView: View {
             case .partPicker: PartStep(s: s)
             }
         }
-        .sheet(isPresented: $s.askCount) { CountSheet(s: s) }
+        .sheet(isPresented: Binding(get: { isMainWindow && s.askCount },
+                                    set: { if isMainWindow { s.askCount = $0 } })) { CountSheet(s: s) }
     }
 
     private var loading: some View {
@@ -111,29 +113,6 @@ private struct DetailStep: View {
     }
 }
 
-struct RequirementsList: View {
-    var rows: [RequirementRow]
-    var body: some View {
-        BrandCard {
-            SectionLabel("Before you start")
-            ForEach(rows) { r in
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(r.title).font(Brand.headline)
-                        Text(r.detail).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        if let n = r.pluginName, r.status == .missing, let url = TakeSession.pluginLink(n) {
-                            Link("Where to get \(n)", destination: url).font(Brand.caption)
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    StatusChip(text: r.status == .ready ? "Ready" : r.status == .missing ? "Missing" : "Will ask", tone: r.status == .ready ? .good : r.status == .missing ? .warn : .neutral).fixedSize()
-                }
-            }
-            if rows.contains(where: { $0.kind == .plugin }) { Text("Whoprrr does not download or install plugins. The link opens a web search in your browser only if you click it.").font(Brand.caption2).foregroundStyle(.secondary) }
-        }
-    }
-}
-
 // MARK: 2. Match the gear
 
 private struct MatchStep: View {
@@ -164,10 +143,10 @@ private struct MatchStep: View {
                             if i < matches.count - 1 { Divider() }
                         }
                     }
-                    let notes = plan.lines.filter { $0.state.reason != nil }.prefix(4)
+                    let notes = plan.lines.map(ReviewLine.init).compactMap { $0.offReason ?? $0.note }.prefix(4)
                     if !notes.isEmpty {
                         BrandCard {
-                            ForEach(Array(notes), id: \.id) { Text($0.state.reason ?? "").font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                            ForEach(Array(notes.enumerated()), id: \.offset) { _, note in Text(note).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                         }
                     }
                 }
@@ -233,7 +212,7 @@ private struct SectionDestinationStep: View {
             PanelHeader("Add to which recipe?", symbol: "square.and.arrow.down", subtitle: s.title)
             if choices.isEmpty {
                 Text("Make a recipe, then return here to add this section.").font(Brand.subheadline)
-                Button("Make a recipe") { nav.newRecipeRequested = true; Shared.openSection(.recipes) }.buttonStyle(.brand)
+                Button("Make a recipe") { Shared.newRecipe() }.buttonStyle(.brand)
             } else {
                 Picker("Recipe", selection: $selected) {
                     ForEach(choices) { recipe in Text(recipe.name).tag(Optional(recipe.id)) }
@@ -247,6 +226,7 @@ private struct SectionDestinationStep: View {
             if s.showLock {
                 LockCard(headline: "Taking a shared section", detail: "Picklsss fits shared settings to your gear.", onUnlocked: { s.unlocked() })
             }
+            if let requirements = s.reviewRequirements { ReviewNeeds(requirements: requirements) }
             if let message = s.message { Text(message).font(Brand.caption).foregroundStyle(.secondary) }
             Button("Back") { s.stage = .review; s.message = nil }.buttonStyle(.brandPlain).disabled(s.busy)
         }
@@ -323,6 +303,7 @@ private struct DoneStep: View {
                     ForEach(a.notes, id: \.self) { Text($0).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
                 WaitingCards(s: s)
+                if let requirements = s.reviewRequirements { ReviewNeeds(requirements: requirements) }
                 if !s.isFile && !a.updated && !a.savedOnly { didItWork }
                 HStack(spacing: 8) {
                     Button("See it in Recipes") { c.close(); nav.page = .recipes }.buttonStyle(.brand)
@@ -383,11 +364,12 @@ private struct PartStep: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(PicklsssWords.partTitle(p)).font(Brand.headline)
                                 ForEach(lines, id: \.id) { l in
-                                    Text(l.state.isOff ? "\(l.title): \(l.state.reason ?? "")" : l.title).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                    let line = ReviewLine(l)
+                                    Text((line.offReason ?? line.note).map { "\(line.title): \($0)" } ?? line.title)
+                                        .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             Spacer(minLength: 8)
-                            if let l = lines.first(where: { !$0.state.isOff }) { FitChip(fit: s.fitLabel(l)).fixedSize() } else { FitChip(fit: .unavailable).fixedSize() }
                         }
                         .contentShape(Rectangle()).onTapGesture { if usable { chosen = p } }
                         .opacity(usable ? 1 : 0.6)

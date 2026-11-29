@@ -128,7 +128,7 @@ struct QuickView: View {
                             Button { recipes.apply(r.id) } label: { Label(r.name, systemImage: r.id == active?.id ? "checkmark" : r.symbol) }
                         }
                         Divider()
-                        Button("New recipe from this setup") { Shared.nav.newRecipeRequested = true; Shared.openSection(.recipes) }
+                        Button("New recipe from this setup") { Shared.newRecipe() }
                         Button("Manage recipes") { Shared.openSection(.recipes) }
                     } label: { Text("Switch") }.menuStyle(.button).buttonStyle(.brandQuiet).fixedSize()
                 }

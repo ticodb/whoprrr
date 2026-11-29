@@ -64,10 +64,10 @@ final class TakeSession: ObservableObject, Identifiable {
     init(controller: PicklsssController, updating: TakeRecord, notice: ShelfNotice) { self.controller = controller; source = .update(updating, notice) }
 
     #if DEBUG
-    convenience init(controller: PicklsssController, card: ShelfCard, debugSetup: SharedSetup) {
+    convenience init(controller: PicklsssController, card: ShelfCard, debugSetup: SharedSetup, environment: ReceiverEnvironment? = nil) {
         self.init(controller: controller, card: card)
         setup = debugSetup
-        prepare()
+        prepare(environment: environment)
     }
     #endif
 
@@ -138,7 +138,7 @@ final class TakeSession: ObservableObject, Identifiable {
     /// The plan's lines in the order a person reads them: what goes on now, then what stays off, folded by reason.
     var grouping: ReviewGrouping? { plan.map { ReviewGrouping(plan: $0, gear: setup?.gear ?? []) } }
 
-    /// "Before you start", cut down to what is wrong, plus one quiet sentence for what is fine.
+    /// A short list of what this Mac needs.
     var reviewRequirements: ReviewRequirements? { grouping.map { ReviewRequirements(rows: requirements, stays: $0.stays) } }
 
     /// Nothing can go on: the main button says "Save it for later" and the recipe is saved with every line waiting, not applied.
@@ -162,8 +162,8 @@ final class TakeSession: ObservableObject, Identifiable {
         } catch let e as ShelfFailure { stage = .failed(e.message) } catch { stage = .failed(ShelfFailure.offline.message) }
     }
 
-    func prepare() {
-        env = controller.receiverEnvironment()
+    func prepare(environment: ReceiverEnvironment? = nil) {
+        env = environment ?? controller.receiverEnvironment()
         overrides = [:]; switchedOff = []; openGroups = []
         replan()
         stage = isUpdate ? .review : .detail
@@ -205,7 +205,6 @@ final class TakeSession: ObservableObject, Identifiable {
         env.gear.filter { ShelfRanking.normalizedRole($0.role.rawValue) == ShelfRanking.normalizedRole(g.role) }
     }
 
-    func fitLabel(_ line: SetupLine) -> Fit { plan.map { TakeFit.fit(of: line, in: $0) } ?? .untested }
     func tone(_ f: Fit) -> StatusChip.Tone { f == .tested || f == .checked ? .good : f == .untested ? .warn : .neutral }
 
     // MARK: The lock and the first-take question
@@ -217,6 +216,7 @@ final class TakeSession: ObservableObject, Identifiable {
     /// Applying is the first action that changes the Mac. Without the extra the lock card shows; with it, the first take asks
     /// whether to count what the person keeps.
     func requestApply() {
+        Shared.showWindow(page: .picklsss)
         pendingPart = nil
         destination = nil
         if singleSection != nil { stage = .destination; message = nil }
@@ -225,12 +225,18 @@ final class TakeSession: ObservableObject, Identifiable {
 
     func requestSection(in recipe: UUID) {
         guard canSaveSection, controller.recipes.recipe(recipe) != nil else { return }
+        Shared.showWindow(page: .picklsss)
         destination = recipe
         pendingPart = nil
         gate()
     }
 
-    func requestPart(_ part: String, tryNow: Bool) { destination = nil; pendingPart = (part, tryNow); gate() }
+    func requestPart(_ part: String, tryNow: Bool) {
+        Shared.showWindow(page: .picklsss)
+        destination = nil
+        pendingPart = (part, tryNow)
+        gate()
+    }
 
     private func gate() {
         message = nil

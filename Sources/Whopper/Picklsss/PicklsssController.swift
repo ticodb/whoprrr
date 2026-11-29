@@ -40,6 +40,11 @@ final class PicklsssController: ObservableObject {
 
     // What is open
     @Published var take: TakeSession?
+    func presentShare(_ session: ShareSession) {
+        Shared.showWindow()
+        sharing = session
+    }
+
     @Published var sharing: ShareSession? {
         didSet { if sharing == nil { presentNextMilestone() } }
     }
@@ -149,6 +154,14 @@ final class PicklsssController: ObservableObject {
     }
 
     #if DEBUG
+    func showDebugShelf(_ sample: [ShelfCard], gear devices: [DeviceSignature]) {
+        route = .shelf
+        close()
+        cards = sample
+        gear = devices
+        loadedOnce = true
+    }
+
     func showDebugMilestone(_ next: PicklsssMilestone) { showMilestone(next) }
     #endif
 
@@ -560,7 +573,8 @@ final class PicklsssController: ObservableObject {
                                    sections: recipes.snapshot(recipes.surfaceKeys),
                                    installedInputSources: Shared.typingLanguage.installedIDs,
                                    enabledInputSources: Shared.typingLanguage.enabledIDs,
-                                   currentInputSource: Shared.typingLanguage.currentID)
+                                   currentInputSource: Shared.typingLanguage.currentID,
+                                   unreachableDisplayKeys: Shared.model.unreachableDisplayKeys)
     }
 }
 

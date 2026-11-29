@@ -8,27 +8,27 @@ private let recipeIcons = ["house", "briefcase", "airplane", "laptopcomputer", "
 struct RecipesView: View {
     @EnvironmentObject var recipes: RecipeStore
     @EnvironmentObject var nav: WindowNav
-    @State private var selected: UUID?
     @State private var othersExpanded = false
-    @State private var connected: [DeviceSignature] = []
-    @State private var creating = false
-    @State private var renaming: Recipe?
-    @State private var deleting: Recipe?
-    @State private var flagging: Recipe?
+    @State private var scannedGear: [DeviceSignature] = []
+    var previewGear: [DeviceSignature]? = nil
+    private var connected: [DeviceSignature] { previewGear ?? scannedGear }
     @State private var backUndo: Recipe?
     @ObservedObject private var picklsss = PicklsssController.shared
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if let recipe = selected.flatMap(recipes.recipe) {
-                Button { selected = nil } label: { Label("Recipes", systemImage: "chevron.left") }
+            if let recipe = nav.selectedRecipe.flatMap(recipes.recipe) {
+                Button { nav.selectedRecipe = nil } label: { Label("Recipes", systemImage: "chevron.left") }
                     .buttonStyle(.brandQuiet)
-                PanelHeader(recipe.name, symbol: recipe.symbol)
+                PanelHeader(recipe.name, symbol: recipe.symbol) {
+                    Button("Edit") { Shared.presentSheet { RenameRecipeSheet(recipe: recipe) } }.buttonStyle(.brandQuiet)
+                    Button("Delete", role: .destructive) { confirmDelete(recipe) }.buttonStyle(.brandQuiet)
+                }
             } else {
                 PanelHeader("Recipes", symbol: "fork.knife") {
                     Menu("New recipe") {
-                        Button("Save this setup as a recipe") { creating = true }
+                        Button("Save this setup as a recipe") { Shared.newRecipe() }
                         Button("Scan my gear") { nav.page = .welcome }
                     }.fixedSize()
                 }
@@ -45,31 +45,30 @@ struct RecipesView: View {
                     Button { recipes.notice = nil; backUndo = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel("Dismiss recipe message") }
                     .padding(10).background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
-            if let recipe = selected.flatMap(recipes.recipe) {
+            if let recipe = nav.selectedRecipe.flatMap(recipes.recipe) {
                 details(recipe)
             } else {
                 recipeList
             }
         }
-        .onAppear { connected = Gear.current(); openNewRecipeIfRequested() }
-        .onDisappear { selected = nil; othersExpanded = false }
-        .onChange(of: nav.newRecipeRequested) { _, _ in openNewRecipeIfRequested() }
-        .onReceive(timer) { _ in connected = Gear.current() }
-        .sheet(isPresented: $creating) { NewRecipeSheet(connected: connected) }
-        .sheet(item: $renaming) { r in RenameRecipeSheet(recipe: r) }
-        .confirmationDialog("Delete “\(deleting?.name ?? "")”?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { r in
-            Button("Delete recipe", role: .destructive) { recipes.delete(r.id); selected = nil }
-        } message: { _ in Text("Your current settings are not changed.") }
-        .confirmationDialog("Tell the shelf something is off with “\(flagging?.name ?? "")”?", isPresented: Binding(get: { flagging != nil }, set: { if !$0 { flagging = nil } }), presenting: flagging) { r in
-            Button("Something is off") { flag(r) }
-        } message: { _ in Text("It carries no text and no way to say who you are. Three different people saying so take it off the shelf. Your copy is not touched.") }
+        .onAppear { refreshGear() }
+        .onDisappear { othersExpanded = false }
+        .onReceive(timer) { _ in refreshGear() }
     }
 
-    private func openNewRecipeIfRequested() {
-        guard nav.newRecipeRequested else { return }
-        nav.newRecipeRequested = false
-        selected = nil
-        creating = true
+    private func refreshGear() { if previewGear == nil { scannedGear = Gear.current() } }
+
+    private func confirmDelete(_ recipe: Recipe) {
+        Shared.confirm("Delete “\(recipe.name)”?", message: "Your current settings are not changed.", action: "Delete recipe") {
+            recipes.delete(recipe.id)
+            nav.selectedRecipe = nil
+        }
+    }
+
+    private func confirmFlag(_ recipe: Recipe) {
+        Shared.confirm("Tell the shelf something is off with “\(recipe.name)”?",
+                       message: "It carries no text and no way to say who you are. Three different people saying so take it off the shelf. Your copy is not touched.",
+                       action: "Something is off") { flag(recipe) }
     }
 
     @ViewBuilder private var recipeList: some View {
@@ -90,7 +89,7 @@ struct RecipesView: View {
             Text("No recipes yet").font(Brand.display(15, .semibold))
             Text("Set things up the way you like them for the gear on your desk, then press “New recipe” to save it. Make another when you travel and switch between them here, or from the menu-bar panel.")
                 .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Button("Save this setup as a recipe") { creating = true }.buttonStyle(.brand)
+            Button("Save this setup as a recipe") { Shared.newRecipe() }.buttonStyle(.brand)
         }
     }
 
@@ -98,7 +97,7 @@ struct RecipesView: View {
         BrandCard {
             HStack(spacing: 12) {
                 Button {
-                    selected = recipe.id
+                    nav.selectedRecipe = recipe.id
                     othersExpanded = false
                 } label: {
                     HStack(spacing: 10) {
@@ -123,17 +122,24 @@ struct RecipesView: View {
 
     private func details(_ recipe: Recipe) -> some View {
         let gear = recipe.gear(connected: connected)
+        let newGear = recipe.newGear(connected: connected)
         return VStack(alignment: .leading, spacing: 10) {
             BrandCard {
-                HStack {
-                    VStack(alignment: .leading, spacing: 5) {
-                        SectionLabel("Gear")
-                        if recipe.devices.isEmpty { Text("Not tied to any gear").font(Brand.caption) }
-                        FlowChips(items: recipe.devices.map { ($0.symbol, $0.name, gear.present.contains($0)) })
+                VStack(alignment: .leading, spacing: 5) {
+                    SectionLabel("Gear")
+                    if recipe.devices.isEmpty { Text("Not tied to any gear").font(Brand.caption) }
+                    FlowChips(items: recipe.devices.map { ($0.symbol, $0.name, gear.present.contains($0)) })
+                }
+                if !newGear.isEmpty {
+                    HStack {
+                        let names = RecipeWording.list(newGear.map(\.name))
+                        Text("Newly connected · \(names)")
+                            .font(Brand.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .help(names)
+                        Spacer()
+                        Button("Update gear") { recipes.setDevices(recipe.id, connected) }.buttonStyle(.brandQuiet)
+                            .help("Use the gear connected now")
                     }
-                    Spacer()
-                    Button("Update gear") { recipes.setDevices(recipe.id, connected) }.buttonStyle(.brandQuiet)
-                        .help("Use the gear connected now")
                 }
                 Toggle("Switch automatically", isOn: Binding(get: { recipe.autoApply }, set: { recipes.setAutoApply(recipe.id, $0) }))
                     .toggleStyle(.switch).controlSize(.small).disabled(recipe.devices.isEmpty)
@@ -144,10 +150,11 @@ struct RecipesView: View {
                 SectionLabel("Sharing")
                 provenance(recipe)
                 HStack {
-                    Button("Share") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .share) }.buttonStyle(.brandQuiet)
-                    Button("Send as a file") { picklsss.sharing = ShareSession(controller: picklsss, recipe: recipe, mode: .file) }.buttonStyle(.brandQuiet)
+                    ShareChoices {
+                        picklsss.presentShare(ShareSession(controller: picklsss, recipe: recipe, mode: $0))
+                    }
                     if picklsss.takeRecord(forRecipe: recipe.id) != nil {
-                        Button("Something is off with this shared setup") { flagging = recipe }.buttonStyle(.brandQuiet)
+                        Button("Something is off with this shared setup") { confirmFlag(recipe) }.buttonStyle(.brandQuiet)
                     }
                 }
             }
@@ -178,11 +185,6 @@ struct RecipesView: View {
                     }
                 }
             }
-            HStack {
-                Button("Rename or change icon") { renaming = recipe }.buttonStyle(.brandQuiet)
-                Spacer()
-                Button("Delete", role: .destructive) { deleting = recipe }.buttonStyle(.brandQuiet)
-            }
         }
     }
 
@@ -209,7 +211,7 @@ struct RecipesView: View {
                 StatusChip(text: rec.isPublic ? "Shared" : PicklsssWords.state(ShelfState(rawValue: rec.state) ?? .held), tone: rec.isPublic ? .good : .warn)
                 if picklsss.isNewerThanShared(rec) {
                     Text("Your copy is newer than the shared one").font(Brand.caption).foregroundStyle(.secondary)
-                    Button("Share the update") { picklsss.sharing = ShareSession(controller: picklsss, recipe: r, mode: .update(rec)) }.buttonStyle(.brandQuiet)
+                    Button("Share the update") { picklsss.presentShare(ShareSession(controller: picklsss, recipe: r, mode: .update(rec))) }.buttonStyle(.brandQuiet)
                 }
             }
         }
@@ -357,7 +359,7 @@ struct RenameRecipeSheet: View {
     @State private var symbol = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Rename recipe").font(Brand.display(20, .semibold))
+            Text("Edit recipe").font(Brand.display(20, .semibold))
             TextField("Name", text: $name).textFieldStyle(.roundedBorder).font(Brand.body)
             HStack(spacing: 6) {
                 ForEach(recipeIcons, id: \.self) { s in

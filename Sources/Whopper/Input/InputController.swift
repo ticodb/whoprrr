@@ -7,6 +7,7 @@ import WhopperKit
 
 @MainActor
 final class InputController: ObservableObject {
+    @Published var ruleToEdit: Rule?
     enum Status: Equatable { case off, running, needsAccessibility, needsInputMonitoring, failed, paused }
 
     private let store = JSONStore<InputSettings>(name: "input")
@@ -204,6 +205,7 @@ final class InputController: ObservableObject {
     func importKarabiner(from url: URL? = nil) {
         var file = url
         if file == nil {
+            Shared.showWindow()
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.json]; panel.showsHiddenFiles = true
             panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/karabiner")

@@ -2,12 +2,17 @@ import SwiftUI
 import AppKit
 import WhopperKit
 
+extension EnvironmentValues {
+    @Entry var isMainWindow = false
+}
+
 /// The app proper: a sidebar of features and a roomy page for each. Setup, rule editing and every setting live here;
 /// the menu-bar panel (QuickView) is only for glancing and quick actions.
 struct MainWindowView: View {
     var inDrawer = false
 
-    private var presentsSheets: Bool {
+    private var presentsSheets: Bool { !inDrawer && nav.windowOpen }
+    private var presentsAutoSwitch: Bool {
         inDrawer ? nav.drawerOpen : nav.windowOpen && !nav.drawerOpen
     }
     @EnvironmentObject var features: FeatureStore
@@ -62,8 +67,11 @@ struct MainWindowView: View {
         }
         .frame(minWidth: inDrawer ? nil : 860, minHeight: inDrawer ? nil : 620)
         .tint(Brand.violetBright)
-        .sheet(item: Binding(get: { presentsSheets ? recipes.pendingSwitch : nil },
-                             set: { if presentsSheets, $0 == nil, recipes.pendingSwitch != nil { recipes.resolveSwitch(.stay) } })) { AutoSwitchSheet(pending: $0) }
+        .environment(\.isMainWindow, !inDrawer)
+        .sheet(item: Binding(get: { presentsAutoSwitch ? recipes.pendingSwitch : nil },
+                             set: { if presentsAutoSwitch, $0 == nil, recipes.pendingSwitch != nil { recipes.resolveSwitch(.stay) } })) { AutoSwitchSheet(pending: $0) }
+        .sheet(item: Binding(get: { presentsSheets ? nav.userSheet : nil },
+                             set: { if presentsSheets { nav.userSheet = $0 } })) { $0.content }
         .sheet(item: Binding(get: { presentsSheets ? picklsss.sharing : nil },
                              set: { if presentsSheets { picklsss.sharing = $0 } })) { ShareFlowView(s: $0) }
         .sheet(item: Binding(get: { presentsSheets ? backups.review : nil },

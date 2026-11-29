@@ -7,13 +7,23 @@ import WhopperKit
 
 struct InputPanel: View {
     @EnvironmentObject var c: InputController
-    @State private var editing: Rule?
     @State private var showReport = false
+    @Environment(\.isMainWindow) private var isMainWindow
 
     var body: some View {
-        if let r = editing {
-            RuleEditor(rule: r, onSave: { c.save($0); editing = nil }, onCancel: { editing = nil })
-        } else { list }
+        Group {
+            if isMainWindow, let r = c.ruleToEdit {
+                RuleEditor(rule: r, onSave: { c.save($0); c.ruleToEdit = nil }, onCancel: { c.ruleToEdit = nil })
+            } else { list }
+        }
+        .onDisappear {
+            if isMainWindow { c.ruleToEdit = nil }
+        }
+    }
+
+    private func edit(_ rule: Rule) {
+        Shared.showWindow(page: .feature(.remap))
+        c.ruleToEdit = rule
     }
 
     private var list: some View {
@@ -29,7 +39,7 @@ struct InputPanel: View {
                 SectionLabel("Rules")
                 Spacer()
                 Button("Import from Karabiner") { c.importKarabiner() }.buttonStyle(.brandQuiet)
-                Button("Add rule") { editing = Rule(trigger: .key(0), tap: .chord(Chord(0))) }.buttonStyle(.brand)
+                Button("Add rule") { edit(Rule(trigger: .key(0), tap: .chord(Chord(0)))) }.buttonStyle(.brand)
             }
             if c.settings.rules.isEmpty {
                 BrandCard {
@@ -138,7 +148,7 @@ struct InputPanel: View {
                     }
                 }
                 Spacer(minLength: 4)
-                Button { editing = r } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
+                Button { edit(r) } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
                 Button { c.delete(r.id) } label: { Image(systemName: "trash") }.buttonStyle(.plain)
             }
         }
@@ -170,7 +180,7 @@ struct InputPanel: View {
                 Spacer()
                 Button(c.learningLogitech ? "Press a button on the mouse…" : "Learn a button") {
                     if c.learningLogitech { c.cancelLearn() } else {
-                        c.learnLogitech { cid in editing = Rule(name: Reprog.name(of: UInt16(cid)), trigger: .logi(cid), tap: .command("clipboard.open")) }
+                        c.learnLogitech { cid in edit(Rule(name: Reprog.name(of: UInt16(cid)), trigger: .logi(cid), tap: .command("clipboard.open"))) }
                     }
                 }.buttonStyle(.brandQuiet)
             }
@@ -222,7 +232,7 @@ struct InputPanel: View {
             Spacer()
             if let rule {
                 Text(outputName(rule.tap)).font(Brand.caption).foregroundStyle(Brand.accentText).lineLimit(1)
-                Button { editing = rule } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
+                Button { edit(rule) } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
                 Button { c.delete(rule.id) } label: { Image(systemName: "trash") }.buttonStyle(.plain)
             } else {
                 if case .mouse(let b) = trigger {
@@ -258,7 +268,7 @@ struct InputPanel: View {
             }
             Divider()
             Button("Open an app") { if let b = OutputEditor.chooseApp() { give(.openApp(b)) } }
-            Button("Key combo or something else") { editing = Rule(name: title, trigger: trigger, tap: .chord(Chord(0))) }
+            Button("Key combo or something else") { edit(Rule(name: title, trigger: trigger, tap: .chord(Chord(0)))) }
         }.menuStyle(.button).buttonStyle(.brandQuiet).fixedSize()
     }
 

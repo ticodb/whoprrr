@@ -106,7 +106,6 @@ struct PicklsssView: View {
 
     private func card(_ r: ShelfRanking.Ranked, dim: Bool) -> some View {
         let k = r.card
-        let tone: StatusChip.Tone = r.summary.tone == .good ? .good : r.summary.tone == .maybe ? .warn : .neutral
         return Button { Task { await c.open(k) } } label: {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "fork.knife").font(.system(size: 16, weight: .medium)).frame(width: 38, height: 38)
@@ -115,13 +114,13 @@ struct PicklsssView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(k.title).font(Brand.display(16, .semibold)).lineLimit(2).multilineTextAlignment(.leading)
                         Spacer(minLength: 6)
-                        StatusChip(text: r.summary.label, tone: tone).fixedSize()
                     }
                     Text("\(PicklsssWords.cookLine(k.cook)) · \(PicklsssWords.keeps(k.keeps)) · \(PicklsssWords.kitchenDays(k.cook.kitchenDays))")
                         .font(Brand.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
                     Text(k.kindLabel).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
                     if !k.line.isEmpty { Text(k.line).font(Brand.caption).lineLimit(2).multilineTextAlignment(.leading) }
-                    if !k.displayGear.isEmpty { GearTags(gear: k.displayGear, fits: r.summary.perItem) }
+                    if !r.listGear.isEmpty { GearTags(gear: r.listGear, fits: r.summary.perItem) }
+                    if let fit = r.listFit { Text(fit).font(Brand.caption).foregroundStyle(.secondary) }
                 }
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -132,7 +131,7 @@ struct PicklsssView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(k.title), \(k.kindLabel), \(PicklsssWords.cookLine(k.cook)), \(r.summary.label)")
+        .accessibilityLabel(([k.title, k.kindLabel, PicklsssWords.cookLine(k.cook)] + [r.listFit].compactMap { $0 }).joined(separator: ", "))
         .accessibilityHint("Opens it to see how it fits your gear")
     }
 }
@@ -141,7 +140,6 @@ struct PicklsssView: View {
 
 struct MineView: View {
     @ObservedObject private var c = PicklsssController.shared
-    @State private var downFor: ShelfCard?
     @State private var failure: String?
 
     var body: some View {
@@ -171,7 +169,7 @@ struct MineView: View {
             else if (c.mine?.picklsss ?? []).isEmpty {
                 BrandCard {
                     Text("You have not shared anything yet").font(Brand.display(15, .semibold))
-                    Text("Open one of your recipes’ menus under Recipes and choose “Share as a picklsss…”. Sharing makes your handle, your keeps and your kitchen time public.")
+                    Text("Open a recipe, choose “Share”, then “Publicly on Picklsss”. Sharing makes your handle, your keeps and your kitchen time public.")
                         .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -179,7 +177,6 @@ struct MineView: View {
             if let failure { Text(failure).font(Brand.caption).foregroundStyle(Brand.accentText) }
         }
         .task { await c.refreshMine() }
-        .sheet(item: $downFor) { k in TakeDownSheet(card: k) { Task { await c.refreshMine() } } }
     }
 
     private var burger: some View {
@@ -204,10 +201,10 @@ struct MineView: View {
             if newer { Text("Your copy is newer than the shared one. Saving a recipe never shares it; this is a separate step.").font(Brand.caption).foregroundStyle(Brand.accentText) }
             HStack(spacing: 8) {
                 if newer, let rec, let rid = rec.recipeID, let recipe = c.recipes.recipe(rid), st == .public {
-                    Button("Share the update") { c.sharing = ShareSession(controller: c, recipe: recipe, mode: .update(rec)) }.buttonStyle(.brand)
+                    Button("Share the update") { c.presentShare(ShareSession(controller: c, recipe: recipe, mode: .update(rec))) }.buttonStyle(.brand)
                 }
                 if st == .held || st == .checking || st == .refused { Button("See the private preview") { Task { await c.openOwn(k) } }.buttonStyle(.brandQuiet) }
-                if st != .removed { Button("Take it down") { downFor = k }.buttonStyle(.brandQuiet) }
+                if st != .removed { Button("Take it down") { Shared.presentSheet { TakeDownSheet(card: k) { Task { await c.refreshMine() } } } }.buttonStyle(.brandQuiet) }
             }
         }
     }
@@ -230,7 +227,7 @@ struct TakeDownSheet: View {
             HStack {
                 Spacer()
                 Button("Keep it") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
-                Button(busy ? "Taking it down…" : "Take it down") {
+                Button(busy ? "Taking it down" : "Take it down") {
                     busy = true
                     Task {
                         do { try await c.takeDown(card.id); done(); dismiss() }

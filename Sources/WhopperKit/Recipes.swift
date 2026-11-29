@@ -158,6 +158,11 @@ public struct Recipe: Codable, Identifiable, Equatable, Sendable {
         return (devices.filter { have.contains($0.id) }, devices.filter { !have.contains($0.id) })
     }
 
+    public func newGear(connected: [DeviceSignature]) -> [DeviceSignature] {
+        let saved = Set(devices.map(\.id))
+        return connected.filter { !saved.contains($0.id) }
+    }
+
     public func isComplete(connected: [DeviceSignature]) -> Bool { !devices.isEmpty && gear(connected: connected).missing.isEmpty }
 }
 

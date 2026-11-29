@@ -25,13 +25,16 @@ public struct ReceiverEnvironment: Sendable {
     public var installedInputSources: Set<String>
     public var enabledInputSources: Set<String>
     public var currentInputSource: String?
+    public var unreachableDisplayKeys: Set<String>
 
     public init(gear: [DeviceSignature] = [], plugins: [InstalledPlugin] = [], macOS: String = "14.0",
                 permissions: [Permission: PermissionStatus] = [:], sections: [String: Data] = [:],
-                installedInputSources: Set<String> = [], enabledInputSources: Set<String> = [], currentInputSource: String? = nil) {
+                installedInputSources: Set<String> = [], enabledInputSources: Set<String> = [], currentInputSource: String? = nil,
+                unreachableDisplayKeys: Set<String> = []) {
         self.gear = gear; self.plugins = plugins; self.macOS = macOS; self.permissions = permissions; self.sections = sections
         self.installedInputSources = installedInputSources; self.enabledInputSources = enabledInputSources
         self.currentInputSource = currentInputSource
+        self.unreachableDisplayKeys = unreachableDisplayKeys
     }
 }
 
@@ -113,6 +116,8 @@ public struct SetupLine: Equatable, Identifiable, Sendable {
     public var state: LineState
     /// Set for an off line whose cause is one of `OffCause`; nil for every other reason, which is only the sentence in `state`.
     public var cause: OffCause? = nil
+    /// A device-specific caveat or a missing part of a line that can otherwise go on.
+    var attentionNote: String? = nil
 }
 
 public struct FitPlan: Equatable, Sendable {
@@ -347,8 +352,9 @@ private struct Planner {
 
     mutating func lines() -> [SetupLine] {
         var out: [SetupLine] = []
-        func add(_ id: String, _ part: String, _ kind: LineKind, _ title: String, _ state: LineState, cause: OffCause? = nil) {
-            out.append(SetupLine(id: id, part: part, kind: kind, title: title, state: state, cause: state.isOff ? cause : nil))
+        func add(_ id: String, _ part: String, _ kind: LineKind, _ title: String, _ state: LineState, cause: OffCause? = nil, attentionNote: String? = nil) {
+            out.append(SetupLine(id: id, part: part, kind: kind, title: title, state: state,
+                                 cause: state.isOff ? cause : nil, attentionNote: attentionNote))
         }
         let s = setup.settings
 
@@ -374,7 +380,10 @@ private struct Planner {
             }
             add("audio.effects", "audio", .outputEffects, "Output compressor and limiter", .appliesWithNote("The output limiter is switched on and stays on."))
             let plug = a["effects"]?["plugins"]?.array ?? []
-            if !plug.isEmpty { add("audio.plugins", "audio", .outputPlugins, "Output plugins", pluginState(plug, what: "output"), cause: .pluginsMissing(pluginMissingNames(plug))) }
+            if !plug.isEmpty {
+                let st = pluginState(plug, what: "output")
+                add("audio.plugins", "audio", .outputPlugins, "Output plugins", st, cause: .pluginsMissing(pluginMissingNames(plug)), attentionNote: st.isOff ? nil : st.reason)
+            }
             for item in (a["keepAwake"]?.array ?? []) {
                 guard let g = item["gear"]?.integer, setup.gear.indices.contains(g) else { continue }
                 let d = deviceState(g, what: "speaker", allowDifferentModel: false, differentModelNote: "")
@@ -387,7 +396,8 @@ private struct Planner {
                 let st: LineState = mics.isEmpty || !ok.isEmpty
                     ? (ok.count < mics.count ? .appliesWithNote("Only for the microphones you have.") : .applies)
                     : .off("None of the microphones this keeps (\(mics.map(gearName).joined(separator: ", "))) are connected.")
-                add("audio.keepInput", "audio", .keepInput, "Keep a microphone as the input", st, cause: mics.count == 1 ? .gearMissing(mics[0]) : nil)
+                add("audio.keepInput", "audio", .keepInput, "Keep a microphone as the input", st,
+                    cause: mics.count == 1 ? .gearMissing(mics[0]) : nil, attentionNote: st.isOff ? nil : st.reason)
             }
         }
 
@@ -400,9 +410,12 @@ private struct Planner {
                 if off == nil, d.off != nil, gearGone(src) { cause = .gearMissing(src) }
                 off = off ?? d.off; extra = d.note
             }
-            add("microphone.chain", "microphone", .microphoneChain, "Microphone chain", state(off, note: note, extra), cause: cause)
+            add("microphone.chain", "microphone", .microphoneChain, "Microphone chain", state(off, note: note, extra), cause: cause, attentionNote: extra)
             let plug = m["plugins"]?.array ?? []
-            if !plug.isEmpty { add("microphone.plugins", "microphone", .microphonePlugins, "Microphone plugins", pluginState(plug, what: "microphone"), cause: .pluginsMissing(pluginMissingNames(plug))) }
+            if !plug.isEmpty {
+                let st = pluginState(plug, what: "microphone")
+                add("microphone.plugins", "microphone", .microphonePlugins, "Microphone plugins", st, cause: .pluginsMissing(pluginMissingNames(plug)), attentionNote: st.isOff ? nil : st.reason)
+            }
         }
 
         if s["windows"] != nil {
@@ -433,15 +446,20 @@ private struct Planner {
         if let d = s["display"] {
             let g = d["monitor"]?.integer ?? -1
             var st: LineState = .off("No monitor is connected.")
+            var attentionNote: String?
             var cause: OffCause?
             if setup.gear.indices.contains(g), let m = match(g) {
                 switch m.quality {
-                case .exactModel: st = .applies
+                case .exactModel:
+                    st = .applies
+                    if let device = m.receiver, env.unreachableDisplayKeys.contains(device.key) {
+                        attentionNote = "Whoprrr can’t control the \(device.model) right now."
+                    }
                 case .sameRole: st = .off("Your monitor is the \(m.receiver?.model ?? "another model"), not the \(gearName(g)) these values were made for, so they are skipped.")
                 case .none: st = .off("No monitor connected matches the \(gearName(g)) these values were made for."); cause = .gearMissing(g)
                 }
             }
-            add("display", "display", .display, "Monitor brightness, contrast, color and sharpness", st, cause: cause)
+            add("display", "display", .display, "Monitor brightness, contrast, color and sharpness", st, cause: cause, attentionNote: attentionNote)
         }
         if let language = setup.typingLanguage {
             let state: LineState

@@ -3,13 +3,6 @@ import WhopperKit
 
 // Small pieces the Picklsss and Extras pages share.
 
-/// "Tested on this gear", "Should work, untested", "Not on this setup": the gear scan's labels.
-struct FitChip: View {
-    var fit: Fit
-    var body: some View { StatusChip(text: fit.label, tone: fit == .tested || fit == .checked ? .good : fit == .untested ? .warn : .neutral) }
-}
-
-/// A gear tag: highlighted when this Mac has it, struck through when it does not.
 struct GearTag: View {
     var model: String
     var fit: ShelfRanking.GearFit
@@ -128,16 +121,12 @@ struct BuyLinkProblem: View {
 /// News about what a person took: a new version (offered, never applied) or a removal (announced in plain words, with "Put back").
 struct NoticesBar: View {
     @ObservedObject private var c = PicklsssController.shared
-    @State private var confirming: ShelfNotice?
 
     var body: some View {
         if !c.notices.isEmpty {
             VStack(spacing: 8) {
                 ForEach(c.notices) { n in row(n) }
             }
-            .confirmationDialog("Put back “\(confirming?.title ?? "")”?", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), presenting: confirming) { n in
-                Button("Put back", role: .destructive) { c.putBack(n) }
-            } message: { n in Text(putBackWords(n)) }
         }
     }
 
@@ -162,7 +151,7 @@ struct NoticesBar: View {
                         Button("See update") { Task { await c.seeUpdate(n) } }.buttonStyle(.brand)
                         Button("Skip") { c.dismissNotice(n.id) }.buttonStyle(.brandQuiet)
                     } else {
-                        if c.canPutBack(n) { Button("Put back") { confirming = n }.buttonStyle(.brand) }
+                        if c.canPutBack(n) { Button("Put back") { Shared.confirm("Put back “\(n.title)”?", message: putBackWords(n), action: "Put back") { c.putBack(n) } }.buttonStyle(.brand) }
                         Button("OK") { c.dismissNotice(n.id) }.buttonStyle(.brandQuiet)
                     }
                 }
