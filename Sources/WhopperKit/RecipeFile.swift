@@ -43,6 +43,48 @@ struct RecipeFile: Codable, Sendable {
     }
 }
 
+/// Standalone settings are stored separately so older versions can still save recipes.
+struct RecipeItemsFile: Codable, Equatable {
+    struct Entry: Codable, Equatable {
+        var items: [StoredRecipeItem]?
+        var previousItems: [StoredRecipeItem]?
+        var previousSavedAt: Date?
+        var applications: [String: RecipeItemApplication]
+    }
+
+    var byRecipe: [String: Entry] = [:]
+
+    static func url(beside recipes: URL) -> URL {
+        let stem = recipes.deletingPathExtension().lastPathComponent
+        return recipes.deletingLastPathComponent().appendingPathComponent("\(stem == "recipes" ? "recipe" : stem)-items.json")
+    }
+
+    init() {}
+
+    init(_ file: RecipeFile) {
+        for recipe in file.recipes {
+            let items = recipe.items ?? []
+            let previous = recipe.previous?.items ?? []
+            guard !items.isEmpty || !previous.isEmpty else { continue }
+            let ids = Set((items + previous).map { $0.id.uuidString })
+            byRecipe[recipe.id.uuidString] = Entry(
+                items: recipe.items, previousItems: recipe.previous?.items, previousSavedAt: recipe.previous?.savedAt,
+                applications: (file.itemApplications ?? [:]).filter { ids.contains($0.key) })
+        }
+    }
+
+    func attach(to file: inout RecipeFile) {
+        file.itemApplications = [:]
+        for i in file.recipes.indices {
+            let entry = byRecipe[file.recipes[i].id.uuidString]
+            file.recipes[i].items = entry?.items
+            let samePrevious = file.recipes[i].previous?.savedAt == entry?.previousSavedAt
+            file.recipes[i].previous?.items = samePrevious ? entry?.previousItems : nil
+            file.itemApplications?.merge(entry?.applications ?? [:]) { existing, _ in existing }
+        }
+    }
+}
+
 /// How the recipes file was found at launch.
 public enum RecipeLoadOutcome: Equatable, Sendable {
     /// No file yet.
@@ -66,12 +108,21 @@ public enum RecipeLoadOutcome: Equatable, Sendable {
 struct RecipeFileStore {
     let store: JSONStore<RecipeFile>
     var url: URL { store.url }
+    private var itemsURL: URL { RecipeItemsFile.url(beside: url) }
+    private var pendingURL: URL { itemsURL.appendingPathExtension("pending") }
+
+    private struct PendingWrite: Codable {
+        let previousRecipes: Data?
+        let previousItems: Data?
+    }
 
     init(url: URL) { store = JSONStore<RecipeFile>(url: url) }
 
     /// False when writing could overwrite something that was not read (see `RecipeLoadOutcome`).
     func load() -> (file: RecipeFile, outcome: RecipeLoadOutcome) {
         let fm = FileManager.default
+        do { try recoverPendingWrite() }
+        catch { return (RecipeFile(), .unreadable) }
         guard fm.fileExists(atPath: url.path) else { return (RecipeFile(), .fresh) }
         guard let data = try? Data(contentsOf: url) else { return (RecipeFile(), .unreadable) }
 
@@ -82,7 +133,15 @@ struct RecipeFileStore {
         if let v = version, v > RecipeFile.currentVersion { return (RecipeFile(), .newerFormat(v)) }
         guard var file = try? JSONDecoder().decode(RecipeFile.self, from: data) else { return (RecipeFile(), recover()) }
 
-        guard (version ?? 1) < RecipeFile.currentVersion else { return (file, .current) }
+        let items: RecipeItemsFile
+        do {
+            items = try Self.read(itemsURL).map { try JSONDecoder().decode(RecipeItemsFile.self, from: $0) } ?? RecipeItemsFile()
+        } catch { return (file, .unreadable) }
+
+        guard (version ?? 1) < RecipeFile.currentVersion else {
+            items.attach(to: &file)
+            return (file, .current)
+        }
 
         // An older file: keep the original beside the new one, then write the converted file.
         let from = version ?? 1
@@ -96,10 +155,62 @@ struct RecipeFileStore {
         } catch { return (convert(file), .migrationBlocked) }
         file = convert(file)
         if !store.save(file) { return (file, .migrationBlocked) }
+        items.attach(to: &file)
         return (file, .migrated(from: from, backup: backup))
     }
 
-    func save(_ file: RecipeFile) -> Bool { store.save(file) }
+    func save(_ file: RecipeFile) -> Bool {
+        var main = file
+        RecipeItemsFile().attach(to: &main)
+        main.itemApplications = nil
+        let sidecar = RecipeItemsFile(file)
+        do {
+            try recoverPendingWrite()
+            let previousItems = try Self.read(itemsURL)
+            if let previousItems, try JSONDecoder().decode(RecipeItemsFile.self, from: previousItems) == sidecar {
+                return store.save(main)
+            }
+            if previousItems == nil, sidecar.byRecipe.isEmpty { return store.save(main) }
+            guard let next = RecipeJSON.encode(sidecar) else { return false }
+            let previousRecipes = try Self.read(url)
+            try FileManager.default.createDirectory(at: itemsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if previousRecipes.flatMap(JSONValue.parse) == JSONValue.of(main) {
+                try next.write(to: itemsURL, options: .atomic)
+                return true
+            }
+            let pending = PendingWrite(previousRecipes: previousRecipes, previousItems: previousItems)
+            try JSONEncoder().encode(pending).write(to: pendingURL, options: .atomic)
+            try next.write(to: itemsURL, options: .atomic)
+            if store.save(main) {
+                try? recoverPendingWrite()
+                return true
+            }
+            try recoverPendingWrite()
+            return false
+        } catch {
+            try? recoverPendingWrite()
+            return false
+        }
+    }
+
+    /// Both files are written atomically. Until the main file changes, the sidecar write can still be rolled back.
+    private func recoverPendingWrite() throws {
+        guard let data = try Self.read(pendingURL) else { return }
+        let pending = try JSONDecoder().decode(PendingWrite.self, from: data)
+        if try Self.read(url) == pending.previousRecipes {
+            if let previous = pending.previousItems {
+                try previous.write(to: itemsURL, options: .atomic)
+            } else if FileManager.default.fileExists(atPath: itemsURL.path) {
+                try FileManager.default.removeItem(at: itemsURL)
+            }
+        }
+        try FileManager.default.removeItem(at: pendingURL)
+    }
+
+    private static func read(_ url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
 
     /// Version 1 to version 2. Everything the old file held is kept; the new fields start empty.
     private func convert(_ f: RecipeFile) -> RecipeFile {

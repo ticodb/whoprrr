@@ -29,6 +29,7 @@ public struct BackupComparison {
     private let target: WhopperBackup
     private var deviceNames: [String: String] = [:]
     private var activeRecipeLine: Int?
+    private var recipeMembershipLines: [String: Int] = [:]
 
     public init(current: WhopperBackup, target: WhopperBackup, defaults: [WhopperBackup.Component: Data] = [:]) throws {
         self.current = current
@@ -98,6 +99,20 @@ public struct BackupComparison {
         switch component {
         case .recipes:
             compareRecipes(left, right)
+        case .recipeItems:
+            let a = left?["byRecipe"], b = right?["byRecipe"]
+            for id in keys(a, b) where a?[id] != b?[id] {
+                let path: [Step] = [.key("byRecipe"), .key(id)]
+                if let owner = recipeMembershipLines[id] {
+                    patches.append(Patch(component: component, path: path, value: b?[id], lineID: owner))
+                } else {
+                    let recipes = target[.recipes].flatMap(JSONValue.parse)?["recipes"]?.array
+                    let name = Self.name(recipes?.first { $0["id"]?.string == id }?["name"])
+                    let title = name.map { "\($0) · Standalone items" } ?? component.restoreTitle
+                    add(component, path, title, a?[id], b?[id],
+                        names: (a?[id] == nil ? "None" : "Current items", b?[id] == nil ? "None" : "Saved items"))
+                }
+            }
         case .presets:
             let first = lines.count
             let a = left?["catalog"], b = right?["catalog"]
@@ -301,6 +316,7 @@ private extension BackupComparison {
                 let adding = old == nil && new?["id"] == rightActive && rightActive != nil
                 let words = removing ? ("In use", "Removed") : (adding ? ("Missing", "Added and made active") : nil)
                 guard let owner = add(component, path, name, old, new, names: words) else { return }
+                recipeMembershipLines[id] = owner
                 if removing || adding {
                     activeRecipeLine = owner
                     removedActive = removedActive || removing

@@ -245,10 +245,31 @@ final class RecipeItemTests: XCTestCase {
 
         let backup = try WhopperBackup.decode(files.capture(keyID: "local", appVersion: "test").encoded())
         XCTAssertEqual(try backup.recipeContents().first?.items, [stored])
+        XCTAssertNotNil(backup[.recipeItems])
         let oldFile = try JSONDecoder().decode(OldRecipeFile.self, from: Data(contentsOf: url))
         XCTAssertEqual(oldFile.formatVersion, 2)
         XCTAssertEqual(oldFile.recipes.map(\.name), ["Desk"])
         XCTAssertNil(oldFile.recipes.first?.sections["input"])
+        // Simulate an older version reading and saving its known fields in the main file.
+        let originalRecipes = try Data(contentsOf: url)
+        var oldJSON = try XCTUnwrap(JSONValue.parse(originalRecipes)?.object)
+        let oldRecipes = try XCTUnwrap(oldJSON["recipes"]?.array)
+        XCTAssertTrue(oldRecipes.allSatisfy { $0["items"] == nil && $0["previous"]?["items"] == nil })
+        oldJSON["recipes"] = .array(oldRecipes.map { recipe in
+            var known = recipe.object ?? [:]
+            known["items"] = nil
+            if var previous = known["previous"]?.object {
+                previous["items"] = nil
+                known["previous"] = .object(previous)
+            }
+            return .object(known)
+        })
+        oldJSON["itemApplications"] = nil
+        try XCTUnwrap(JSONValue.object(oldJSON).encoded()).write(to: url)
+        recipes.reloadAfterBackup()
+        XCTAssertEqual(recipes.recipe(desk.id)?.items, [stored])
+        try originalRecipes.write(to: url)
+        recipes.reloadAfterBackup()
 
         let duplicate = try XCTUnwrap(recipes.saveAsNew(from: desk.id, name: "Copy"))
         XCTAssertNil(duplicate.sections["input"])
@@ -269,6 +290,10 @@ final class RecipeItemTests: XCTestCase {
         XCTAssertEqual(live.settings.rules.map(\.tap), [unrelated.tap, .command("clipboard.open")])
         XCTAssertEqual(recipes.goBack(desk.id), [])
         XCTAssertEqual(live.settings.rules, [unrelated, existing])
+        recipes.delete(desk.id)
+        let remaining = try files.capture(keyID: "local", appVersion: "test")
+        let itemFile = try XCTUnwrap(remaining[.recipeItems].flatMap(JSONValue.parse))
+        XCTAssertEqual(itemFile["byRecipe"]?.object, [:])
     }
 
     @MainActor

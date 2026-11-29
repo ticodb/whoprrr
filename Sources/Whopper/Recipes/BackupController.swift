@@ -324,7 +324,7 @@ final class BackupController: ObservableObject {
                 if backup[.displayPresets] != current[.displayPresets] || backup[.displayLearned] != current[.displayLearned] {
                     Shared.model.reloadAfterBackup()
                 }
-                if backup[.recipes] != current[.recipes] { Shared.recipes.reloadAfterBackup() }
+                if backup[.recipes] != current[.recipes] || backup[.recipeItems] != current[.recipeItems] { Shared.recipes.reloadAfterBackup() }
                 if backup[.presets] != current[.presets] { Shared.presets.reloadAfterBackup(recipes: Shared.recipes) }
                 before = current
             }) else { throw RestoreFailure.pendingEdits }

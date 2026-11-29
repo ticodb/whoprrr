@@ -342,7 +342,7 @@ public final class RecipeStore: ObservableObject {
     private func makeFile(recipes: [Recipe], activeID: UUID?, appliedSections: [String: Data],
                           itemApplications: [String: RecipeItemApplication]? = nil) -> RecipeFile {
         let records = itemApplications ?? self.itemApplications
-        let ids = Set(recipes.flatMap { ($0.items ?? []).map { $0.id.uuidString } })
+        let ids = Set(recipes.flatMap { (($0.items ?? []) + ($0.previous?.items ?? [])).map { $0.id.uuidString } })
         return RecipeFile(recipes: recipes, activeID: activeID, appliedSections: appliedSections,
                           itemApplications: records.filter { ids.contains($0.key) })
     }
