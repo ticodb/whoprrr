@@ -57,6 +57,10 @@ public enum ShelfRanking {
         public var card: ShelfCard
         public var summary: Summary
         public var id: String { card.id }
+
+        /// Single-section cards may carry the whole recipe's gear. Only the opened setup can tell which models it uses.
+        public var listGear: [SharedGear] { card.parts.count == 1 ? [] : card.displayGear }
+        public var listFit: String? { card.parts.count == 1 ? nil : summary.label }
     }
 
     /// "For your gear": most of your gear first, then the same kind of gear, then the rest of the keeps order the shelf gave.

@@ -22,6 +22,23 @@ final class ShelfKindTests: XCTestCase {
         XCTAssertEqual(PicklsssWords.partList(cards.last!.parts), "Other settings")
     }
 
+    func testSingleSectionListOmitsLegacyGearAndFitClaim() {
+        let device = DeviceSignature(kind: .audioOutput, key: "speakers", name: "Desk speakers")
+        let gear = [SharedGear(device)]
+        var card = ShelfCard(id: "old", title: "Old upload", line: "", parts: ["audio"],
+                             gear: gear, cook: ShelfCook(handle: "cook"))
+        let single = ShelfRanking.inShelfOrder([card], gear: [device])[0]
+        XCTAssertEqual(single.card.kindLabel, "Audio only")
+        XCTAssertEqual(single.summary.matched, 1)
+        XCTAssertTrue(single.listGear.isEmpty)
+        XCTAssertNil(single.listFit)
+
+        card.parts.append("windows")
+        let whole = ShelfRanking.inShelfOrder([card], gear: [device])[0]
+        XCTAssertEqual(whole.listGear, gear)
+        XCTAssertNotNil(whole.listFit)
+    }
+
     func testSharingReviewLeavesOutDocumentFieldPathsAndKeepsPlainLimitDetails() {
         var setup = Personal.setup()
         var fields = setup.settings["audio"]!.object!

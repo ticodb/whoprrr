@@ -115,13 +115,13 @@ struct PicklsssView: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(k.title).font(Brand.display(16, .semibold)).lineLimit(2).multilineTextAlignment(.leading)
                         Spacer(minLength: 6)
-                        StatusChip(text: r.summary.label, tone: tone).fixedSize()
+                        if let fit = r.listFit { StatusChip(text: fit, tone: tone).fixedSize() }
                     }
                     Text("\(PicklsssWords.cookLine(k.cook)) · \(PicklsssWords.keeps(k.keeps)) · \(PicklsssWords.kitchenDays(k.cook.kitchenDays))")
                         .font(Brand.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
                     Text(k.kindLabel).font(Brand.caption).foregroundStyle(.secondary).lineLimit(2)
                     if !k.line.isEmpty { Text(k.line).font(Brand.caption).lineLimit(2).multilineTextAlignment(.leading) }
-                    if !k.displayGear.isEmpty { GearTags(gear: k.displayGear, fits: r.summary.perItem) }
+                    if !r.listGear.isEmpty { GearTags(gear: r.listGear, fits: r.summary.perItem) }
                 }
             }
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
@@ -132,7 +132,7 @@ struct PicklsssView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(k.title), \(k.kindLabel), \(PicklsssWords.cookLine(k.cook)), \(r.summary.label)")
+        .accessibilityLabel(([k.title, k.kindLabel, PicklsssWords.cookLine(k.cook)] + [r.listFit].compactMap { $0 }).joined(separator: ", "))
         .accessibilityHint("Opens it to see how it fits your gear")
     }
 }
