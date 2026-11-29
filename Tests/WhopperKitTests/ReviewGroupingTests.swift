@@ -222,7 +222,10 @@ final class ReviewGroupingTests: XCTestCase {
         XCTAssertNotNil(curve.state.reason)
         XCTAssertNil(ReviewLine(curve).note)
         XCTAssertNil(ReviewLine(try XCTUnwrap(plan.line("audio.effects"))).note)
-        let mic = try XCTUnwrap(plan.line("microphone.chain"))
+        XCTAssertNil(ReviewLine(try XCTUnwrap(plan.line("microphone.chain"))).note)
+        env.gear.removeAll { $0.kind == .audioInput }
+        env.gear.append(DeviceSignature(kind: .audioInput, key: "different", name: "Different mic"))
+        let mic = try XCTUnwrap(SharedSetupFit.plan(setup, for: env).line("microphone.chain"))
         XCTAssertFalse(mic.state.isOff)
         XCTAssertTrue(ReviewLine(mic).note?.contains("Check the level") == true)
 
