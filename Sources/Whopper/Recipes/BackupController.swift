@@ -124,6 +124,8 @@ final class BackupController: ObservableObject {
         }
     }
 
+    var canRetryPoint: Bool { failedPoint != nil }
+
     func retryPoint() {
         guard let (backup, reason) = failedPoint else { return }
         try? keepPoint(backup, reason: reason)

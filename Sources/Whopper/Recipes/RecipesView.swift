@@ -7,6 +7,9 @@ private let recipeIcons = ["house", "briefcase", "airplane", "laptopcomputer", "
 struct RecipesView: View {
     @EnvironmentObject var recipes: RecipeStore
     @EnvironmentObject var nav: WindowNav
+    @EnvironmentObject private var presets: PresetLibrary
+    @EnvironmentObject private var display: AppModel
+    @State private var showingRestorePoints = false
     @State private var connected: [DeviceSignature] = []
     @State private var creating = false
     @State private var renaming: Recipe?
@@ -18,14 +21,25 @@ struct RecipesView: View {
     private let timer = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
 
     var body: some View {
+        if showingRestorePoints {
+            RestorePointsView(controller: backups) { showingRestorePoints = false }
+        } else {
+            recipesPage
+        }
+    }
+
+    private var recipesPage: some View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHeader("Recipes", symbol: "fork.knife", subtitle: "Switch your whole setup in one click") {
                 Button("Scan my gear") { nav.page = .welcome }.buttonStyle(.brandQuiet)
                 Button("New recipe") { creating = true }.buttonStyle(.brand)
             }
             HStack(spacing: 8) {
-                Button("Back up everything") { backups.prepareExport() }.buttonStyle(.brandQuiet)
-                Button("Restore backup") { backups.chooseFile() }.buttonStyle(.brandQuiet)
+                if !recipes.recipes.isEmpty || presets.hasPersonalPresets || !display.presets.isEmpty {
+                    Button("Restore points") { showingRestorePoints = true }.buttonStyle(.brand)
+                    Button("Export a backup file") { backups.prepareExport() }.buttonStyle(.brandQuiet)
+                }
+                Button("Open a backup file") { backups.chooseFile() }.buttonStyle(.brandQuiet)
                 Menu("Share") {
                     ForEach(recipes.recipes) { recipe in
                         Menu(recipe.name) {
@@ -36,10 +50,22 @@ struct RecipesView: View {
                 }
                 .menuStyle(.borderlessButton).fixedSize().disabled(recipes.recipes.isEmpty)
             }
+            if let failure = backups.pointFailure {
+                BrandCard {
+                    HStack {
+                        Label(failure, systemImage: "exclamationmark.circle").font(Brand.caption)
+                        Spacer()
+                        if backups.canRetryPoint { Button("Try again") { backups.retryPoint() }.buttonStyle(.brandQuiet) }
+                    }
+                }
+            }
             if let status = backups.status {
                 HStack {
                     Label(status, systemImage: "checkmark.circle").font(Brand.caption)
                     Spacer()
+                    if backups.undoBackup != nil {
+                        Button("Undo") { backups.undoRestore() }.buttonStyle(.brandQuiet)
+                    }
                     Button { backups.status = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).accessibilityLabel("Dismiss backup message")
                 }
@@ -122,6 +148,7 @@ struct RecipesView: View {
                             } else {
                                 Button("Go back to the version before the last save") {}.disabled(true)
                             }
+                            Button("Restore points") { showingRestorePoints = true }
                             if recipes.canGoToAuthorsOriginal(r.id), let o = r.authorsOriginal {
                                 Button("Go back to \(o.madeBy.flatMap { $0.isEmpty ? nil : "\($0)’s" } ?? "the author’s") original, as fitted to my gear") { goToOriginal(r) }
                             }
