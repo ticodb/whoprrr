@@ -21,3 +21,17 @@ final class OnePlaceRecipeTests: XCTestCase {
         XCTAssertEqual(RecipeWording.gearStatus(Recipe(name: "Travel"), connected: [mouse]), "Not tied to any gear")
     }
 }
+
+final class RecipeNewGearTests: XCTestCase {
+    func testOnlyConnectedDevicesWithNewIdentitiesAreOffered() {
+        let saved = DeviceSignature(kind: .audioOutput, key: "desk", name: "Speakers")
+        let renamed = DeviceSignature(kind: .audioOutput, key: "desk", name: "Desk speakers")
+        let extra = DeviceSignature(kind: .audioOutput, key: "travel", name: "Speakers")
+        let recipe = Recipe(name: "Desk", devices: [saved])
+
+        XCTAssertTrue(recipe.newGear(connected: []).isEmpty)
+        XCTAssertTrue(recipe.newGear(connected: [renamed]).isEmpty)
+        XCTAssertEqual(recipe.newGear(connected: [renamed, extra]), [extra])
+        XCTAssertEqual(Recipe(name: "Travel").newGear(connected: [extra]), [extra])
+    }
+}

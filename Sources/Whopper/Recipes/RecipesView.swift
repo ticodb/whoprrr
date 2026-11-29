@@ -126,6 +126,7 @@ struct RecipesView: View {
 
     private func details(_ recipe: Recipe) -> some View {
         let gear = recipe.gear(connected: connected)
+        let newGear = recipe.newGear(connected: connected)
         return VStack(alignment: .leading, spacing: 10) {
             BrandCard {
                 HStack {
@@ -134,9 +135,15 @@ struct RecipesView: View {
                         if recipe.devices.isEmpty { Text("Not tied to any gear").font(Brand.caption) }
                         FlowChips(items: recipe.devices.map { ($0.symbol, $0.name, gear.present.contains($0)) })
                     }
-                    Spacer()
-                    Button("Update gear") { recipes.setDevices(recipe.id, connected) }.buttonStyle(.brandQuiet)
-                        .help("Use the gear connected now")
+                }
+                if !newGear.isEmpty {
+                    HStack {
+                        Text("New gear: \(RecipeWording.list(newGear.map(\.name)))")
+                            .font(Brand.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
+                        Button("Update gear") { recipes.setDevices(recipe.id, connected) }.buttonStyle(.brandQuiet)
+                            .help("Use the gear connected now")
+                    }
                 }
                 Toggle("Switch automatically", isOn: Binding(get: { recipe.autoApply }, set: { recipes.setAutoApply(recipe.id, $0) }))
                     .toggleStyle(.switch).controlSize(.small).disabled(recipe.devices.isEmpty)
