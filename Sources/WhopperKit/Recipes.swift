@@ -362,7 +362,10 @@ public final class RecipeStore: ObservableObject {
 
     public func hasChangedTakenCopy(_ id: UUID) -> Bool {
         guard let recipe = recipe(id), let original = recipe.authorsOriginal else { return false }
-        return canonicalSnapshot(recipe.sections) != canonicalSnapshot(original.fittedSections) || isModified(id)
+        if canonicalSnapshot(recipe.sections) != canonicalSnapshot(original.fittedSections) { return true }
+        guard id == activeID else { return false }
+        let live = snapshot(Set(recipe.sections.keys), sync: false)
+        return !changedParts(live: live).isEmpty
     }
 
     /// Restores pre-take settings without treating them as edits to the recipe in use.
