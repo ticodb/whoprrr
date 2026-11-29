@@ -396,7 +396,7 @@ public final class SaveBarController: ObservableObject {
                 baseline[key] = nil
             }
         }
-        guard store.activeID == recipeID, let current = snapshot()[key],
+        guard store.activeID == recipeID, let current = store.snapshot([key])[key],
               fingerprint(section, current) == copiedItem, let restored = section.copy(before, current),
               store.restore([key: restored]).isEmpty else { return false }
         if recipeID != nil, !store.saveSections(stored, applied: baseline, keepingPrevious: true) {

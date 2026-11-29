@@ -155,6 +155,42 @@ final class RecipeItemTests: XCTestCase {
     }
 
     @MainActor
+    func testOutputChainTakeAndPutBackKeepUnsyncedMicrophoneEdits() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recipes = RecipeStore(url: dir.appendingPathComponent("recipes.json"))
+        let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+        let audio = AudioSurface()
+        let original = PluginSlot(name: "Original output", manufacturer: "Apple", type: 1, subtype: 2, manufacturerCode: 3)
+        let incoming = PluginSlot(name: "Shared output", manufacturer: "Apple", type: 1, subtype: 4, manufacturerCode: 3)
+        let microphone = PluginSlot(name: "Microphone effect", manufacturer: "Apple", type: 1, subtype: 5, manufacturerCode: 3)
+        audio.settings.eq.plugins = [original]
+        audio.settings.eq.dynamics.limiterEnabled = true
+        audio.settings.mic.plugins = [microphone]
+        recipes.register(audio)
+        let desk = recipes.addTaken(Recipe(name: "Desk", sections: ["audio": try XCTUnwrap(audio.captureLiveRecipeData())]))
+        XCTAssertEqual(recipes.apply(desk.id), [])
+        bar.start()
+        let changes = RecipeItemStore(recipes: recipes, saveBar: bar)
+        let item = RecipeItem.chain(.outputChain, [incoming])
+        let target = try XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true))
+        let firstMicEdit = Data([1, 2, 3])
+        audio.unsyncedMicState = firstMicEdit
+        let saved = try XCTUnwrap(changes.save(item, in: target, fromShelf: true))
+        XCTAssertEqual(audio.settings.eq.plugins.map(\.name), [incoming.name])
+        XCTAssertEqual(audio.settings.mic.plugins[0].state, firstMicEdit)
+        let stored = try XCTUnwrap(recipes.active?.sections["audio"].flatMap { RecipeJSON.decode(AudioSettings.self, from: $0) })
+        XCTAssertEqual(stored.mic.plugins, [microphone])
+
+        let secondMicEdit = Data([4, 5, 6])
+        audio.unsyncedMicState = secondMicEdit
+        XCTAssertTrue(saved.undo())
+        XCTAssertEqual(audio.settings.eq.plugins, [original])
+        XCTAssertEqual(audio.settings.mic.plugins[0].state, secondMicEdit)
+    }
+
+    @MainActor
     func testOutputChainRequiresSafeLimiterAndChangesOnlyItsSlots() throws {
         var audio = AudioSettings()
         audio.mic.gainDB = 4
@@ -183,6 +219,29 @@ private final class InputSurface: RecipeSurface {
 
     func applyRecipeData(_ data: Data) -> Bool {
         guard let value = RecipeJSON.decode(InputSettings.self, from: data) else { return false }
+        settings = value
+        return true
+    }
+}
+
+private final class AudioSurface: RecipeSurface {
+    let recipeKey = "audio"
+    let recipeTitle = "Audio"
+    var settings = AudioSettings()
+    var unsyncedMicState: Data?
+
+    func captureRecipeData() -> Data? {
+        if let unsyncedMicState {
+            settings.mic.plugins[0].state = unsyncedMicState
+            self.unsyncedMicState = nil
+        }
+        return captureLiveRecipeData()
+    }
+
+    func captureLiveRecipeData() -> Data? { RecipeJSON.encode(settings) }
+
+    func applyRecipeData(_ data: Data) -> Bool {
+        guard let value = RecipeJSON.decode(AudioSettings.self, from: data) else { return false }
         settings = value
         return true
     }
