@@ -321,7 +321,7 @@ public final class PresetLibrary: ObservableObject {
     }
 
     public func update(_ entry: PresetEntry, with data: Data, at location: PresetLocation,
-                       recipePart: String, recipes: RecipeStore,
+                       recipePart: String? = nil, recipes: RecipeStore? = nil,
                        mergeRecipePart: ((Data, Data) -> Data?)? = nil) -> Update? {
         let control = location.control
         guard !entry.isFactory, let before = catalog.record(entry.id, for: control) else { return nil }
@@ -329,17 +329,17 @@ public final class PresetLibrary: ObservableObject {
         next.edit(entry.id, for: control, data: data)
         guard let after = next.record(entry.id, for: control) else { return nil }
         // An update of a different row is a preset-only edit. It does not save unrelated live recipe changes.
-        let recipe = catalog.selections[location] == entry.id ? recipes.active : nil
-        let included = recipe.flatMap { $0.sections[recipePart] == nil ? nil : $0 }
-        let edit = included.flatMap { recipes.presetSave(for: $0, part: recipePart, merge: mergeRecipePart) }
+        let recipe = catalog.selections[location] == entry.id ? recipes?.active : nil
+        let included = recipe.flatMap { recipe in recipePart.flatMap { recipe.sections[$0] == nil ? nil : recipe } }
+        let edit = included.flatMap { recipes?.presetSave(for: $0, part: recipePart, merge: mergeRecipePart) }
         guard commit(next, recipes: recipes, edit: edit) else { return nil }
         let message = included.map { "“\(entry.name)” updated and saved to \($0.name)." } ?? "“\(entry.name)” updated."
         return Update(message: message, id: entry.id, control: control, before: before, after: after, recipeEdit: edit)
     }
 
-    public func undo(_ update: Update, recipes: RecipeStore, applyRecipe: Bool = true) -> Bool {
+    public func undo(_ update: Update, recipes: RecipeStore? = nil, applyRecipe: Bool = true) -> Bool {
         guard catalog.record(update.id, for: update.control) == update.after else { return false }
-        let edit = update.recipeEdit.flatMap { recipes.presetUndo($0) }
+        let edit = update.recipeEdit.flatMap { recipes?.presetUndo($0) }
         if update.recipeEdit != nil, edit == nil { return false }
         var next = catalog
         next.restore(update.before, id: update.id, for: update.control)

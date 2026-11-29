@@ -72,177 +72,122 @@ class RecipeHarnessCase: XCTestCase {
     let road: [DeviceSignature] = [.init(kind: .audioOutput, key: "airpods", name: "AirPods")]
 }
 
-// MARK: The pinned save bar
-
-final class SaveBarTests: RecipeHarnessCase {
-    func makeDesk(_ h: Harness) -> Recipe {
-        h.store.create(name: "Desk", symbol: "house", includes: ["audio", "windows"], devices: home, autoApply: true)
+final class AutosaveTests: RecipeHarnessCase {
+    func makeDesk(_ h: Harness, includes: Set<String> = ["audio", "windows"]) -> Recipe {
+        h.store.create(name: "Desk", symbol: "house", includes: includes, devices: home, autoApply: true)
     }
 
-    func change(_ h: Harness, _ value: String) {
-        h.audio.value = value
+    func edit(_ h: Harness, audio: String) {
+        h.audio.value = audio
         h.bar.settingsDidChange()
     }
 
-    func testFirstEditShowsImmediatelyAndAsManyEditsAsNeededStayInOneBar() {
+    func testDebouncesAndRetainsOneEarlierVersionPerVisit() {
         let h = harness()
-        _ = makeDesk(h)
-        XCTAssertTrue(h.bar.changedSections.isEmpty)
-        change(h, "bass+3")
+        let desk = makeDesk(h)
+        edit(h, audio: "first")
+        h.sched.advance(1.9)
+        XCTAssertEqual(h.store.active, desk)
+        edit(h, audio: "second")
+        h.sched.advance(1.9)
+        XCTAssertEqual(h.store.active, desk)
+        h.sched.advance(0.1)
+        XCTAssertEqual(h.bar.confirmation?.message, "Saved to Desk")
+        let second = h.store.active
+        h.sched.advance(4)
+        XCTAssertNil(h.bar.confirmation)
         XCTAssertEqual(h.bar.changedSections, ["audio"])
-        h.sched.advance(60)
-        change(h, "bass+4")
-        h.windows.value = "tiled"
-        h.bar.settingsDidChange()
-        XCTAssertEqual(h.bar.changedSections, ["audio", "windows"])
-        XCTAssertNil(h.bar.confirmation)
-        XCTAssertEqual(h.sched.pending, 0)
-    }
-
-    func testPuttingAnEditedValueBackByHandClearsTheBar() {
-        let h = harness()
-        _ = makeDesk(h)
-        change(h, "bass+3")
-        change(h, "home-audio")
-        XCTAssertTrue(h.bar.changedSections.isEmpty)
-        XCTAssertNil(h.bar.confirmation)
-    }
-
-    func testSavingConfirmsImmediatelyAndDismissesInFourSeconds() {
-        let h = harness()
-        let recipe = makeDesk(h)
-        change(h, "bass+3")
-        XCTAssertTrue(h.bar.save())
-        XCTAssertTrue(h.bar.changedSections.isEmpty)
-        XCTAssertEqual(h.bar.confirmation, .init(message: "Saved to recipe Desk", canUndo: true))
-        h.sched.advance(3.99)
-        XCTAssertNotNil(h.bar.confirmation)
-        h.sched.advance(0.01)
-        XCTAssertNil(h.bar.confirmation)
-        XCTAssertFalse(h.store.isModified(recipe.id))
-    }
-
-    func testUndoRecipeSaveRestoresPreviousRecipeAndKeepsLiveEdits() {
-        let h = harness()
-        let recipe = makeDesk(h)
-        change(h, "bass+3")
-        h.windows.value = "tiled"
-        h.bar.settingsDidChange()
-        XCTAssertTrue(h.bar.save())
-        h.bar.undoSave()
-        XCTAssertEqual(h.audio.value, "bass+3")
-        XCTAssertEqual(h.windows.value, "tiled")
-        XCTAssertEqual(h.store.recipe(recipe.id), recipe)
-        XCTAssertEqual(h.bar.changedSections, ["audio", "windows"])
-        XCTAssertTrue(h.store.isModified(recipe.id))
-    }
-
-    func testNewEditInvalidatesUndo() {
-        let h = harness()
-        _ = makeDesk(h)
-        change(h, "bass+3")
-        XCTAssertTrue(h.bar.save())
-        change(h, "bass+4")
-        XCTAssertNil(h.bar.confirmation)
-        h.bar.undoSave()
-        XCTAssertEqual(h.audio.value, "bass+4")
-        XCTAssertEqual(h.bar.changedSections, ["audio"])
-    }
-
-    func testNoConfirmationWhenThereIsNothingToSave() {
-        let h = harness()
-        _ = makeDesk(h)
-        XCTAssertFalse(h.bar.save())
-        XCTAssertNil(h.bar.confirmation)
-    }
-
-    func testPutBackWorksWithoutARecipeAndUndoRestoresTheDraft() {
-        let h = harness()
-        h.bar.start()
-        change(h, "bass+3")
-        h.windows.value = "tiled"
-        h.bar.settingsDidChange()
-        XCTAssertFalse(h.bar.save())
-        h.bar.putBack()
-        XCTAssertEqual(h.audio.value, "home-audio")
-        XCTAssertEqual(h.windows.value, "home-windows")
-        XCTAssertTrue(h.bar.changedSections.isEmpty)
-        XCTAssertEqual(h.bar.confirmation?.message, "Changes put back")
-        h.bar.undoSave()
-        XCTAssertEqual(h.audio.value, "bass+3")
-        XCTAssertEqual(h.windows.value, "tiled")
-        XCTAssertEqual(h.bar.changedSections, ["audio", "windows"])
-    }
-
-    func testPutBackLeavesSavedRecipeAndPreviousVersionIntact() {
-        let h = harness()
-        let recipe = makeDesk(h)
-        change(h, "bass+3")
-        h.bar.putBack()
-        XCTAssertEqual(h.store.recipe(recipe.id), recipe)
-        XCTAssertFalse(h.store.isModified(recipe.id))
-    }
-
-    func testCreateRecipeWithoutAnActiveRecipeAndUndo() throws {
-        let h = harness()
-        h.bar.start()
-        change(h, "bass+3")
-        XCTAssertTrue(h.bar.saveAsNew(name: "Desk", devices: home))
-        let copy = try XCTUnwrap(h.store.active)
-        XCTAssertEqual(copy.name, "Desk")
-        XCTAssertEqual(copy.devices, home)
-        XCTAssertEqual(copy.sections, RecipeStore.sections(["audio": "bass+3", "windows": "home-windows"]))
-        XCTAssertTrue(h.bar.changedSections.isEmpty)
-        h.bar.undoSave()
-        XCTAssertNil(h.store.active)
-        XCTAssertTrue(h.store.recipes.isEmpty)
-        XCTAssertEqual(h.bar.changedSections, ["audio"])
-    }
-
-    func testCreateRecipeLeavesOriginalAndSelectsNewRecipe() throws {
-        let h = harness()
-        let recipe = makeDesk(h)
-        change(h, "bass+3")
-        XCTAssertTrue(h.bar.saveAsNew(name: "Desk 2"))
-        XCTAssertEqual(h.store.recipe(recipe.id), recipe)
-        XCTAssertEqual(h.store.active?.name, "Desk 2")
-        XCTAssertFalse(try XCTUnwrap(h.store.active).autoApply)
-    }
-
-    func testReapplyingRecipeClearsItsChanges() {
-        let h = harness()
-        let recipe = makeDesk(h)
-        change(h, "bass+3")
-        h.store.apply(recipe.id)
-        XCTAssertTrue(h.bar.changedSections.isEmpty)
-    }
-
-    func testDraftAndLandingSurviveRelaunchWithoutARecipe() {
-        let h = harness()
-        h.bar.start()
-        change(h, "bass+3")
+        edit(h, audio: "third")
         h.bar.noteLeaving()
-        let reopened = harness(url: h.url)
-        reopened.audio.value = "bass+3"
-        reopened.bar.start()
-        XCTAssertEqual(reopened.bar.changedSections, ["audio"])
-        XCTAssertEqual(reopened.bar.takeLandingPart(), "audio")
-        XCTAssertNil(reopened.bar.takeLandingPart())
-        reopened.bar.putBack()
-        XCTAssertEqual(reopened.audio.value, "home-audio")
+        XCTAssertTrue(h.bar.changedSections.isEmpty)
+        XCTAssertEqual(h.store.active?.previous?.sections, desk.sections)
+        let third = h.store.active
+        XCTAssertNotEqual(second?.sections, third?.sections)
+        edit(h, audio: "fourth")
+        XCTAssertTrue(h.bar.save())
+        XCTAssertEqual(h.store.active?.previous?.sections, third?.sections)
     }
 
-    func testOldRecipeBaselineStillFindsAndLandsOnUnsavedEdit() throws {
+    func testAbsentPartStaysLiveUntilExplicitlyAdded() {
+        let h = harness()
+        let desk = makeDesk(h, includes: ["audio"])
+        h.windows.value = "tiled"
+        h.bar.settingsDidChange()
+        h.sched.advance(3)
+        XCTAssertEqual(h.store.active, desk)
+        XCTAssertEqual(h.bar.unaddedSections.map(\.id), ["windows"])
+        h.bar.noteLeaving()
+        XCTAssertTrue(h.bar.changedSections.isEmpty)
+        XCTAssertEqual(h.windows.value, "tiled")
+        XCTAssertTrue(h.bar.keepPart("windows"))
+        XCTAssertEqual(h.store.active?.sections["windows"], RecipeStore.sections(["windows": "tiled"])["windows"])
+    }
+
+    func testNoActiveRecipeHasNoRows() {
+        let h = harness()
+        h.bar.start()
+        edit(h, audio: "bass")
+        XCTAssertFalse(h.bar.pending)
+        XCTAssertTrue(h.bar.changedSections.isEmpty)
+    }
+
+    func testPutBackOnlyOneSectionAndUndoSavesItAgain() {
         let h = harness()
         _ = makeDesk(h)
-        h.audio.value = "bass+3"
-        h.store.noteLeaving()
-        try FileManager.default.removeItem(at: h.url.deletingLastPathComponent().appendingPathComponent("save-draft.json"))
+        edit(h, audio: "bass")
+        h.windows.value = "tiled"
+        XCTAssertTrue(h.bar.save())
+        h.bar.putBack("audio")
+        XCTAssertEqual(h.store.active?.sections, RecipeStore.sections(["audio": "home-audio", "windows": "tiled"]))
+        XCTAssertEqual(h.bar.changedSections, ["windows"])
+        h.bar.undoSave()
+        XCTAssertEqual(h.store.active?.sections, RecipeStore.sections(["audio": "bass", "windows": "tiled"]))
+    }
+
+    func testNewRecipeKeepsLiveAndRestoresOriginalCheckpoint() {
+        let h = harness()
+        let desk = makeDesk(h, includes: ["audio"])
+        edit(h, audio: "bass")
+        XCTAssertTrue(h.bar.save())
+        XCTAssertTrue(h.bar.keepPart("windows"))
+        XCTAssertTrue(h.bar.saveAsNew(name: "Desk 2"))
+        XCTAssertEqual(h.store.recipe(desk.id), desk)
+        XCTAssertEqual(h.store.active?.sections, RecipeStore.sections(["audio": "bass", "windows": "home-windows"]))
+        XCTAssertTrue(h.bar.changedSections.isEmpty)
+    }
+
+    func testLaunchDifferencesWaitForAnAnswerAndDoNotLeakIntoOtherSaves() {
+        let h = harness()
+        let desk = makeDesk(h)
         let reopened = harness(url: h.url)
-        reopened.audio.value = "bass+3"
+        reopened.audio.value = "leftover"
         reopened.bar.start()
-        XCTAssertEqual(reopened.bar.changedSections, ["audio"])
-        XCTAssertEqual(reopened.bar.takeLandingPart(), "audio")
+        XCTAssertEqual(reopened.bar.startupParts, ["audio"])
+        edit(reopened, audio: "new bass")
+        reopened.windows.value = "tiled"
+        reopened.bar.settingsDidChange()
+        reopened.sched.advance(2)
+        XCTAssertEqual(reopened.store.active?.sections["audio"], desk.sections["audio"])
+        XCTAssertEqual(reopened.store.active?.sections["windows"], RecipeStore.sections(["windows": "tiled"])["windows"])
+        XCTAssertTrue(reopened.bar.keepPart("audio"))
+        XCTAssertTrue(reopened.bar.startupParts.isEmpty)
+        XCTAssertEqual(reopened.store.active?.sections["audio"], RecipeStore.sections(["audio": "new bass"])["audio"])
+    }
+
+    func testFailedWriteKeepsTheLiveChangeForRetry() throws {
+        let h = harness()
+        let desk = makeDesk(h)
+        let directory = h.url.deletingLastPathComponent()
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        edit(h, audio: "bass")
+        h.sched.advance(2)
+        XCTAssertTrue(h.bar.saveFailed)
+        XCTAssertEqual(h.audio.value, "bass")
+        XCTAssertEqual(h.store.active, desk)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+        XCTAssertTrue(h.bar.save())
+        XCTAssertFalse(h.bar.saveFailed)
+        XCTAssertEqual(h.store.active?.sections["audio"], RecipeStore.sections(["audio": "bass"])["audio"])
     }
 }
 
@@ -358,106 +303,13 @@ extension RecipeStore {
     static func sections(_ values: [String: String]) -> [String: Data] { values.mapValues { RecipeJSON.encode(["v": $0])! } }
 }
 
-// MARK: Unsaved state, left on the stove
-
-final class UnsavedStateTests: RecipeHarnessCase {
-    func testUnsavedStateSurvivesQuitAndRelaunch() {
-        let url = tmpDir().appendingPathComponent("recipes.json")
-        let h = harness(url: url)
-        let r = h.store.create(name: "Desk", symbol: "house", includes: ["audio", "windows"], devices: home, autoApply: true)
-        h.audio.value = "bass+3"                    // the surface saves its own settings; the recipe file keeps the baseline
-        XCTAssertTrue(h.store.isModified(r.id))
-        tick(); h.store.noteChange(persist: true)
-
-        let h2 = harness(url: url)                  // relaunch: the audio surface loads what it saved
-        h2.audio.value = "bass+3"
-        XCTAssertEqual(h2.store.activeID, r.id)
-        XCTAssertTrue(h2.store.isModified(r.id))
-        XCTAssertEqual(h2.store.changedPartTitles(), ["Audio"])
-        XCTAssertEqual(h2.store.recipe(r.id)?.sections["audio"], RecipeJSON.encode(["v": "home-audio"]))     // the recipe itself is untouched
-    }
-
-    func testClosingTheWindowWithChangesLeavesAReminderThatSurvivesRelaunch() {
-        let url = tmpDir().appendingPathComponent("recipes.json")
-        let h = harness(url: url)
-        let r = h.store.create(name: "Desk", symbol: "house", includes: ["audio", "windows"], devices: [], autoApply: false)
-        h.audio.value = "bass+3"; h.bar.settingsDidChange()
-        let changedAt = clock
-        tick(3600)
-        h.store.noteLeaving()
-        XCTAssertEqual(h.store.stove, LeftOnStove(recipeID: r.id, parts: ["audio"], changedAt: changedAt, landed: false))
-        XCTAssertTrue(h.store.isModified(r.id))                              // the change stays live
-
-        let h2 = harness(url: url)
-        h2.audio.value = "bass+3"
-        XCTAssertEqual(h2.store.stove, h.store.stove)
-        XCTAssertEqual(h2.store.takeLandingPart(), "audio")                  // lands on the page that changed, once
-        XCTAssertNil(h2.store.takeLandingPart())
-        XCTAssertNotNil(h2.store.stove)                                      // the reminder stays
-        h2.store.noteLeaving()                                               // leaving again lands again
-        XCTAssertEqual(h2.store.takeLandingPart(), "audio")
-        XCTAssertEqual(h2.store.stove?.changedAt, changedAt)                 // still "changed yesterday", not "just now"
-    }
-
-    func testLeavingWithNothingUnsavedLeavesNoReminder() {
-        let h = harness()
-        _ = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
-        h.store.noteLeaving()
-        XCTAssertNil(h.store.stove)
-        XCTAssertNil(h.store.takeLandingPart())
-    }
-
-    func testReminderClearsOnSavePutBackApplyDeleteAndChangingItBack() {
-        func leave(_ h: Harness) -> Recipe {
-            let r = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
-            h.audio.value = "x"; h.bar.settingsDidChange(); h.store.noteLeaving()
-            XCTAssertNotNil(h.store.stove)
-            return r
-        }
-        var h = harness(); var r = leave(h)
-        h.bar.save(); XCTAssertNil(h.store.stove)
-        h = harness(); r = leave(h)
-        h.bar.putBack(); XCTAssertNil(h.store.stove)
-        h = harness(); r = leave(h)
-        h.store.apply(r.id); XCTAssertNil(h.store.stove)
-        h = harness(); r = leave(h)
-        h.store.delete(r.id); XCTAssertNil(h.store.stove)
-        h = harness(); r = leave(h)
-        h.audio.value = "home-audio"; h.bar.settingsDidChange(); XCTAssertNil(h.store.stove)
-        h = harness(); r = leave(h)
-        h.bar.saveAsNew(name: "Desk 2"); XCTAssertNil(h.store.stove)
-    }
-
-    func testReminderThatNoLongerAppliesIsDroppedAtLaunch() {
-        let url = tmpDir().appendingPathComponent("recipes.json")
-        let h = harness(url: url)
-        _ = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
-        h.audio.value = "x"; h.bar.settingsDidChange(); h.store.noteLeaving()
-        let h2 = harness(url: url)                  // relaunch, but the audio settings are back to what the recipe holds
-        h2.bar.start()
-        XCTAssertNil(h2.store.stove)
-        XCTAssertTrue(h2.bar.changedSections.isEmpty)
-        let h3 = harness(url: url)
-        XCTAssertNil(h3.store.stove)                // and that was written down
-    }
-
-    func testTheBarAndTheReminderGoTogether() {
-        let h = harness()
-        _ = h.store.create(name: "Desk", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
-        h.audio.value = "x"; h.bar.settingsDidChange(); h.store.noteLeaving()
-        XCTAssertNotNil(h.store.stove)
-        XCTAssertEqual(h.bar.changedSections, ["audio"])
-        h.bar.putBack()
-        XCTAssertNil(h.store.stove); XCTAssertTrue(h.bar.changedSections.isEmpty)
-    }
-}
-
 // MARK: Auto-switch
 
 final class AutoSwitchTests: RecipeHarnessCase {
     /// Home is the active recipe with the road gear connected: Road wants to take over.
     func scene() -> (Harness, Recipe, Recipe) {
         let h = harness()
+        h.store.beforeReplacingSettings = nil; h.store.afterReplacingSettings = nil
         let homeR = h.store.create(name: "Desk", symbol: "house", includes: ["audio", "windows"], devices: home, autoApply: true)
         h.audio.value = "road-audio"
         let roadR = h.store.create(name: "Road", symbol: "airplane", includes: ["audio", "windows"], devices: road, autoApply: true)

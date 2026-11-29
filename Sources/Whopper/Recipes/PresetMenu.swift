@@ -32,25 +32,17 @@ final class PresetActions: ObservableObject {
     func apply(_ entry: PresetEntry, on surface: PresetSurface) {
         guard surface.apply(entry.data) else { problem = "Could not apply that preset."; return }
         if !Shared.presets.select(entry.id, at: surface.location) { couldNotSave() }
-        Shared.saveBar.didChoosePreset(in: surface.key) {
-            SaveBarSurfaces.mergePreset(surface, from: $0, into: $1, applying: entry)
-        }
+        Shared.saveBar.settingsDidChange()
     }
 
     @discardableResult
     func update(_ entry: PresetEntry, on surface: PresetSurface) -> Bool {
         guard !entry.isFactory else { return false }
-        let inUse = surface.groups(in: Shared.presets).inUse?.id == entry.id
-        let merge = savePart(of: surface)
-        let saved = Shared.saveBar.savePreset(entry.name, in: inUse ? surface.key : nil, copy: merge) {
+        let saved = Shared.saveBar.savePreset(entry.name) {
             surface.sync()
             guard let data = surface.capture(),
-                  let update = Shared.presets.update(entry, with: data, at: surface.location,
-                                                     recipePart: surface.recipePart, recipes: Shared.recipes,
-                                                     mergeRecipePart: merge) else {
-                return nil
-            }
-            return { Shared.presets.undo(update, recipes: Shared.recipes, applyRecipe: false) }
+                  let update = Shared.presets.update(entry, with: data, at: surface.location) else { return nil }
+            return { Shared.presets.undo(update) }
         }
         if !saved { couldNotSave() }
         return saved
@@ -58,23 +50,14 @@ final class PresetActions: ObservableObject {
 
     @discardableResult
     func create(_ name: String, on surface: PresetSurface) -> Bool {
-        let merge = savePart(of: surface)
-        let saved = Shared.saveBar.savePreset(name, in: surface.key, copy: merge) {
+        let saved = Shared.saveBar.savePreset(name) {
             surface.sync()
             guard let data = surface.capture(),
-                  let creation = Shared.presets.create(name, data: data, at: surface.location,
-                                                       recipePart: surface.recipePart, recipes: Shared.recipes,
-                                                       mergeRecipePart: merge) else {
-                return nil
-            }
-            return { Shared.presets.undoCreation(creation, recipes: Shared.recipes) }
+                  let creation = Shared.presets.create(name, data: data, at: surface.location) else { return nil }
+            return { Shared.presets.undoCreation(creation) }
         }
         if !saved { couldNotSave() }
         return saved
-    }
-
-    private func savePart(of surface: PresetSurface) -> (Data, Data) -> Data? {
-        { SaveBarSurfaces.mergePreset(surface, from: $0, into: $1) }
     }
 
     func couldNotSave() {
