@@ -4,6 +4,9 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+### Fixed
+- **Loud flash when an app joins or leaves.** An app turned down in the mixer no longer plays at its own volume for a moment while the equalizer changes its audio route, for example when another app or browser tab opens audio. The fix in beta 11 did not hold.
+
 ## 0.9.0 beta 11: it saves itself
 
 Released 2026-11-29.

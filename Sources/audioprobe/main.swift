@@ -1,6 +1,7 @@
 import Foundation
 setvbuf(stdout, nil, _IONBF, 0)
 import AudioCore
+import CoreAudio
 
 // Read-mostly probe for the audio module. Usage:
 //   audioprobe list
@@ -39,6 +40,31 @@ case "plugins":
         print("\(info.manufacturer) / \(info.name): \(result)")
     }
     exit(0)
+case "tone":
+    // audioprobe tone <device-uid> <delay> <seconds>: a constant tone into one device, for the hold hardware test.
+    // Point it at the Whoprrr Mic loopback and nothing is audible.
+    let rest = Array(args.dropFirst())
+    guard rest.count == 3, let delay = Double(rest[1]), let seconds = Double(rest[2]),
+          let dev = system.devices().first(where: { $0.uid == rest[0] && $0.hasOutput }) else { print("usage: tone <uid> <delay> <seconds>"); exit(1) }
+    let rate = 48000.0
+    nonisolated(unsafe) var phase = 0.0
+    var proc: AudioDeviceIOProcID?
+    AudioDeviceCreateIOProcIDWithBlock(&proc, dev.objectID, nil) { _, _, _, out, _ in
+        for b in UnsafeMutableAudioBufferListPointer(out) {
+            guard let data = b.mData else { continue }
+            let p = data.assumingMemoryBound(to: Float.self), ch = Int(b.mNumberChannels)
+            for i in 0..<Int(b.mDataByteSize) / 4 / max(ch, 1) {
+                let v = Float(0.1 * sin(phase)); phase += 2 * Double.pi * 1000 / rate
+                for c in 0..<ch { p[i * ch + c] = v }
+            }
+        }
+    }
+    guard let proc else { exit(1) }
+    print("ready")
+    Thread.sleep(forTimeInterval: delay)
+    AudioDeviceStart(dev.objectID, proc)
+    Thread.sleep(forTimeInterval: seconds)
+    AudioDeviceStop(dev.objectID, proc)
 case "list":
     let din = system.defaultInputUID(), dout = system.defaultOutputUID()
     for d in system.devices() {
