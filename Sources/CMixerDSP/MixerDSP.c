@@ -49,7 +49,10 @@ struct WhoprrrMixer {
     atomic_bool faded;
     atomic_bool badLayout;
     atomic_bool suspended;
-    atomic_ullong firstRender;
+    atomic_bool fadeBackIn;
+    atomic_bool standby;
+    atomic_bool parked;
+    atomic_ullong firstRender, lastRender, lastActiveRender, lastSignal, lastActiveSignal;
     WhoprrrGainRamp master;
     MixerChannel channels[];
 };
@@ -67,7 +70,14 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->faded, false);
     atomic_init(&mixer->badLayout, false);
     atomic_init(&mixer->suspended, false);
+    atomic_init(&mixer->fadeBackIn, false);
+    atomic_init(&mixer->standby, false);
+    atomic_init(&mixer->parked, false);
     atomic_init(&mixer->firstRender, 0);
+    atomic_init(&mixer->lastRender, 0);
+    atomic_init(&mixer->lastActiveRender, 0);
+    atomic_init(&mixer->lastSignal, 0);
+    atomic_init(&mixer->lastActiveSignal, 0);
     float start = fadeIn ? 0 : 1;
     mixer->master = (WhoprrrGainRamp){.gain = start, .target = start};
     for (uint32_t i = 0; i < count; i++) {
@@ -97,16 +107,74 @@ bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->badLayout, memory_order_relaxed);
 }
 
+struct WhoprrrIOHeartbeat {
+    atomic_ullong last;
+};
+
+WhoprrrIOHeartbeat *whoprrr_io_heartbeat_create(void) {
+    WhoprrrIOHeartbeat *heartbeat = malloc(sizeof(*heartbeat));
+    if (heartbeat) atomic_init(&heartbeat->last, 0);
+    return heartbeat;
+}
+
+void whoprrr_io_heartbeat_destroy(WhoprrrIOHeartbeat *heartbeat) {
+    free(heartbeat);
+}
+
+void whoprrr_io_heartbeat_note(WhoprrrIOHeartbeat *heartbeat, uint64_t uptime) {
+    atomic_store_explicit(&heartbeat->last, uptime, memory_order_release);
+}
+
+uint64_t whoprrr_io_heartbeat_last(const WhoprrrIOHeartbeat *heartbeat) {
+    return atomic_load_explicit(&heartbeat->last, memory_order_acquire);
+}
+
+void whoprrr_mixer_set_standby(WhoprrrMixer *mixer, bool standby) {
+    // Releasing the hand-over publishes everything the old route last wrote to the shared plugin rack.
+    if (standby) atomic_store_explicit(&mixer->parked, false, memory_order_relaxed);
+    atomic_store_explicit(&mixer->standby, standby, memory_order_release);
+}
+
+bool whoprrr_mixer_is_standby(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->standby, memory_order_acquire);
+}
+
+void whoprrr_mixer_note_parked(WhoprrrMixer *mixer) {
+    atomic_store_explicit(&mixer->parked, true, memory_order_release);
+}
+
+bool whoprrr_mixer_is_parked(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->parked, memory_order_acquire);
+}
+
 void whoprrr_mixer_suspend(WhoprrrMixer *mixer) {
     atomic_store_explicit(&mixer->suspended, true, memory_order_relaxed);
+}
+
+void whoprrr_mixer_resume(WhoprrrMixer *mixer) {
+    atomic_store_explicit(&mixer->masterTarget, 1, memory_order_relaxed);
+    atomic_store_explicit(&mixer->faded, false, memory_order_relaxed);
+    atomic_store_explicit(&mixer->fadeBackIn, true, memory_order_relaxed);
+    atomic_store_explicit(&mixer->suspended, false, memory_order_release);
 }
 
 bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->suspended, memory_order_relaxed);
 }
 
-void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime) {
-    atomic_store_explicit(&mixer->firstRender, uptime, memory_order_relaxed);
+void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime, bool active, bool signal) {
+    atomic_store_explicit(&mixer->lastRender, uptime, memory_order_release);
+    if (signal) atomic_store_explicit(&mixer->lastSignal, uptime, memory_order_release);
+    if (!active) return;
+    if (signal) atomic_store_explicit(&mixer->lastActiveSignal, uptime, memory_order_release);
+    if (!atomic_load_explicit(&mixer->firstRender, memory_order_relaxed))
+        atomic_store_explicit(&mixer->firstRender, uptime, memory_order_release);
+    atomic_store_explicit(&mixer->lastActiveRender, uptime, memory_order_release);
+}
+
+uint64_t whoprrr_mixer_last_render(const WhoprrrMixer *mixer, bool active, bool signal) {
+    if (signal) return atomic_load_explicit(active ? &mixer->lastActiveSignal : &mixer->lastSignal, memory_order_acquire);
+    return atomic_load_explicit(active ? &mixer->lastActiveRender : &mixer->lastRender, memory_order_acquire);
 }
 
 uint64_t whoprrr_mixer_first_render(const WhoprrrMixer *mixer) {
@@ -176,6 +244,9 @@ uint32_t whoprrr_mixer_sum(WhoprrrMixer *mixer, const AudioBufferList *input,
 
 void whoprrr_mixer_finish(WhoprrrMixer *mixer, float *left, float *right, uint32_t frames) {
     float target = atomic_load_explicit(&mixer->masterTarget, memory_order_relaxed);
+    if (atomic_exchange_explicit(&mixer->fadeBackIn, false, memory_order_relaxed)) {
+        mixer->master = (WhoprrrGainRamp){.gain = 0, .target = 0};
+    }
     whoprrr_gain_target(&mixer->master, target, mixer->rampFrames);
     if (mixer->master.remaining || target != 1) {
         for (uint32_t i = 0; i < frames; i++) {

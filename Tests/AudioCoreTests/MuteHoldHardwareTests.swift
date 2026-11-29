@@ -43,7 +43,7 @@ final class MuteHoldHardwareTests: XCTestCase {
     }
 
     override func tearDown() {
-        players.forEach { $0.terminate(); $0.waitUntilExit() }
+        players.forEach { if $0.isRunning { $0.terminate() }; $0.waitUntilExit() }
         players = []
         if let meter { AudioDeviceStop(deviceID, meter); AudioDeviceDestroyIOProcID(deviceID, meter) }
         meter = nil
@@ -85,6 +85,12 @@ final class MuteHoldHardwareTests: XCTestCase {
         XCTAssertNotEqual(chain.renderedAt, 0, "the route never rendered")
     }
 
+    private func waitForHold(_ hold: MuteHold) {
+        let end = Date().addingTimeInterval(0.5)
+        while !hold.confirmed, Date() < end { wait(0.002) }
+        XCTAssertTrue(hold.confirmed, "the hold never read its tap")
+    }
+
     private func assertQuiet(_ values: [Float], _ what: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertFalse(values.isEmpty, what, file: file, line: line)
         let loud = values.filter { $0 > leak }.count
@@ -101,6 +107,7 @@ final class MuteHoldHardwareTests: XCTestCase {
         for round in 1...5 {
             peaks.start()
             var hold: MuteHold? = try MuteHold(processes: [process], deviceUID: uid)
+            waitForHold(try XCTUnwrap(hold))
             old?.stop(reason: "hardware test"); old = nil
             wait(0.2) // longer than the rebuild in the field
             let new = try chain(process)
@@ -117,7 +124,7 @@ final class MuteHoldHardwareTests: XCTestCase {
     func testHoldIsInForceBeforeAnIdleProcessStarts() throws {
         let process = try player(delay: 0.8)
         let hold = try MuteHold(processes: [process], deviceUID: uid)
-        XCTAssertTrue(hold.confirmed, "an idle process must not delay the hold")
+        waitForHold(hold)
         peaks.start(); wait(1.4)
         assertQuiet(peaks.stop(), "playback starting under a hold")
         withExtendedLifetime(hold) {}

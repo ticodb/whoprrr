@@ -4,6 +4,12 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+### Fixed
+- **Mixer volume during route changes.** The mixer keeps a turned-down app covered while rebuilding its route. A compatible app joining can still use a hand-over. Changes to existing taps use a protected rebuild and can pause audio longer.
+- The mixer checks for stalled audio and retries the route.
+
+Earlier loopback gap measurements predate these fixes. Updated hardware timings are pending.
+
 ## 0.9.0 beta 12: quiet stays quiet
 
 Released 2026-11-29.
