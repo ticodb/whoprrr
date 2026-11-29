@@ -530,8 +530,11 @@ private extension BackupComparison {
         case "knownNames", "name", "inputSourceName":
             return Self.changedNames(Self.name(a).map { [$0] } ?? [], Self.name(b).map { [$0] } ?? [])
         case "devices":
-            return Self.changedNames(a?.array?.compactMap { Self.name($0["name"]) }.sorted() ?? [],
-                                     b?.array?.compactMap { Self.name($0["name"]) }.sorted() ?? [])
+            let old = a?.array?.compactMap { Self.name($0["name"]) }.sorted() ?? []
+            let new = b?.array?.compactMap { Self.name($0["name"]) }.sorted() ?? []
+            // The same names can stand for a different connection of the same gear; two identical lists say nothing.
+            if old == new { return [("Gear connections as they are now", "As saved at this point")] }
+            return Self.changedNames(old, new)
         case "drawerActions", "disabled":
             let old = Set(a?.array?.compactMap(\.string) ?? []), new = Set(b?.array?.compactMap(\.string) ?? [])
             return Self.changedNames(old.subtracting(new).sorted().compactMap(Self.windowActionName),
@@ -646,7 +649,7 @@ private extension BackupComparison {
             }
         }
         guard changes.count > 3 else { return changes }
-        let more = "and \(changes.count - 3) more bands"
+        let more = "and \(changes.count - 3) more " + (changes.count == 4 ? "band" : "bands")
         let first = Array(changes.prefix(3))
         return [ (first.map(\.0).joined(separator: ", ") + " " + more,
                   first.map(\.1).joined(separator: ", ") + " " + more) ]
