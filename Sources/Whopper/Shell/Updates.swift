@@ -11,6 +11,22 @@ final class DailyCheckHook: NSObject, SPUUpdaterDelegate {
     func updater(_ updater: SPUUpdater, didFinishLoading appcast: SUAppcast) {
         Task { @MainActor in await PicklsssController.shared.runDailyIfDue(fromUpdateCheck: true) }
     }
+    @MainActor private var installsOnQuit = false
+
+    func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        MainActor.assumeIsolated { Shared.backups.before(.update) }
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock: @escaping () -> Void) -> Bool {
+        MainActor.assumeIsolated { installsOnQuit = true }
+        return false
+    }
+
+    @MainActor func backUpBeforeQuit() {
+        if installsOnQuit { Shared.backups.before(.update) }
+    }
+
     // What the last look at the update feed found, for the menu-bar panel's update line.
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
         let version = item.displayVersionString
@@ -64,6 +80,8 @@ final class UpdateController: ObservableObject {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.lookQuietly() }
     }
+
+    func backUpBeforeQuit() { hook.backUpBeforeQuit() }
 
     func lookQuietly() { look(force: false) }
 

@@ -94,13 +94,21 @@ public struct WhopperBackupFiles {
     }
 
     /// Keeps a standalone copy and journals the rollback before changing any live file.
-    public func restore(_ backup: WhopperBackup, keeping current: WhopperBackup, at recovery: URL) throws {
+    public func restore(_ backup: WhopperBackup, keeping current: WhopperBackup, at recovery: URL,
+                        recoveryKeyID: String? = nil) throws {
         try recoverInterruptedRestore()
         let rollback = try current.encoded()
-        try Self.write(rollback, to: recovery)
+        let recoveryData = try recoveryKeyID.map { key in
+            let components = Dictionary(uniqueKeysWithValues: WhopperBackup.Component.allCases.compactMap { component in
+                current[component].map { (component, $0) }
+            })
+            return try WhopperBackup(madeWithKeyID: key, appVersion: current.appVersion,
+                                     createdAt: current.createdAt, files: components).encoded()
+        } ?? rollback
+        try Self.write(recoveryData, to: recovery)
         try Self.write(rollback, to: journal)
         do {
-            try install(backup)
+            try install(backup, changedFrom: current)
             try FileManager.default.removeItem(at: journal)
         } catch {
             try recoverInterruptedRestore()
@@ -115,8 +123,9 @@ public struct WhopperBackupFiles {
         try FileManager.default.removeItem(at: journal)
     }
 
-    private func install(_ backup: WhopperBackup) throws {
+    private func install(_ backup: WhopperBackup, changedFrom current: WhopperBackup? = nil) throws {
         for component in WhopperBackup.Component.allCases {
+            if let current, current[component] == backup[component] { continue }
             guard let url = urls[component] else { continue }
             if let data = backup[component] {
                 try Self.write(data, to: url)
@@ -135,5 +144,35 @@ public struct WhopperBackupFiles {
     private static func write(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+    }
+}
+
+extension WhopperBackup {
+    public static let localKeyID = "local-restore-point"
+
+    public func hasSameSettings(as other: WhopperBackup) -> Bool {
+        Component.allCases.allSatisfy { matches($0, in: other) }
+    }
+
+    func matches(_ component: Component, in other: WhopperBackup?) -> Bool {
+        let left = self[component], right = other?[component]
+        if left == right { return true }
+        guard let left, let right, let leftJSON = JSONValue.parse(left), let rightJSON = JSONValue.parse(right) else { return false }
+        return leftJSON == rightJSON
+    }
+}
+
+extension WhopperBackup.Component {
+    var restoreTitle: String {
+        switch self {
+        case .recipes: "Recipes"
+        case .presets, .displayPresets: "Presets"
+        case .audio: "Audio"
+        case .input: "Remapping"
+        case .windows: "Windows"
+        case .clipboard: "Clipboard settings"
+        case .displayLearned: "Monitor settings"
+        case .saveDraft: "Recipe edits"
+        }
     }
 }

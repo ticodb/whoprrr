@@ -82,6 +82,80 @@ final class BackupController: ObservableObject {
     @Published var review: Review?
     @Published var problem: Problem?
     @Published var status: String?
+    @Published private(set) var pointFailure: String?
+    private var failedPoint: (WhopperBackup, RestorePointStore.Reason)?
+    private var visitStart: WhopperBackup?
+    private static let pointQueue = DispatchQueue(label: "gg.tico.whoprrr.restore-points", qos: .utility)
+    private static let points = RestorePointStore(directory: directory.appendingPathComponent("Restore Points")) {
+        do { _ = try BackupContents($0) }
+        catch PresetStoreError.unsupportedVersion(let version) { throw WhopperBackup.Problem.newerVersion(version) }
+    }
+
+    func beginEditingVisit() {
+        guard visitStart == nil else { return }
+        visitStart = try? Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
+    }
+
+    func endEditingVisit() {
+        guard let start = visitStart else { return }
+        visitStart = nil
+        Shared.audio.syncPluginStates()
+        guard Shared.saveBar.flush() else { return }
+        do {
+            let current = try localBackup()
+            guard !current.hasSameSettings(as: start) else { return }
+            let store = Self.points
+            Self.pointQueue.async { [weak self] in
+                do { try store.keep(current, reason: .editing, now: current.createdAt) }
+                catch {
+                    Task { @MainActor in self?.reportPointFailure(error, backup: current, reason: .editing) }
+                }
+            }
+        } catch { reportPointFailure(error) }
+    }
+
+    func before(_ reason: RestorePointStore.Reason) {
+        do {
+            Shared.audio.syncPluginStates()
+            guard Shared.saveBar.flush() else { throw RestoreFailure.pendingEdits }
+            try keepPoint(localBackup(), reason: reason)
+        } catch {
+            if pointFailure == nil { reportPointFailure(error) }
+        }
+    }
+
+    var canRetryPoint: Bool { failedPoint != nil }
+
+    func retryPoint() {
+        guard let (backup, reason) = failedPoint else { return }
+        try? keepPoint(backup, reason: reason)
+    }
+
+    private func keepPoint(_ backup: WhopperBackup, reason: RestorePointStore.Reason) throws {
+        let store = Self.points
+        do {
+            _ = try Self.pointQueue.sync { try store.keep(backup, reason: reason, now: backup.createdAt) }
+            pointFailure = nil
+            failedPoint = nil
+        } catch {
+            reportPointFailure(error, backup: backup, reason: reason)
+            throw error
+        }
+    }
+
+    private func reportPointFailure(_ error: Error, backup: WhopperBackup? = nil,
+                                    reason: RestorePointStore.Reason = .editing) {
+        let diskFull = (error as? CocoaError)?.code == .fileWriteOutOfSpace
+        pointFailure = diskFull ? "Could not keep a restore point. The disk is full." : "Could not keep a restore point."
+        failedPoint = backup.map { ($0, reason) }
+    }
+
+    private func localBackup() throws -> WhopperBackup {
+        try Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
+    }
+
+    static func finishPendingPoints() { pointQueue.sync {} }
+
     private var waitingForActivation: URL?
 
     private static let directory = JSONStore<WhopperBackup>.directory()
@@ -143,6 +217,7 @@ final class BackupController: ObservableObject {
         }
         Shared.showWindow(page: .recipes)
         review = nil
+        before(.opening)
         do {
             let backup = try WhopperBackup.decode(Data(contentsOf: url, options: .mappedIfSafe))
             let contents = try BackupContents(backup)
@@ -165,28 +240,98 @@ final class BackupController: ObservableObject {
             problem = .message("Your activation changed. Open the backup again to check its key.")
             return
         }
+        if applyRestore({ _ in item.contents.backup }) {
+            status = "Restored \(item.contents.summary.description)."
+        }
+    }
+
+    struct PointReview {
+        let point: RestorePointStore.Point
+        let current: WhopperBackup
+        let comparison: BackupComparison
+    }
+
+    @Published private(set) var undoBackup: WhopperBackup?
+
+    func listPoints() async throws -> [RestorePointStore.Point] {
+        let store = Self.points
+        return try await withCheckedThrowingContinuation { continuation in
+            Self.pointQueue.async { continuation.resume(with: Result { try store.list() }) }
+        }
+    }
+
+    func compare(_ point: RestorePointStore.Point) throws -> PointReview? {
+        guard case .backup(let target) = point.contents else { return nil }
+        Shared.audio.syncPluginStates()
+        guard Shared.saveBar.flush() else { throw RestoreFailure.pendingEdits }
+        let current = try localBackup()
+        _ = try BackupContents(current)
+        let encoder = JSONEncoder()
+        let comparison = try BackupComparison(current: current, target: target, defaults: [
+            .audio: encoder.encode(AudioSettings()), .input: encoder.encode(InputSettings()),
+            .windows: encoder.encode(WindowSettings()), .clipboard: encoder.encode(ClipboardSettings())
+        ])
+        return PointReview(point: point, current: current, comparison: comparison)
+    }
+
+    func restore(_ review: PointReview, picked: Set<BackupComparison.Line.ID>) -> Bool {
+        guard !picked.isEmpty else { return false }
+        guard applyRestore({ current in
+            guard current.hasSameSettings(as: review.current) else { throw RestoreFailure.changed }
+            return review.comparison.restoring(picked)
+        }) else { return false }
+        status = "Restored \(picked.count) of \(review.comparison.lines.count) changes from \(RecipeWording.restorePointDate(review.point.date))."
+        return true
+    }
+
+    func undoRestore() {
+        guard let undoBackup, applyRestore({ _ in undoBackup }) else { return }
+        self.undoBackup = nil
+        status = "Put back the settings from before the restore."
+    }
+
+    private enum RestoreFailure: LocalizedError {
+        case pendingEdits, changed
+        var errorDescription: String? {
+            switch self {
+            case .pendingEdits: "Could not save your current edits. Try saving them again before restoring."
+            case .changed: "Your settings changed. Open this restore point again to see the latest comparison."
+            }
+        }
+    }
+
+    private func applyRestore(_ target: (WhopperBackup) throws -> WhopperBackup) -> Bool {
         do {
+            Shared.audio.syncPluginStates()
+            var before: WhopperBackup?
             guard try Shared.recipes.replaceLiveSettings({
                 try Self.recoverInterruptedRestore()
-                let current = try capture(keyID)
+                let current = try Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
+                let backup = try target(current)
+                _ = try BackupContents(backup)
+                try keepPoint(current, reason: .restore)
                 let stamp = Date.now.ISO8601Format().replacingOccurrences(of: ":", with: "-")
                 let recovery = Self.directory.appendingPathComponent("Backup Recovery", isDirectory: true)
                     .appendingPathComponent("Before restore \(stamp) \(UUID().uuidString).\(WhopperBackup.fileExtension)")
-                try Self.files.restore(item.contents.backup, keeping: current, at: recovery)
-                Shared.audio.reloadAfterBackup()
-                Shared.input.reloadAfterBackup()
-                Shared.windows.reloadAfterBackup()
-                Shared.clipboard.reloadAfterBackup()
-                Shared.model.reloadAfterBackup()
-                Shared.recipes.reloadAfterBackup()
-                Shared.presets.reloadAfterBackup(recipes: Shared.recipes)
-            }) else {
-                problem = .message("Could not save the current recipe. Try saving it again before restoring.")
-                return
-            }
+                try Self.files.restore(backup, keeping: current, at: recovery, recoveryKeyID: keyID)
+                if backup[.audio] != current[.audio] { Shared.audio.reloadAfterBackup(preservePermission: backup.madeWithKeyID != WhopperBackup.localKeyID) }
+                if backup[.input] != current[.input] { Shared.input.reloadAfterBackup() }
+                if backup[.windows] != current[.windows] { Shared.windows.reloadAfterBackup() }
+                if backup[.clipboard] != current[.clipboard] { Shared.clipboard.reloadAfterBackup() }
+                if backup[.displayPresets] != current[.displayPresets] || backup[.displayLearned] != current[.displayLearned] {
+                    Shared.model.reloadAfterBackup()
+                }
+                if backup[.recipes] != current[.recipes] { Shared.recipes.reloadAfterBackup() }
+                if backup[.presets] != current[.presets] { Shared.presets.reloadAfterBackup(recipes: Shared.recipes) }
+                before = current
+            }) else { throw RestoreFailure.pendingEdits }
+            undoBackup = before
             PicklsssController.shared.recomputeNotices()
-            status = "Restored \(item.contents.summary.description). The prior settings are in Backup Recovery."
-        } catch { show(error) }
+            return true
+        } catch {
+            show(error)
+            return false
+        }
     }
 
     func take(_ item: Review, recipe: Recipe) {

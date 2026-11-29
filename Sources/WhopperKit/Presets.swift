@@ -208,6 +208,7 @@ public final class PresetLibrary: ObservableObject {
 
     private let store: JSONStore<PresetFile>
     public private(set) var preservesUnreadableFile = false
+    public var hasPersonalPresets: Bool { catalog.yours.values.contains { !$0.isEmpty } }
     @Published private var catalog: PresetCatalog
 
     public init(url: URL? = nil, recipes: RecipeStore? = nil) {

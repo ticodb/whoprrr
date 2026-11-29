@@ -16,7 +16,14 @@ final class InputController: ObservableObject {
     private var pollTimer: Timer?
     private(set) var active = false
 
-    @Published var settings: InputSettings { didSet { if settings != oldValue { store.save(settings); if active { applySettings() } } } }
+    private var reloadingBackup = false
+    @Published var settings: InputSettings {
+        didSet {
+            guard settings != oldValue else { return }
+            if !reloadingBackup { store.save(settings) }
+            if active { applySettings() }
+        }
+    }
     @Published private(set) var status: Status = .off
     @Published private(set) var logiDevices: [LogiDevice] = []
     private let hub = LogitechHub()
@@ -48,6 +55,8 @@ final class InputController: ObservableObject {
     }
 
     func reloadAfterBackup() {
+        reloadingBackup = true
+        defer { reloadingBackup = false }
         var restored = store.load(default: InputSettings())
         restored.applyDefaults()
         settings = restored

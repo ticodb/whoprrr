@@ -46,9 +46,11 @@ final class WhopperBackupTests: RecipeHarnessCase {
         try previousAudio.write(to: XCTUnwrap(urls[.audio]))
         let before = try files.capture(keyID: "my-key-id", appVersion: "1.0")
         let recovery = dir.appendingPathComponent("recovery.whoprrr-backup")
-        try files.restore(opened, keeping: before, at: recovery)
+        try files.restore(opened, keeping: before, at: recovery, recoveryKeyID: "recovery-key")
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(urls[.audio])), opened[.audio])
-        XCTAssertEqual(try WhopperBackup.decode(Data(contentsOf: recovery))[.audio], previousAudio)
+        let kept = try WhopperBackup.decode(Data(contentsOf: recovery))
+        XCTAssertEqual(kept[.audio], previousAudio)
+        XCTAssertEqual(kept.madeWithKeyID, "recovery-key")
         let restoredPresets = PresetLibrary(url: urls[.presets])
         let groups = restoredPresets.groups(at: section, factory: [.init(id: "flat", name: "Flat", data: Data())],
                                             live: nil, matches: ==)

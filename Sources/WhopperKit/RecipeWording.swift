@@ -29,6 +29,16 @@ public enum RecipeWording {
         }
     }
 
+    public static func restorePointDate(_ date: Date, now: Date = .now, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        let day: String
+        switch dayName(date, now: now, calendar: calendar, locale: locale) {
+        case .today: day = "Today"
+        case .yesterday: day = "Yesterday"
+        case .weekday(let name), .date(let name): day = name
+        }
+        return day + " " + formatted(date, calendar, locale) { $0.dateFormat = "HH:mm" }
+    }
+
     // MARK: Auto-switch
 
     public static func switchQuestionTitle(candidate: String) -> String { "Switch to \(candidate)?" }

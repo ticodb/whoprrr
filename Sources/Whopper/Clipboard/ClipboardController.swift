@@ -12,7 +12,14 @@ final class ClipboardController: ObservableObject {
     private var panel: PickerPanel?
     private(set) var active = false
 
-    @Published var settings: ClipboardSettings { didSet { if settings != oldValue { settingsStore.save(settings); if active { registerHotkey() } } } }
+    private var reloadingBackup = false
+    @Published var settings: ClipboardSettings {
+        didSet {
+            guard settings != oldValue else { return }
+            if !reloadingBackup { settingsStore.save(settings) }
+            if active { registerHotkey() }
+        }
+    }
     @Published private(set) var itemCount = 0
     @Published private(set) var hotkeyInUse = false
     @Published private(set) var lastNotice: String?
@@ -25,7 +32,11 @@ final class ClipboardController: ObservableObject {
         return true
     }
 
-    func reloadAfterBackup() { settings = settingsStore.load(default: ClipboardSettings()) }
+    func reloadAfterBackup() {
+        reloadingBackup = true
+        defer { reloadingBackup = false }
+        settings = settingsStore.load(default: ClipboardSettings())
+    }
 
     func setActive(_ on: Bool) {
         guard on != active else { return }

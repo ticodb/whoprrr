@@ -31,9 +31,12 @@ All in `~/Library/Application Support/Whopper/` (the folder keeps the project's 
 | `windows.json`, `clipboard.json` | Settings for those modules |
 | `license.json` | This Mac's pass and when it was last refreshed. No key |
 | `recipes.json`, `presets.json` | Your recipes (including the settings and device names they cover) and saved presets |
+| `Restore Points/` and `Backup Recovery/` | Local copies of recipes, presets and settings. They contain no license or clipboard history. |
 | `picklsss.json` | Shared setups you took (and the settings from just before, for Put back), your yes or no to counting, the take code until it is used, the days a taken setup was active, what you shared, and notices not yet shown |
 | `Clipboard/clipboard.sqlite` and `Clipboard/images/` | **Everything you copy** while clipboard history is on |
 | `~/Library/Application Support/SamsungDisplayControl/` | Display presets and learned display settings |
+
+Automatic restore points and recovery copies stay on this Mac. Whoprrr keeps the latest 20 restore points plus the latest one from each of the last 30 days. Export a backup file saves a copy to a location you choose.
 
 These are plain, unencrypted files readable by your user account. Anyone with access to your account can read them, including your clipboard history.
 

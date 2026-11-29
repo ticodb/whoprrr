@@ -54,7 +54,7 @@ struct BackupReviewSheet: View {
 
     private var title: String {
         switch item.action {
-        case .export: "Back up everything"
+        case .export: "Export a backup file"
         case .restore: "Restore this backup?"
         case .take: "This backup is from another key"
         }
@@ -62,7 +62,7 @@ struct BackupReviewSheet: View {
 
     private var buttonTitle: String {
         switch item.action {
-        case .export: "Save…"
+        case .export: "Save"
         case .restore: "Restore"
         case .take: "Open as shared setup"
         }
@@ -85,6 +85,118 @@ struct BackupReviewSheet: View {
             let recipe = item.contents.recipes.first { $0.id == selected }
                 ?? Recipe(name: "Current settings", sections: item.contents.liveSections)
             controller.take(item, recipe: recipe)
+        }
+    }
+}
+
+struct RestorePointsView: View {
+    @ObservedObject var controller: BackupController
+    @ObservedObject private var updates = UpdateController.shared
+    @EnvironmentObject private var audio: AudioModel
+    @EnvironmentObject private var display: AppModel
+    var close: () -> Void
+
+    @State private var points: [RestorePointStore.Point]?
+    @State private var review: BackupController.PointReview?
+    @State private var picked = Set<BackupComparison.Line.ID>()
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let review {
+                comparison(review)
+            } else {
+                PanelHeader("Restore points", symbol: "clock.arrow.circlepath", subtitle: "Kept on this Mac. Newest first.") {
+                    Button("Back to Recipes", action: close).buttonStyle(.brandQuiet)
+                }
+                if let failure {
+                    Text(failure).font(Brand.body)
+                } else if let points {
+                    if points.isEmpty {
+                        Text("No restore points yet. Whoprrr saves one when you finish an editing visit.").font(Brand.body)
+                    }
+                    ForEach(points) { point in pointRow(point) }
+                } else {
+                    ProgressView()
+                }
+            }
+        }
+        .task {
+            do { points = try await controller.listPoints() }
+            catch { failure = "Could not open restore points." }
+        }
+    }
+
+    private func pointRow(_ point: RestorePointStore.Point) -> some View {
+        BrandCard {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(RecipeWording.restorePointDate(point.date)).font(Brand.subheadline.weight(.semibold))
+                    switch point.contents {
+                    case .backup:
+                        Text(point.reason).font(Brand.caption)
+                        Text(point.summary).font(Brand.caption).foregroundStyle(.secondary)
+                    case .newer: Text("Made by a newer Whoprrr").font(Brand.caption)
+                    case .damaged: Text("Whoprrr could not read this point.").font(Brand.caption)
+                    }
+                }
+                Spacer()
+                switch point.contents {
+                case .backup:
+                    Button("See changes") {
+                        do {
+                            review = try controller.compare(point)
+                            picked = Set(review?.comparison.lines.map(\.id) ?? [])
+                        } catch { controller.problem = .message(error.localizedDescription) }
+                    }.buttonStyle(.brandQuiet)
+                case .newer:
+                    Button("Update Whoprrr") { updates.checkForUpdates() }
+                        .buttonStyle(.brandQuiet).disabled(!updates.canCheck)
+                case .damaged: EmptyView()
+                }
+            }
+        }
+    }
+
+    private func comparison(_ review: BackupController.PointReview) -> some View {
+        let lines = review.comparison.lines
+        return VStack(alignment: .leading, spacing: 12) {
+            PanelHeader(RecipeWording.restorePointDate(review.point.date), symbol: "clock.arrow.circlepath",
+                        subtitle: "Choose which changes to restore.") {
+                Button("Back") { self.review = nil }.buttonStyle(.brandQuiet)
+            }
+            ForEach(lines) { line in
+                BrandCard {
+                    Toggle(isOn: Binding(get: { picked.contains(line.id) }, set: {
+                        if $0 { picked.insert(line.id) } else { picked.remove(line.id) }
+                    })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(line.title).font(Brand.subheadline.weight(.semibold))
+                            Text("\(line.now) → \(line.after)").font(Brand.body)
+                            if let device = line.device, !connected(device) {
+                                Text("This gear is disconnected. Its settings will be available when it reconnects.")
+                                    .font(Brand.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                }
+            }
+            Text(lines.isEmpty ? "Everything is already the same." : "Everything else is already the same.")
+                .font(Brand.caption).foregroundStyle(.secondary)
+            if !lines.isEmpty {
+                Button("Restore \(picked.count) of \(lines.count)") {
+                    if controller.restore(review, picked: picked) { close() }
+                }.buttonStyle(.brand).disabled(picked.isEmpty)
+            }
+        }
+    }
+
+    private func connected(_ device: String) -> Bool {
+        if device.hasPrefix("audio:") { return audio.devices.contains { "audio:" + $0.uid == device } }
+        return display.displays.contains {
+            let identity = $0.identity
+            return "display:\(identity.vendor):\(identity.model):\(identity.alphaSerial ?? String(identity.serial))" == device
         }
     }
 }
