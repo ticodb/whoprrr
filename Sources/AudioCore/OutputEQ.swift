@@ -239,6 +239,15 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
     }
 
+    /// Builds the capture again, for when the permission to record system audio arrives after it was built.
+    public func restartCapture() {
+        work.async { [weak self] in
+            guard let self, self.chain != nil else { return }
+            self.teardown()
+            self.reconcile()
+        }
+    }
+
     public func stop() {
         lock.lock(); cancel?(); cancel = nil; settings.enabled = false; lock.unlock()
         work.sync { self.stopMonitoring(); self.teardown(); self.reportFailures([]); self.onState?(.off) }

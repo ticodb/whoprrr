@@ -4,6 +4,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+- The equalizer starts working as soon as you allow System Audio Recording, without reopening Whoprrr.
 - Sound sent to a different output (such as a notification) is no longer pulled onto the equalized one.
 - The menu-bar window shrinks back after a section, and section pages use its full width.
 - The added-pickle animation stays long enough to see. Button labels no longer end in an ellipsis.
