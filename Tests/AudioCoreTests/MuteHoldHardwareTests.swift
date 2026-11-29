@@ -152,7 +152,7 @@ final class MuteHoldHardwareTests: XCTestCase {
         try route.start()
         defer { route.stop(reason: "hardware test") }
 
-        func play() throws -> (loopback: Float, rendered: Float) {
+        func play() throws -> (loopback: [Float], rendered: Float) {
             let probe = Process()
             probe.executableURL = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("audioprobe")
             probe.arguments = ["tone", uid, "0.12", "0.22"]
@@ -163,7 +163,7 @@ final class MuteHoldHardwareTests: XCTestCase {
             probe.waitUntilExit()
             XCTAssertEqual(probe.terminationStatus, 0)
             wait(0.04)
-            return (try XCTUnwrap(peaks.stop().max()), route.takeOutputPeak())
+            return (peaks.stop(), route.takeOutputPeak())
         }
 
         // The makeup takes the 0.1 tone above the limiter ceiling. A pre-effects
@@ -172,25 +172,33 @@ final class MuteHoldHardwareTests: XCTestCase {
         let expected = wetPeak * gain
         let tolerance: Float = 0.003
         let rounds = 96
-        var loopbackOver = 0, rendererOver = 0, missingOutput = 0
+        var loopbackOver = 0, rendererOver = 0, missingOutput = 0, dropoutCycles = 0
         var highestLoopback: Float = 0, highestRenderer: Float = 0
         for _ in 0..<rounds {
             let measurement = try play()
-            if measurement.loopback > expected + tolerance { loopbackOver += 1 }
+            let loopbackPeak = measurement.loopback.max() ?? 0
+            if loopbackPeak > expected + tolerance { loopbackOver += 1 }
             if measurement.rendered > expected + tolerance { rendererOver += 1 }
-            if measurement.loopback < expected - tolerance || measurement.rendered < expected - tolerance { missingOutput += 1 }
-            highestLoopback = max(highestLoopback, measurement.loopback)
+            if loopbackPeak < expected - tolerance || measurement.rendered < expected - tolerance { missingOutput += 1 }
+            // Within the steady tone, flag cycles below the expected level. The
+            // first and last partial cycles and silence outside the tone are normal.
+            if let first = measurement.loopback.firstIndex(where: { $0 >= expected - tolerance }),
+               let last = measurement.loopback.lastIndex(where: { $0 >= expected - tolerance }) {
+                dropoutCycles += measurement.loopback[first...last].filter { $0 < expected - tolerance }.count
+            }
+            highestLoopback = max(highestLoopback, loopbackPeak)
             highestRenderer = max(highestRenderer, measurement.rendered)
         }
-        print("SHARED: \(loopbackOver)/\(rounds) loopback starts over level (peak \(highestLoopback)), \(rendererOver)/\(rounds) over renderer level (peak \(highestRenderer)), \(missingOutput) below level")
+        print("SHARED: \(loopbackOver)/\(rounds) loopback starts over level (peak \(highestLoopback)), \(rendererOver)/\(rounds) over renderer level (peak \(highestRenderer)), \(missingOutput) below level, \(dropoutCycles) quiet cycles within tones")
         XCTAssertEqual(loopbackOver, 0)
         XCTAssertEqual(rendererOver, 0)
         XCTAssertEqual(missingOutput, 0)
+        XCTAssertEqual(dropoutCycles, 0)
 
         mix.reset("tone")
         route.updateGains(mix)
         let control = try play()
-        XCTAssertEqual(control.loopback, wetPeak, accuracy: tolerance)
+        XCTAssertEqual(control.loopback.max() ?? 0, wetPeak, accuracy: tolerance)
         XCTAssertEqual(control.rendered, wetPeak, accuracy: tolerance)
     }
 }

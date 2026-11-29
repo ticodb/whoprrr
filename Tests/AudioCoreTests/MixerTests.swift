@@ -49,6 +49,19 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(mix.unidentifiedGainCeiling, 0.40)
     }
 
+    func testTinySavedLevelsCanOnlyReduceSharedAudioToTheFloor() throws {
+        let saved = Data("""
+        {"quiet":{"volume":1e-45,"muted":false,"name":"Quiet"}}
+        """.utf8)
+        var mix = try JSONDecoder().decode(MixSettings.self, from: saved)
+        XCTAssertEqual(mix.apps["quiet"]?.volume, 1e-45)
+        XCTAssertEqual(mix.unidentifiedGainCeiling, 0.10)
+
+        mix.set("quiet", volume: 0.01, muted: false, name: "Quiet")
+        XCTAssertEqual(mix.apps["quiet"]?.gain, 0.01)
+        XCTAssertEqual(mix.unidentifiedGainCeiling, 0.10)
+    }
+
     func testEncodedOrderDoesNotDependOnTheOrderOfAdjustments() throws {
         func mix(_ ids: [String]) -> MixSettings {
             var result = MixSettings()
@@ -261,6 +274,56 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(whoprrr_gain_next(&ramp), 0.875)
         XCTAssertEqual(whoprrr_gain_next(&ramp), 1)
         XCTAssertEqual(whoprrr_gain_next(&ramp), 1)
+    }
+
+    func testSharedCeilingRampsAcrossBlocksAfterMutingZeroingOrResetting() throws {
+        var limited = MixSettings()
+        limited.set("app", volume: 0.25, muted: false, name: "App")
+        var muted = limited
+        muted.set("app", volume: 0.25, muted: true, name: "App")
+        var zeroed = limited
+        zeroed.set("app", volume: 0, muted: false, name: "App")
+        var reset = limited
+        reset.reset("app")
+
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 0, 4, false))
+        defer { whoprrr_mixer_destroy(mixer) }
+        func checkBlock(_ expected: [Float]) {
+            var left: [Float] = [1, 1]
+            var right: [Float] = [-1, -1]
+            whoprrr_mixer_apply_shared_ceiling(mixer, 1, &left, &right, 2)
+            XCTAssertEqual(left, expected)
+            XCTAssertEqual(right, expected.map { -$0 })
+        }
+        for lifted in [muted, zeroed, reset] {
+            whoprrr_mixer_set_shared_ceiling(mixer, limited.unidentifiedGainCeiling)
+            checkBlock([0.25, 0.25])
+            whoprrr_mixer_set_shared_ceiling(mixer, lifted.unidentifiedGainCeiling)
+            checkBlock([0.4375, 0.625])
+            checkBlock([0.8125, 1])
+            checkBlock([1, 1])
+        }
+    }
+
+    func testSharedCeilingTightensImmediatelyAndRespectsLowerFallbackGain() throws {
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 0, 4, false))
+        defer { whoprrr_mixer_destroy(mixer) }
+        let fallback: Float = 0.0625
+        func checkBlock(_ expected: [Float]) {
+            var left: [Float] = [1, 1]
+            var right = left
+            whoprrr_mixer_apply_shared_ceiling(mixer, fallback, &left, &right, 2)
+            XCTAssertEqual(left, expected)
+            XCTAssertEqual(right, expected)
+        }
+        whoprrr_mixer_set_shared_ceiling(mixer, 0.10)
+        checkBlock([fallback, fallback])
+        whoprrr_mixer_set_shared_ceiling(mixer, 0.03125)
+        checkBlock([0.03125, 0.03125])
+        whoprrr_mixer_set_shared_ceiling(mixer, 1)
+        checkBlock([0.0390625, 0.046875])
+        whoprrr_mixer_set_shared_ceiling(mixer, 0.015625)
+        checkBlock([0.015625, 0.015625])
     }
 
     func testSyntheticBuffersSumGlobalAndAppWithIndependentGain() throws {

@@ -5,7 +5,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 ## Unreleased
 
 ### Fixed
-- When the mixer captures playback through only a shared tap, it caps gain after effects at the lowest positive saved app level. This reduces bursts from new audio the mixer has yet to identify. Saved mutes and 0% levels are excluded from this shared ceiling.
+- **Bursts on shared mixer routes.** When the mixer captures playback through a single shared tap, it reduces bursts from new audio it has yet to identify. It caps gain after effects at the lowest positive saved app level, with a 10% floor for the added ceiling. **This can turn down all audio on the shared route, including system sounds, even if the app with the saved level is closed.** Muting an app, setting it to 0%, or resetting it can lift only this added ceiling, and any resulting gain increase ramps up. This protection does not help while another app has its own mixer route.
 
 ## 0.9.0 beta 12: quiet stays quiet
 

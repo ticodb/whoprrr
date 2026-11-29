@@ -123,11 +123,11 @@ final class TapChain {
             rack.process(left: scratchL, right: scratchR, frames: frames)
             dynamics.process(left: scratchL, right: scratchR, frames: frames)
             whoprrr_mixer_finish(mixer, scratchL, scratchR, UInt32(frames))
-            // Keep the fallback ceiling after effects. A route with only a shared
-            // tap can use a lower ceiling without turning down dedicated app streams.
-            let outputGain = limitsSharedAudio ? min(sharedGain, whoprrr_mixer_shared_ceiling(mixer)) : sharedGain
-            if outputGain < 1 {
-                for i in 0..<frames { scratchL[i] *= outputGain; scratchR[i] *= outputGain }
+            // A shared-only route can add a ceiling after effects and the master fade.
+            if limitsSharedAudio {
+                whoprrr_mixer_apply_shared_ceiling(mixer, sharedGain, scratchL, scratchR, UInt32(frames))
+            } else if sharedGain < 1 {
+                for i in 0..<frames { scratchL[i] *= sharedGain; scratchR[i] *= sharedGain }
             }
             if hasInput { whoprrr_mixer_measure_output(mixer, scratchL, scratchR, UInt32(frames)) }
         }

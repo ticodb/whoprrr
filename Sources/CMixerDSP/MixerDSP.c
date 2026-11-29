@@ -43,7 +43,7 @@ struct WhoprrrMixer {
     uint32_t count;
     uint32_t inputBuffers;
     uint32_t rampFrames;
-    _Atomic(float) sharedCeiling;
+    _Atomic(float) sharedCeilingTarget;
     _Atomic(float) masterTarget;
     _Atomic(float) peak;
     _Atomic(float) outputPeak;
@@ -52,6 +52,7 @@ struct WhoprrrMixer {
     atomic_bool suspended;
     atomic_ullong firstRender;
     WhoprrrGainRamp master;
+    WhoprrrGainRamp sharedCeiling;
     MixerChannel channels[];
 };
 
@@ -62,7 +63,7 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     mixer->count = count;
     mixer->inputBuffers = inputBuffers;
     mixer->rampFrames = rampFrames;
-    atomic_init(&mixer->sharedCeiling, 1);
+    atomic_init(&mixer->sharedCeilingTarget, 1);
     atomic_init(&mixer->masterTarget, 1);
     atomic_init(&mixer->peak, 0);
     atomic_init(&mixer->outputPeak, 0);
@@ -72,6 +73,7 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->firstRender, 0);
     float start = fadeIn ? 0 : 1;
     mixer->master = (WhoprrrGainRamp){.gain = start, .target = start};
+    mixer->sharedCeiling = (WhoprrrGainRamp){.gain = 1, .target = 1};
     for (uint32_t i = 0; i < count; i++) {
         MixerChannel *channel = &mixer->channels[i];
         channel->stream = streams[i];
@@ -88,11 +90,28 @@ void whoprrr_mixer_set_gain(WhoprrrMixer *mixer, uint32_t index, float gain) {
 }
 
 void whoprrr_mixer_set_shared_ceiling(WhoprrrMixer *mixer, float gain) {
-    atomic_store_explicit(&mixer->sharedCeiling, gain, memory_order_relaxed);
+    atomic_store_explicit(&mixer->sharedCeilingTarget, gain, memory_order_relaxed);
 }
 
-float whoprrr_mixer_shared_ceiling(const WhoprrrMixer *mixer) {
-    return atomic_load_explicit(&mixer->sharedCeiling, memory_order_relaxed);
+void whoprrr_mixer_apply_shared_ceiling(WhoprrrMixer *mixer, float fallbackGain, float *left, float *right, uint32_t frames) {
+    float target = fminf(fallbackGain, atomic_load_explicit(&mixer->sharedCeilingTarget, memory_order_relaxed));
+    WhoprrrGainRamp *ramp = &mixer->sharedCeiling;
+    // Enforce tighter limits on the first sample. Only relax the ceiling gradually.
+    whoprrr_gain_target(ramp, target, target > ramp->gain ? mixer->rampFrames : 0);
+    if (ramp->remaining) {
+        // Rounding in the ramp's repeated additions must never exceed the ceiling.
+        for (uint32_t i = 0; i < frames; i++) {
+            float gain = fminf(whoprrr_gain_next(ramp), target);
+            ramp->gain = gain;
+            left[i] *= gain;
+            right[i] *= gain;
+        }
+    } else if (target < 1) {
+        for (uint32_t i = 0; i < frames; i++) {
+            left[i] *= target;
+            right[i] *= target;
+        }
+    }
 }
 
 void whoprrr_mixer_fade_out(WhoprrrMixer *mixer) {
