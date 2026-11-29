@@ -216,7 +216,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var fadeCheck: DispatchWorkItem?
     private var rateDevice: AudioObjectID?
     private lazy var rateListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.outputChanged() }
-    private var holds: [ProcessTap] = []
+    private var holds: [MuteHold] = []
     private var heldProcesses: [String: Set<UInt32>] = [:]
     private var rejectedHolds: [String: Set<UInt32>] = [:]
     private var holdWindow: MixerHoldWindow?
@@ -354,10 +354,10 @@ public final class OutputEQEngine: @unchecked Sendable {
             work.asyncAfter(deadline: window.deadline, execute: item)
         }
         do {
-            let description = CATapDescription(processes: processes.sorted(), deviceUID: uid, stream: 0)
-            holds.append(try ProcessTap(description, name: "Whoprrr mixer transition", behavior: .muted))
+            let held = try MuteHold(processes: processes.sorted(), deviceUID: uid)
+            holds.append(held)
             heldProcesses[uid, default: []].formUnion(processes)
-            trace.log("hold", reason: "mixer transition", kind: "this output only", gapStart: gapStart)
+            trace.log(held.confirmed ? "hold" : "hold unconfirmed", reason: "mixer transition", kind: "this output only", gapStart: gapStart)
         } catch {
             rejectedHolds[uid, default: []].formUnion(processes)
             trace.log("hold failed", reason: "\(error)", kind: "this output only", gapStart: gapStart)

@@ -57,6 +57,56 @@ final class ProcessTap {
     }
 }
 
+/// A mute that is in force for as long as this object lives.
+///
+/// Core Audio applies a tap's mute only once a client has read the tap: a `.muted` tap on its own leaves the app
+/// playing at its own volume. So a hold carries a private aggregate whose IO proc reads the tap, writes silence and
+/// keeps nothing, and is not handed out until that proc has run (or the wait gives up).
+final class MuteHold {
+    private let tap: ProcessTap
+    private var aggregateID = AudioObjectID(0)
+    private var procID: AudioDeviceIOProcID?
+    /// False when no IO cycle arrived in time, so the mute may not be in force yet.
+    private(set) var confirmed = false
+
+    @available(macOS 14.2, *)
+    init(processes: [AudioObjectID], deviceUID: String, timeout: DispatchTimeInterval = .milliseconds(500)) throws {
+        let description = CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
+        tap = try ProcessTap(description, name: "Whoprrr mixer transition", behavior: .muted)
+        let aggregate: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "Whoprrr hold",
+            kAudioAggregateDeviceUIDKey: "gg.tico.whopper.eq.hold.\(UUID().uuidString)",
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceMainSubDeviceKey: deviceUID,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: deviceUID]],
+            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tap.uid, kAudioSubTapDriftCompensationKey: true]],
+        ]
+        var status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID)
+        guard status == noErr, aggregateID != 0 else { throw TapChain.BuildError.aggregate(status) }
+        let firstCycle = DispatchSemaphore(value: 0)
+        var signalled = false // IO thread only
+        status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, nil) { _, _, _, output, _ in
+            for buffer in UnsafeMutableAudioBufferListPointer(output) {
+                if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+            }
+            if !signalled { signalled = true; firstCycle.signal() }
+        }
+        guard status == noErr, let procID else { throw TapChain.BuildError.start(status) }
+        status = AudioDeviceStart(aggregateID, procID)
+        guard status == noErr else { throw TapChain.BuildError.start(status) }
+        confirmed = firstCycle.wait(timeout: .now() + timeout) == .success
+    }
+
+    deinit {
+        // The aggregate goes first; the tap, and with it the mute, is released after this body.
+        if let procID {
+            AudioDeviceStop(aggregateID, procID)
+            AudioDeviceDestroyIOProcID(aggregateID, procID)
+        }
+        if aggregateID != 0 { AudioHardwareDestroyAggregateDevice(aggregateID) }
+    }
+}
+
 /// Owns the private taps and their single aggregate device. All HAL calls belong on the control thread.
 final class TapRouting {
     private var taps: [ProcessTap] = []
