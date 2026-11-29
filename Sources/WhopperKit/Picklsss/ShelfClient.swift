@@ -125,10 +125,11 @@ public struct ShelfClient: Sendable {
 
     /// One page of the shelf. Nothing about the person's gear is sent: ranking for their gear is done on the Mac.
     /// `q` is the search the person typed, when they typed one.
-    public func list(tab: ShelfTab = .popular, part: String? = nil, search: String? = nil, cursor: String? = nil, itemParts: [String] = [], supportsItems: Bool = false) async throws -> ShelfPage {
+    public func list(tab: ShelfTab = .popular, part: String? = nil, search: String? = nil, cursor: String? = nil, itemParts: [String] = [], supportsItems: Bool = false, kind: ShelfKind = .everything) async throws -> ShelfPage {
         var q = [URLQueryItem(name: "tab", value: tab.rawValue)]
         if supportsItems { q.append(URLQueryItem(name: "itemFormat", value: String(SharedItemKind.formatVersion))) }
-        q += itemParts.map { URLQueryItem(name: "part", value: $0) }
+        if let category = kind.queryCategory { q.append(URLQueryItem(name: "category", value: category)) }
+        q += (itemParts + kind.queryParts).map { URLQueryItem(name: "part", value: $0) }
         if let part { q.append(URLQueryItem(name: "part", value: part)) }
         if let s = search?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { q.append(URLQueryItem(name: "q", value: s)) }
         if let cursor { q.append(URLQueryItem(name: "cursor", value: cursor)) }

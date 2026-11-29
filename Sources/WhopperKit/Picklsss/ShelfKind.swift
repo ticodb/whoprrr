@@ -87,6 +87,21 @@ public enum ShelfKind: String, CaseIterable, Identifiable, Sendable {
         return items.map(\.rawValue)
     }
 
+    var queryParts: [String] {
+        if let section = SharedSection.allCases.first(where: { $0 != .display && Self(section: $0) == self }) {
+            return [section.rawValue]
+        }
+        return itemParts
+    }
+
+    var queryCategory: String? {
+        switch self {
+        case .everything: nil
+        case .recipes: "recipes"
+        default: "single"
+        }
+    }
+
     public func includes(_ card: ShelfCard) -> Bool {
         if self == .everything { return true }
         if let item = SharedItemKind.only(card.parts) { return itemParts.contains(item.rawValue) }

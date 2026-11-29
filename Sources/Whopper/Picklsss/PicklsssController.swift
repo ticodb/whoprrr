@@ -35,7 +35,7 @@ final class PicklsssController: ObservableObject {
     @Published private(set) var gear: [DeviceSignature] = []
     private var loadGeneration = 0
     private var shelfQuery = ""
-    private var shelfItemParts: [String] = []
+    private var shelfKind: ShelfKind = .everything
     @Published private(set) var shelfSupportsItems: Bool?
     /// For your gear is ranked on this Mac, so it reads as many pages as that takes, up to this many cards.
     private static let rankingCap = 500
@@ -199,18 +199,18 @@ final class PicklsssController: ObservableObject {
         defer { if gen == loadGeneration { loading = false; loadedOnce = true } }
         let query = search
         shelfQuery = query
-        let itemParts = kind.itemParts
-        shelfItemParts = itemParts
+        let category = kind
+        shelfKind = category
         var all: [ShelfCard] = []
         var cursor: String?
         let apiTab: ShelfTab = tab == .new ? .new : .popular
         do {
             repeat {
-                let page = try await client.list(tab: apiTab, search: query, cursor: cursor, itemParts: itemParts, supportsItems: true)
+                let page = try await client.list(tab: apiTab, search: query, cursor: cursor, supportsItems: true, kind: category)
                 guard gen == loadGeneration else { return }
                 shelfSupportsItems = page.itemFormat == SharedItemKind.formatVersion
                 all += page.items; cursor = page.next
-                if !itemParts.isEmpty && shelfSupportsItems == false { all = []; cursor = nil; break }
+                if !category.itemParts.isEmpty && shelfSupportsItems == false { all = []; cursor = nil; break }
                 if tab != .forGear { break }
             } while cursor != nil && all.count < Self.rankingCap
             guard gen == loadGeneration else { return }
@@ -230,7 +230,7 @@ final class PicklsssController: ObservableObject {
         loading = true
         defer { if generation == loadGeneration { loading = false } }
         do {
-            let page = try await client.list(tab: tab == .new ? .new : .popular, search: shelfQuery, cursor: c, itemParts: shelfItemParts, supportsItems: true)
+            let page = try await client.list(tab: tab == .new ? .new : .popular, search: shelfQuery, cursor: c, supportsItems: true, kind: shelfKind)
             guard generation == loadGeneration else { return }
             cards += page.items; nextCursor = page.next
         } catch let e as ShelfFailure {

@@ -65,3 +65,14 @@ final class ShelfKindTests: XCTestCase {
         XCTAssertEqual(Set(violations.map(\.reviewMessage)), ["Whoprrr couldn’t read some of these settings."])
     }
 }
+
+extension ShelfKindTests {
+    func testCategoryRequestsUseTheSamePartsAsTheView() {
+        XCTAssertNil(ShelfKind.everything.queryCategory)
+        XCTAssertEqual(ShelfKind.recipes.queryCategory, "recipes")
+        XCTAssertEqual(ShelfKind.equalizer.queryCategory, "single")
+        XCTAssertEqual(ShelfKind.equalizer.queryParts, ["audio"])
+        XCTAssertEqual(ShelfKind.keysAndMouse.queryParts, ["keys"])
+        XCTAssertEqual(ShelfKind.pluginChains.queryParts, ["output-chain", "microphone-chain"])
+    }
+}

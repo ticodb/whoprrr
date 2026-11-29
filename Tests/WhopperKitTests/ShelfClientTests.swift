@@ -41,6 +41,15 @@ final class ShelfClientTests: XCTestCase {
         XCTAssertNil(t.sent[0].body)
     }
 
+    func testCategoryAndCursorStayInTheSameRequest() async throws {
+        let (client, transport) = make((200, #"{"items":[],"next":null,"itemFormat":3}"#))
+        _ = try await client.list(cursor: "MjA", supportsItems: true, kind: .equalizer)
+        let query = transport.sent[0].query
+        XCTAssertEqual(query.first { $0.name == "part" }?.value, "audio")
+        XCTAssertEqual(query.first { $0.name == "category" }?.value, "single")
+        XCTAssertEqual(query.first { $0.name == "cursor" }?.value, "MjA")
+    }
+
     func testListWithNothingToSearchSendsOnlyTheTab() async throws {
         let (c, t) = make((200, #"{"items":[],"next":null}"#))
         let page = try await c.list(search: "   ")

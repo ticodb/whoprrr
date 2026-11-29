@@ -25,7 +25,7 @@ struct PicklsssView: View {
             if c.route == .shelf, c.take == nil { await c.loadShelf() }
         }
         .onChange(of: c.tab) { _, _ in Task { await c.loadShelf() } }
-        .onChange(of: c.kind.itemParts) { _, _ in
+        .onChange(of: c.kind) { _, _ in
             if c.take == nil, c.route == .shelf { Task { await c.loadShelf() } }
         }
     }
