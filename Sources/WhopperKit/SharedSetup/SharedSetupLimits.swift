@@ -678,8 +678,11 @@ private struct Checker {
         func opensWorkingLayer(_ target: String, for rule: [String: JSONValue], safe: Set<String>) -> Bool {
             guard safe.contains(target), let rules = bindings[target] else { return false }
             return rules.contains { binding in
-                let keyboard = binding["trigger"]?["type"]?.string == "key"
-                return binding["trigger"] != rule["trigger"] && Self.coversApps(binding, of: rule)
+                let trigger = binding["trigger"]
+                let keyboard = trigger?["type"]?.string == "key"
+                if keyboard, trigger?["code"]?.integer == 57 { return false }  // Caps Lock never reaches the remap engine.
+                if trigger?["type"]?.string == "mouse", (trigger?["button"]?.integer ?? 0) < 2 { return false }
+                return trigger != rule["trigger"] && Self.coversApps(binding, of: rule)
                     && Self.actions(binding).allSatisfy(Self.emitsOutput)
                     && binding["mods"]?.array?.contains(.string("fn")) == false
                     && (keyboard || (binding["layouts"]?.array?.isEmpty != false && binding["keyboardTypes"]?.array?.isEmpty != false))

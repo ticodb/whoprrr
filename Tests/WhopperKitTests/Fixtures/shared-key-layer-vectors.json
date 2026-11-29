@@ -3,6 +3,7 @@
   {"name":"working momentary layer","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"}],"blocked":false},
   {"name":"working hold layer","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"}],"blocked":false},
   {"name":"tap released before any binding can run","rules":[{"key":79,"tap":{"type":"layer","name":"nav"},"hold":{"type":"chord","key":0,"mods":[]}},{"key":34,"layer":"nav"}],"blocked":true},
+  {"name":"Caps Lock alone cannot run a binding","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":57,"layer":"nav"}],"blocked":true},
   {"name":"disabled binding","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav","enabled":false}],"blocked":true},
   {"name":"only binds the key that must already be held","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":79,"layer":"nav"}],"blocked":true},
   {"name":"layer scoped to the same app as its binding","rules":[{"key":79,"tap":{"type":"layer","name":"nav"},"app":"com.apple.Safari"},{"key":34,"layer":"nav","app":"com.apple.Safari"}],"blocked":false},

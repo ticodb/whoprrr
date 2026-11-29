@@ -196,7 +196,7 @@ These are the owner's numbers. The first column is the rule name a violation car
 | `keepawake-frequency` | the keep-awake tone is inside the app's own range | **15 to 2000 Hz** |
 | `display-codes` | display: only `brightness`, `contrast`, `color`, `sharpness`; applied only on the same model | 4 values |
 | `keys-emergency-off` | no rule has trigger ⎋ (code 53) with `shift control option command` all in `mods` | |
-| `keys-protected-key` | no rule with empty `mods` on Return (36), keypad Enter (76), Space (49), Escape (53), Tab (48), Delete (51), forward Delete (117) or an arrow (123 to 126) has `nothing` (or an empty `sequence`) as its `tap` or `hold` | |
+| `keys-protected-key` | Every tap or hold of an enabled rule for Return (36), keypad Enter (76), Space (49), Escape (53), Tab (48), Delete (51), forward Delete (117), the arrows (123–126), the modifier keys (54–56 and 58–63), Q (12), W (13) or the grave accent (50) must generate input or run a built-in command. A layer switch needs enabled bindings that can run while the switch is held, with a working action for each binding. | |
 | `keys-primary-click` | no rule has trigger `mouse` button 0 | |
 | `keys-no-run`, `keys-command` | no typing, opening, launching or running; commands only from the list in section 4 | |
 | `keys-hid` *(added)* | only the macOS key changes listed in section 4 | |
