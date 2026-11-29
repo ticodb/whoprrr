@@ -76,7 +76,7 @@ struct RecipesView: View {
         if let active = recipes.active { row(active, active: true) }
         let others = RecipeWording.otherRecipes(recipes.recipes, activeID: recipes.activeID)
         if !others.isEmpty {
-            DisclosureGroup(RecipeWording.otherRecipesTitle(others.count), isExpanded: $othersExpanded) {
+            DisclosureRow(RecipeWording.otherRecipesTitle(others.count), isExpanded: $othersExpanded) {
                 VStack(spacing: 8) {
                     ForEach(others) { row($0, active: false) }
                 }.padding(.top, 8)

@@ -9,14 +9,16 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - User-started dialogs bring the main window forward. Overview in a menu-bar section opens that section in the main window and returns the drawer to its overview.
 - Single-section shelf cards leave out gear tags. Open the setup to see the models it was made for. The detail and review show what this Mac needs and explain device differences or lines that stay off.
 
+- Microphone input is on the Microphone page when that feature is installed. Audio lists Bluetooth speakers and devices that already have keep-awake on. Copying either setting leaves the other alone.
 - System sounds are no longer a separate fader in the mixer. They follow the system volume.
 - Whoprrr keeps restore points on this Mac after editing visits and before restores and updates. In Backups, see what changed, restore selected settings, undo a restore, or move a backup between Macs.
+- Click anywhere on a disclosure row to open or close it.
 - Recipes puts the active recipe first and folds the others into an alphabetical list. Open a recipe for its gear, typing language, sharing, and earlier version.
 
 - The mixer keeps adjusted apps quiet while the equalizer changes audio routes.
 - The equalizer starts working as soon as you allow System Audio Recording, without reopening Whoprrr.
 - Sound sent to a different output (such as a notification) is no longer pulled onto the equalized one.
-- The menu-bar window shrinks back after a section, and section pages use its full width.
+- The menu-bar drawer fits its contents when it reopens after you visit the main window or the permission guide.
 - The added-pickle animation stays long enough to see. Button labels no longer end in an ellipsis.
 - Recipes save the sections you edit two seconds after you stop. Press ⌘S to save now. Use the mark in the title bar or menu-bar drawer to put back a section, add a part, retry a failed save, or make a new recipe.
 - The recipe mark explains what already saved. Keep changes accepts those edits and clears their count. The changes popover fits its contents and scrolls when the list is long.

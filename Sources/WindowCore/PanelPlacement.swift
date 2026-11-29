@@ -17,4 +17,15 @@ public enum PanelPlacement {
         let y = min(max(drawer.maxY - h, visible.minY), visible.maxY - h)
         return CGRect(x: x, y: y, width: w, height: h)
     }
+
+    /// The frame for the current drawer content, including any window chrome.
+    public static func drawerFrame(current: CGRect, size: CGSize, visible: CGRect?) -> CGRect? {
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
+              abs(current.width - size.width) > 1 || abs(current.height - size.height) > 1 else { return nil }
+        var x = current.midX - size.width / 2
+        if let visible {
+            x = max(visible.minX, min(x, visible.maxX - size.width))
+        }
+        return CGRect(x: x, y: current.maxY - size.height, width: size.width, height: size.height)
+    }
 }

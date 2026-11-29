@@ -34,7 +34,8 @@ struct QuickView: View {
             if runtime.contains(.remap) { keysRow }
             if runtime.contains(.clipboard) { clipboardRow }
             if runtime.contains(.windows) { windowsRow }
-            if runtime.contains(.audio) { outputRow; inputRow }
+            if runtime.contains(.audio) { outputRow }
+            if runtime.contains(.audio) || runtime.contains(.microphone) { inputRow }
             if runtime.contains(.microphone) { micRow }
             if runtime.contains(.display) { displayRow }
             footer
@@ -214,7 +215,7 @@ struct QuickView: View {
 
     private var inputRow: some View {
         let name = audio.defaultInputUID.map(audio.name(for:)) ?? "No input"
-        return QuickRow(symbol: "mic", title: name, value: audio.settings.inputPin.enabled ? "Pinned as your input" : "Follows macOS", opens: .feature(.audio)) {
+        return QuickRow(symbol: "mic", title: name, value: audio.settings.inputPin.enabled ? "Pinned as your input" : "Follows macOS", opens: .feature(features.isEnabled(.microphone) ? .microphone : .audio)) {
             Toggle("", isOn: Binding(get: { audio.settings.inputPin.enabled }, set: { audio.settings.inputPin.enabled = $0 })).toggleStyle(.switch).labelsHidden()
         }
     }
@@ -303,12 +304,48 @@ struct QuickRow<Trailing: View>: View {
     }
 }
 
-/// Remembers which window hosts the menu-bar drawer, so the main window can open right beside it.
+/// Tracks the content bounds and refits when AppKit reuses the window.
 struct DrawerWindowReader: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { Reader() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
+    func makeNSView(context: Context) -> Reader { Reader() }
+    func updateNSView(_ nsView: Reader, context: Context) { nsView.requestFit() }
+
     final class Reader: NSView {
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); Shared.drawerWindow = window }
+        private var fitQueued = false
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            NotificationCenter.default.removeObserver(self)
+            if let window, Shared.drawerWindow === window { Shared.drawerWindow = nil }
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            Shared.drawerWindow = window
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)), name: name, object: window)
+            }
+            requestFit()
+        }
+
+        override func setFrameSize(_ newSize: NSSize) {
+            super.setFrameSize(newSize)
+            requestFit()
+        }
+
+        @objc private func windowChanged(_ notification: Notification) { requestFit() }
+
+        func requestFit() {
+            guard !fitQueued else { return }
+            fitQueued = true
+            // SwiftUI and AppKit may still be laying out or ordering the window.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                fitQueued = false
+                guard let window, Shared.drawerWindow === window, bounds.width > 0, bounds.height > 0 else { return }
+                Shared.fitDrawer(to: bounds.size)
+            }
+        }
     }
 }
 

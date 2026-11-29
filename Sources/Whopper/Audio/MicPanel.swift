@@ -8,6 +8,8 @@ struct MicPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Microphone", symbol: "mic", subtitle: "Effects for every app")
             SectionControls("audio.mic", share: .microphone)
+            MicrophoneInputSection()
+            Divider()
             driverSection
             Divider()
             Toggle("Process my mic and send it to Whoprrr Mic", isOn: Binding(get: { m.settings.mic.enabled }, set: { m.enableMic($0) }))
@@ -29,7 +31,7 @@ struct MicPanel: View {
                 Divider()
                 PluginRackView(target: .mic)
                 Divider()
-                DisclosureGroup("Equalizer") {
+                DisclosureRow("Equalizer") {
                     VStack(alignment: .leading) {
                         Toggle("Enabled", isOn: Binding(get: { m.settings.mic.eq.enabled }, set: { m.settings.mic.eq.enabled = $0 }))
                         EQBandsView(profile: Binding(get: { m.settings.mic.eq }, set: { var n = $0; n.enabled = m.settings.mic.eq.enabled; m.settings.mic.eq = n }))
@@ -120,5 +122,42 @@ struct MicPanel: View {
                 slider("Make-up", Binding(get: { m.settings.mic.compressor.makeupDB }, set: { m.settings.mic.compressor.makeupDB = $0 }), 0...18, "dB")
             }
         }
+    }
+}
+
+struct MicrophoneInputSection: View {
+    @EnvironmentObject private var m: AudioModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel("Microphone input")
+            SectionControls("audio.inputPin")
+            Toggle("Always use this input", isOn: Binding(
+                get: { m.settings.inputPin.enabled },
+                set: { m.settings.inputPin.enabled = $0 }))
+            Picker("Input", selection: Binding(get: { m.pinnedUID ?? "" }, set: { m.setPinned($0.isEmpty ? nil : $0) })) {
+                Text("Choose an input").tag("")
+                if let p = m.pinnedUID, !m.inputDevices.contains(where: { $0.uid == p }) {
+                    Text("\(m.name(for: p)) (not connected)").tag(p)
+                }
+                ForEach(m.inputDevices) { Text($0.name).tag($0.uid) }
+            }
+            Text(micStatus).font(Brand.caption).foregroundStyle(micStatusColor).fixedSize(horizontal: false, vertical: true)
+            Text("Keeps Bluetooth headsets and other devices from taking over the system input. Apps that choose their own microphone can still use a different input.")
+                .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var micStatus: String {
+        guard m.settings.inputPin.enabled else { return "Off. Current input: \(m.defaultInputUID.map(m.name(for:)) ?? "none")." }
+        guard let s = m.pinStatus else { return "Starting…" }
+        guard let pinned = m.pinnedUID else { return "Pick an input to keep." }
+        if !s.preferredConnected { return "\(m.name(for: pinned)) is not connected. Using \(s.activeUID.map(m.name(for:)) ?? "none") until it is." }
+        if s.backedOff { return "Another app keeps changing the input, so Whoprrr paused for a moment." }
+        return "Holding \(s.activeUID.map(m.name(for:)) ?? "?")\(s.corrections > 0 ? " (restored \(s.corrections)×)" : "")."
+    }
+    private var micStatusColor: Color {
+        guard m.settings.inputPin.enabled, let s = m.pinStatus else { return .secondary }
+        return s.backedOff || !s.preferredConnected ? .orange : .green
     }
 }

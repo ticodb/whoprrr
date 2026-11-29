@@ -4,6 +4,7 @@ import WhopperKit
 
 struct AudioPanel: View {
     @EnvironmentObject var m: AudioModel
+    @EnvironmentObject private var features: FeatureStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -19,8 +20,10 @@ struct AudioPanel: View {
                 OutputDynamicsView()
                 PluginRackView(target: .output)
             }
-            Divider()
-            micSection
+            if !features.isEnabled(.microphone) {
+                Divider()
+                MicrophoneInputSection()
+            }
             Divider()
             keepAliveSection
         }
@@ -66,78 +69,40 @@ struct AudioPanel: View {
         }
     }
 
-    // MARK: Microphone
-
-    private var micSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionLabel("Microphone input")
-            SectionControls("audio.routing")
-            Toggle("Always use this input", isOn: Binding(
-                get: { m.settings.inputPin.enabled },
-                set: { m.settings.inputPin.enabled = $0 }))
-            Picker("Input", selection: Binding(get: { m.pinnedUID ?? "" }, set: { m.setPinned($0.isEmpty ? nil : $0) })) {
-                Text("Choose…").tag("")
-                if let p = m.pinnedUID, !m.inputDevices.contains(where: { $0.uid == p }) {
-                    Text("\(m.name(for: p)) (not connected)").tag(p)
-                }
-                ForEach(m.inputDevices) { Text($0.name).tag($0.uid) }
-            }
-            Text(micStatus).font(Brand.caption).foregroundStyle(micStatusColor).fixedSize(horizontal: false, vertical: true)
-            Text("Stops Bluetooth headsets and other devices from taking over the input, which also keeps Bluetooth audio at full quality. Apps that pick their own device ignore the system input; the Microphone tab adds a virtual mic that covers those.")
-                .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private var micStatus: String {
-        guard m.settings.inputPin.enabled else { return "Off. Current input: \(m.defaultInputUID.map(m.name(for:)) ?? "none")." }
-        guard let s = m.pinStatus else { return "Starting…" }
-        if m.pinnedUID == nil { return "Pick an input to keep." }
-        if !s.preferredConnected { return "\(m.name(for: m.pinnedUID!)) is not connected. Using \(s.activeUID.map(m.name(for:)) ?? "none") until it is." }
-        if s.backedOff { return "Another app keeps changing the input, so Whoprrr paused for a moment." }
-        return "Holding \(s.activeUID.map(m.name(for:)) ?? "?")\(s.corrections > 0 ? " (restored \(s.corrections)×)" : "")."
-    }
-    private var micStatusColor: Color {
-        guard m.settings.inputPin.enabled, let s = m.pinStatus else { return .secondary }
-        return s.backedOff || !s.preferredConnected ? .orange : .green
-    }
-
     // MARK: Keep-alive
 
     private var keepAliveSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("KEEP SPEAKERS AWAKE").font(Brand.caption).foregroundStyle(.secondary)
-            Text("Plays an inaudible tone so a Bluetooth speaker never sees silence and powers off.")
-                .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(m.outputDevices) { d in KeepAliveRow(uid: d.uid, name: d.name, connected: true, bluetooth: d.transport == .bluetooth) }
-            // Enabled devices that are currently disconnected stay visible so they can be turned off.
-            ForEach(offlineKeepAlive, id: \.self) { uid in KeepAliveRow(uid: uid, name: m.name(for: uid), connected: false, bluetooth: true) }
+        let outputs = m.outputDevices.filter {
+            $0.transport == .bluetooth || m.keepAliveSettings($0.uid).enabled
         }
-    }
-
-    private var offlineKeepAlive: [String] {
-        let live = Set(m.outputDevices.map(\.uid))
-        return m.settings.keepAlive.filter { $0.value.enabled && !live.contains($0.key) }.keys.sorted()
+        let live = Set(outputs.map(\.uid))
+        let offline = m.settings.keepAlive.filter { $0.value.enabled && !live.contains($0.key) }.keys.sorted()
+        return VStack(alignment: .leading, spacing: 8) {
+            SectionLabel("Keep speakers awake")
+            SectionControls("audio.keepAlive")
+            if outputs.isEmpty && offline.isEmpty {
+                Text("No Bluetooth speakers are connected.").font(Brand.caption).foregroundStyle(.secondary)
+            } else {
+                Text("Plays an inaudible tone to keep speakers from turning off during silence.")
+                    .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ForEach(outputs) { d in
+                    KeepAliveRow(uid: d.uid, name: d.name, connected: true, bluetooth: d.transport == .bluetooth)
+                }
+                ForEach(offline, id: \.self) { uid in
+                    KeepAliveRow(uid: uid, name: m.name(for: uid), connected: false, bluetooth: false)
+                }
+            }
+        }
     }
 }
 
 struct KeepAliveRow: View {
     @EnvironmentObject var m: AudioModel
     let uid: String, name: String, connected: Bool, bluetooth: Bool
-    @State private var open = false
-
     var body: some View {
         let s = m.keepAliveSettings(uid)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Image(systemName: bluetooth ? "dot.radiowaves.left.and.right" : "speaker.wave.2").frame(width: 18).foregroundStyle(.secondary)
-                Text(name).lineLimit(1)
-                Spacer()
-                if s.enabled { statusDot }
-                Button { open.toggle() } label: { Image(systemName: open ? "chevron.up" : "chevron.down") }.buttonStyle(.plain)
-                Toggle("", isOn: Binding(get: { s.enabled }, set: { var n = s; n.enabled = $0; m.setKeepAlive(uid, n) }))
-                    .toggleStyle(.switch).labelsHidden().controlSize(.regular)
-            }
-            if open {
+        HStack(alignment: .top, spacing: 8) {
+            DisclosureRow {
                 VStack(alignment: .leading, spacing: 4) {
                     tuner("Level", value: Binding(get: { s.levelDB }, set: { var n = s; n.levelDB = $0; m.setKeepAlive(uid, n) }),
                           range: -90...(-30), step: 1, unit: "dBFS")
@@ -148,7 +113,22 @@ struct KeepAliveRow: View {
                     Text("If the speaker still sleeps, raise the level a few dB. Every speaker's auto-off is different.")
                         .font(Brand.caption2).foregroundStyle(.secondary)
                 }.padding(.leading, 24)
+            } label: {
+                HStack {
+                    Image(systemName: bluetooth ? "dot.radiowaves.left.and.right" : "speaker.wave.2")
+                        .frame(width: 18).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Text(name).lineLimit(1)
+                    Spacer()
+                    if s.enabled { statusDot }
+                }
+                .accessibilityElement(children: .combine)
             }
+            Toggle("Keep \(name) awake", isOn: Binding(
+                get: { s.enabled },
+                set: { var n = s; n.enabled = $0; m.setKeepAlive(uid, n) }
+            ))
+            .toggleStyle(.switch).labelsHidden().controlSize(.regular)
+            .frame(height: 32)
         }
     }
 

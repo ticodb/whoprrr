@@ -303,10 +303,8 @@ enum SaveBarSurfaces {
                 $1.eq.plugins = $0.plugins
             },
             audio("audio.mic", "Microphone", capture: { $0.mic }) { $1.mic = $0 },
-            audio("audio.routing", "Input and keep-awake", capture: { RoutingPayload(inputPin: $0.inputPin, keepAlive: $0.keepAlive) }) {
-                $1.inputPin = $0.inputPin
-                $1.keepAlive = $0.keepAlive
-            },
+            audio("audio.inputPin", "Microphone input", capture: { $0.inputPin }) { $1.inputPin = $0 },
+            audio("audio.keepAlive", "Keep speakers awake", capture: { $0.keepAlive }) { $1.keepAlive = $0 },
             SaveBarSection(id: "input", title: "Keys and mouse"),
             SaveBarSection(id: "windows", title: "Windows"),
             SaveBarSection(id: "clipboard", title: "Clipboard"),

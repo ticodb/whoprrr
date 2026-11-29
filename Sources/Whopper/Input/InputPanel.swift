@@ -105,7 +105,7 @@ struct InputPanel: View {
             if r.error == nil {
                 Text("Quit Karabiner-Elements so the same rule does not run twice.").font(Brand.caption2).foregroundStyle(.secondary)
                 if !r.warnings.isEmpty {
-                    DisclosureGroup("\(r.warnings.count) note\(r.warnings.count == 1 ? "" : "s")", isExpanded: $showReport) {
+                    DisclosureRow("\(r.warnings.count) note\(r.warnings.count == 1 ? "" : "s")", isExpanded: $showReport) {
                         ForEach(r.warnings, id: \.self) { Text("• \($0)").font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                     }.font(Brand.caption)
                 }
@@ -393,7 +393,7 @@ struct RuleEditor: View {
                     }
                     Button("Add app") { if let b = OutputEditor.chooseApp(), !rule.scope.bundleIDs.contains(b) { rule.scope.bundleIDs.append(b) } }.buttonStyle(.brandQuiet)
                 }
-                DisclosureGroup("Layer") {
+                DisclosureRow("Layer") {
                     TextField("Only while this layer is on (optional)", text: Binding(get: { rule.layer ?? "" }, set: { rule.layer = $0.isEmpty ? nil : $0 })).textFieldStyle(.roundedBorder)
                 }.font(Brand.caption)
             }

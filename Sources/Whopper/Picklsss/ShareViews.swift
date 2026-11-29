@@ -114,7 +114,7 @@ struct ShareFlowView: View {
                     .font(Brand.caption).foregroundStyle(Brand.accentText).fixedSize(horizontal: false, vertical: true)
             }
             BrandCard {
-                DisclosureGroup(isExpanded: $showLeftOut) {
+                DisclosureRow(isExpanded: $showLeftOut) {
                     VStack(alignment: .leading, spacing: 3) {
                         ForEach(s.alwaysLeftOut, id: \.self) { Text("• \($0)").font(Brand.caption).foregroundStyle(.secondary) }
                     }.padding(.top, 4)

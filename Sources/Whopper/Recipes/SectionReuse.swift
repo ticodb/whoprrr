@@ -14,6 +14,7 @@ struct SectionReuse {
         let kind: Kind
         var entry: PresetEntry? = nil
         var legacyMix = false
+        var legacyRouting = false
         var displayPreset: Preset? = nil
 
         enum Kind { case recipe, savedCopy, curve, example }
@@ -48,6 +49,13 @@ struct SectionReuse {
                 choices.append(Source(id: String(describing: old.id), name: old.name, data: data, kind: .savedCopy, entry: old, legacyMix: true))
             }
         }
+        if usesLegacyRouting {
+            for old in library.groups(at: PresetLocation("audio.routing"), factory: [], live: nil, matches: { _, _ in false }).yours {
+                guard RecipeJSON.decode(RoutingPayload.self, from: old.data) != nil else { continue }
+                choices.append(Source(id: String(describing: old.id), name: old.name, data: old.data,
+                                      kind: .savedCopy, entry: old, legacyRouting: true))
+            }
+        }
         return choices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
@@ -64,6 +72,8 @@ struct SectionReuse {
             Source(id: String(describing: $0.id), name: $0.name, data: $0.data, kind: .curve)
         }
     }
+
+    private var usesLegacyRouting: Bool { key == "audio.inputPin" || key == "audio.keepAlive" }
 
     private func entries(in library: PresetLibrary) -> PresetGroups {
         let factory = key == "audio.eq" || key == "audio.mic" ? PresetSurfaces.factoryEQ : []
@@ -104,9 +114,10 @@ struct SectionReuse {
             Shared.model.replaceSavedCopy(preset, bar: bar)
             return
         }
-        guard let entry = source.entry,
+        guard var entry = source.entry,
               let live = Shared.recipes.snapshot([section.recipePart])[section.recipePart],
               var data = personalData(live) else { bar.problem = "Could not update the saved copy."; return }
+        var location = PresetLocation(key)
         if source.legacyMix {
             guard var old = JSONValue.parse(entry.data)?.object, let mix = JSONValue.parse(data) else {
                 bar.problem = "Could not update the saved copy."
@@ -114,14 +125,33 @@ struct SectionReuse {
             }
             old["mix"] = mix
             data = JSONValue.object(old).encoded()
+            location = PresetLocation("audio.eq")
+        } else if source.legacyRouting {
+            // Both pages can update a legacy copy. Read its latest value so an earlier update to the other setting survives.
+            location = PresetLocation("audio.routing")
+            let copies = library.groups(at: location, factory: [], live: nil, matches: { _, _ in false }).yours
+            guard let latest = copies.first(where: { $0.id == entry.id }),
+                  let updated = updatingLegacyRouting(latest.data, from: live) else {
+                bar.problem = "Could not update the saved copy."
+                return
+            }
+            entry = latest
+            data = updated
         }
-        let location = PresetLocation(source.legacyMix ? "audio.eq" : key)
         if !bar.savePreset(source.name, expires: false, write: {
             guard let update = library.update(entry, with: data, at: location, allowEditedFactory: true) else { return nil }
             return { library.undo(update) }
         }) {
             bar.problem = "Could not update the saved copy."
         }
+    }
+
+    func updatingLegacyRouting(_ old: Data, from live: Data) -> Data? {
+        guard usesLegacyRouting, var routing = RecipeJSON.decode(RoutingPayload.self, from: old),
+              let audio = RecipeJSON.decode(AudioSettings.self, from: live) else { return nil }
+        if key == "audio.inputPin" { routing.inputPin = audio.inputPin }
+        else { routing.keepAlive = audio.keepAlive }
+        return RecipeJSON.encode(routing)
     }
 
     func personalData(_ live: Data) -> Data? {
@@ -141,7 +171,8 @@ struct SectionReuse {
         case "audio.mic": return RecipeJSON.encode(audio.mic)
         case "audio.mix": return RecipeJSON.encode(audio.mix)
         case "audio.outputfx": return RecipeJSON.encode(OutputFXPayload(dynamics: audio.eq.dynamics, plugins: audio.eq.plugins))
-        case "audio.routing": return RecipeJSON.encode(RoutingPayload(inputPin: audio.inputPin, keepAlive: audio.keepAlive))
+        case "audio.inputPin": return RecipeJSON.encode(audio.inputPin)
+        case "audio.keepAlive": return RecipeJSON.encode(audio.keepAlive)
         default: return nil
         }
     }
@@ -188,10 +219,18 @@ struct SectionReuse {
             guard let effects = RecipeJSON.decode(OutputFXPayload.self, from: source.data) else { return nil }
             audio.eq.dynamics = effects.dynamics
             audio.eq.plugins = effects.plugins
-        case "audio.routing":
-            guard let routing = RecipeJSON.decode(RoutingPayload.self, from: source.data) else { return nil }
-            audio.inputPin = routing.inputPin
-            audio.keepAlive = routing.keepAlive
+        case "audio.inputPin":
+            let pin = source.legacyRouting
+                ? RecipeJSON.decode(RoutingPayload.self, from: source.data)?.inputPin
+                : RecipeJSON.decode(InputPinPolicy.self, from: source.data)
+            guard let pin else { return nil }
+            audio.inputPin = pin
+        case "audio.keepAlive":
+            let keep = source.legacyRouting
+                ? RecipeJSON.decode(RoutingPayload.self, from: source.data)?.keepAlive
+                : RecipeJSON.decode([String: KeepAliveSettings].self, from: source.data)
+            guard let keep else { return nil }
+            audio.keepAlive = keep
         default: return nil
         }
         return RecipeJSON.encode(audio)
@@ -206,7 +245,7 @@ struct SectionReuse {
         case "audio.mic" where source.kind == .curve: setting = "microphone equalizer curve"
         case "audio.mix": setting = "app volumes and mute settings"
         case "audio.outputfx": setting = "output effects"
-        case "audio.routing": setting = "microphone input and speaker keep-awake settings"
+        case "audio.keepAlive": setting = "speaker keep-awake settings"
         default: setting = section.title.lowercased() + " settings"
         }
         var message: String

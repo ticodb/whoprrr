@@ -50,4 +50,27 @@ final class SectionSharingTests: XCTestCase {
         XCTAssertEqual(result.eq, target.eq)
         XCTAssertEqual(result.mix, target.mix)
     }
+
+    @MainActor
+    func testSharingStillIncludesEachRoutingSettingOnce() throws {
+        var audio = AudioSettings()
+        audio.inputPin = InputPinPolicy(enabled: true, preferredUIDs: ["mic"])
+        audio.keepAlive = ["speaker": KeepAliveSettings(enabled: true)]
+        let data = try XCTUnwrap(RecipeJSON.encode(audio))
+        let gear = [
+            DeviceSignature(kind: .audioInput, key: "mic", name: "USB Mic"),
+            DeviceSignature(kind: .audioOutput, key: "speaker", name: "Desk Speaker"),
+        ]
+        let recipe = ShareSession.sectionRecipe(.audio, live: ["audio": data], gear: gear)
+        let one = SharedSetupExport.export(title: "Desk audio", line: "My settings.", recipe: recipe, parts: ["audio"])
+        let both = SharedSetupExport.export(title: "Desk audio", line: "My settings.", recipe: recipe, parts: ["audio", "microphone"])
+        let settings = try XCTUnwrap(both.setup?.settings)
+        let output = try XCTUnwrap(settings["audio"])
+        XCTAssertEqual(one.setup?.settings["audio"], output)
+        XCTAssertEqual(output["keepInput"]?["enabled"]?.bool, true)
+        XCTAssertEqual(output["keepInput"]?["gear"]?.array?.count, 1)
+        XCTAssertEqual(output["keepAwake"]?.array?.count, 1)
+        XCTAssertNil(settings["microphone"]?["keepInput"])
+        XCTAssertNil(settings["microphone"]?["keepAwake"])
+    }
 }

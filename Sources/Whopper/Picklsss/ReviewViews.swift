@@ -34,7 +34,7 @@ struct ChangeDisclosure: View {
     var body: some View {
         if ch.isNoChange { Text("No change: your settings already match.").font(Brand.caption).foregroundStyle(.secondary) }
         else {
-            DisclosureGroup("\(ch.changed) \(ch.changed == 1 ? "setting changes" : "settings change") · before → after") {
+            DisclosureRow("\(ch.changed) \(ch.changed == 1 ? "setting changes" : "settings change") · before → after") {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(ch.examples, id: \.self) { Text($0).font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
                     if ch.more > 0 { Text("…and \(ch.more) more").font(Brand.caption2).foregroundStyle(.secondary) }
@@ -149,37 +149,30 @@ struct StaysOffSection: View {
     }
 
     private func group(_ grp: ReviewGrouping.StayGroup) -> some View {
-        let open = s.openGroups.contains(grp.id)
-        return VStack(alignment: .leading, spacing: 6) {
-            Button { withAnimation(.easeOut(duration: 0.12)) { s.toggleGroup(grp.id) } } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(open ? 90 : 0)).frame(width: 14)
-                    Text(grp.title).font(Brand.headline).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
-                    Text(grp.countText).font(Brand.caption).foregroundStyle(.secondary).fixedSize()
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(grp.title), \(grp.countText)")
-            .accessibilityValue(open ? "Open" : "Closed")
-            .accessibilityHint(open ? "Hides the lines" : "Shows the lines")
-            if open {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(grp.lines) { l in
-                        HStack(spacing: 6) {
-                            Text(l.title).font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
-                            if grp.showsParts { Text("· \(PicklsssWords.partTitle(l.part))").font(Brand.caption).foregroundStyle(.secondary) }
-                        }
-                    }
-                    if let f = grp.footnote { Text(f).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2) }
-                    ForEach(grp.pluginNames, id: \.self) { n in
-                        if let url = TakeSession.pluginLink(n) { Link("Where to get \(n)", destination: url).font(Brand.caption) }
+        DisclosureRow(isExpanded: Binding(
+            get: { s.openGroups.contains(grp.id) },
+            set: { if $0 != s.openGroups.contains(grp.id) { s.toggleGroup(grp.id) } }
+        )) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(grp.lines) { l in
+                    HStack(spacing: 6) {
+                        Text(l.title).font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
+                        if grp.showsParts { Text("· \(PicklsssWords.partTitle(l.part))").font(Brand.caption).foregroundStyle(.secondary) }
                     }
                 }
-                .padding(.leading, 22).padding(.bottom, 2)
+                if let f = grp.footnote { Text(f).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2) }
+                ForEach(grp.pluginNames, id: \.self) { n in
+                    if let url = TakeSession.pluginLink(n) { Link("Where to get \(n)", destination: url).font(Brand.caption) }
+                }
             }
+            .padding(.leading, 22).padding(.bottom, 2)
+        } label: {
+            HStack {
+                Text(grp.title).font(Brand.headline).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Text(grp.countText).font(Brand.caption).foregroundStyle(.secondary).fixedSize()
+            }
+            .accessibilityElement(children: .combine)
         }
     }
 }
