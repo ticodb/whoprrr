@@ -2,6 +2,8 @@
 import SwiftUI
 import AppKit
 import AudioCore
+import InputCore
+import WindowCore
 import WhopperKit
 
 /// Debug builds only: runs a JSON list of steps against the same controllers the buttons call, and takes screenshots of the main
@@ -191,6 +193,74 @@ enum DebugDriver {
             if let q = s["search"] as? String { c.search = q }
             c.route = .shelf; c.close(); await c.loadShelf()
             emit("shelf: \(c.cards.map(\.title)) failure=\(String(describing: c.shelfFailure))")
+        case "item-share-sample", "item-take-sample", "item-shelf-sample":
+            guard env["WHOPPER_NO_START"] == "1" else { return }
+            let item: RecipeItem
+            let gear = [DeviceSignature(kind: .logitech, key: "debug-mouse", name: "MX Ergo")]
+            switch str("kind") {
+            case "key":
+                var rule = Rule(trigger: .key(111), tap: .command("system.spaceRight"))
+                rule.scope = Scope(mode: .except, bundleIDs: ["com.apple.Terminal"])
+                item = .rule(rule)
+            case "layout":
+                item = .layout(LayoutItem(action: .maximize, inDrawer: true, shortcut: Shortcut(36, Shortcut.ctrl | Shortcut.opt)))
+            case "chain":
+                var second = PluginSlot(name: "AULowpass", manufacturer: "Apple", type: 1, subtype: 3, manufacturerCode: 4)
+                second.enabled = false
+                item = .chain(.outputChain, [PluginSlot(name: "AUDynamicsProcessor", manufacturer: "Apple", type: 1, subtype: 2, manufacturerCode: 4), second])
+            default:
+                let trigger: Trigger = str("kind") == "logitech" ? .logi(0xED) : .mouse(2)
+                item = .rule(Rule(trigger: trigger, tap: .command("clipboard.open")))
+            }
+            if name == "item-share-sample" {
+                ShareSession.startSharing(item, controller: c, gear: gear)
+                emit("item-share-sample: shareable=\(c.sharing?.canContinue == true)")
+                return
+            }
+            let model = str("kind") == "logitech" ? gear.first.map(SharedGear.init) : nil
+            guard let setup = item.export(title: item.title, line: "A shortcut for my desk.", gear: model)?.setup else {
+                emit("item-sample: not shareable")
+                return
+            }
+            let card = ShelfCard(id: "single-sample", title: setup.title, line: setup.line, parts: setup.parts,
+                                 gear: setup.gear, cook: ShelfCook(handle: "sam.k"))
+            Shared.nav.page = .picklsss
+            if name == "item-shelf-sample" {
+                c.kind = .mouseButtons
+                c.showDebugShelf([card], gear: gear)
+                if let shotName = s["shot"] as? String { shot(shotName) }
+                return
+            }
+            c.sharing = nil
+            var input = InputSettings()
+            input.defaultsVersion = InputSettings.currentDefaultsVersion
+            input.invertMouseWheel = true
+            input.rules = [Rule(trigger: .mouse(3), tap: .command("common.back"))]
+            if s["conflict"] as? Bool == true { input.rules.append(Rule(trigger: .mouse(2), tap: .command("system.missionControl"))) }
+            var audio = AudioSettings()
+            audio.eq.dynamics.limiterEnabled = true
+            let recipe = Recipe(name: "Desk", sections: ["input": RecipeJSON.encode(input)!, "audio": RecipeJSON.encode(audio)!])
+            if let old = c.recipes.recipes.first(where: { $0.name == recipe.name }) { c.recipes.delete(old.id) }
+            _ = c.recipes.addTaken(recipe)
+            let take = TakeSession(controller: c, card: card, debugSetup: setup, environment: .init(gear: gear, plugins: [
+                InstalledPlugin(name: "AUDynamicsProcessor", maker: "Apple", type: 1, subtype: 2, manufacturerCode: 4),
+                InstalledPlugin(name: "AULowpass", maker: "Apple", type: 1, subtype: 3, manufacturerCode: 4),
+            ]))
+            take.usesLocalItemFixture = true
+            c.take = take
+        case "item-destination":
+            c.take?.requestApply()
+        case "item-add":
+            guard let take = c.take, let item = take.incomingItem,
+                  let recipe = c.recipes.recipes.first(where: { $0.name == "Desk" }),
+                  let target = RecipeItemStore(recipes: c.recipes, saveBar: Shared.saveBar).target(for: item, in: recipe.id, fromShelf: true) else { return }
+            take.requestItem(in: target)
+            if take.askCount { take.answerCount(.yes) }
+            _ = await waitUntil { take.stage == .done || take.message != nil || take.showLock }
+            emit("item-add: saved=\(take.savedSection ?? "-"), message=\(take.message ?? "-")")
+        case "item-put-back":
+            c.take?.putSectionBack()
+            emit("item-put-back: \(c.take?.message ?? "-")")
         case "shelf-list-sample", "shelf-detail-sample":
             guard env["WHOPPER_NO_START"] == "1" else { return }
             var audio = AudioSettings()
