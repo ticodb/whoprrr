@@ -146,6 +146,22 @@ struct RecipesView: View {
                     .help(recipe.devices.isEmpty ? "Tie the recipe to gear first" : "Apply when all of this gear is connected")
             }
             BrandCard { RecipeTypingLanguageRow(recipe: recipe) }
+            if let items = recipe.items, !items.isEmpty {
+                BrandCard {
+                    SectionLabel("Individual items")
+                    ForEach(items) { stored in
+                        HStack {
+                            Text(RecipeItem(stored)?.title ?? stored.kind.title).font(Brand.subheadline)
+                            Spacer()
+                            Button("Remove") {
+                                if !Shared.saveBar.flush() || !recipes.changeStoredItem(in: recipe.id, replacing: stored, with: nil) {
+                                    recipes.notice = "Could not remove this item."
+                                }
+                            }.buttonStyle(.brandQuiet)
+                        }
+                    }
+                }
+            }
             BrandCard {
                 SectionLabel("Sharing")
                 provenance(recipe)
@@ -228,6 +244,12 @@ struct RecipesView: View {
         let env = picklsss.receiverEnvironment()
         guard let out = SharedSetupFit.switchOn(l.id, in: r, for: env) else {
             recipes.notice = "“\(l.title)” cannot be switched on yet: \(l.reason)"; return
+        }
+        if let problem = RecipeItem.keySafetyProblem(before: r.sections["input"], after: out.recipe.sections["input"],
+                                                     logitech: Shared.input.availableLogitechControls,
+                                                     actionAvailable: Shared.input.actionAvailability) {
+            recipes.notice = problem
+            return
         }
         guard recipes.replaceTaken(out.recipe) else {
             recipes.notice = "Could not save the recipe."

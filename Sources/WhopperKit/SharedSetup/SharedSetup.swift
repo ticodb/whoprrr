@@ -63,6 +63,7 @@ public struct SharedSetup: Codable, Equatable, Sendable {
     }
 
     public var relevantGearIndices: [Int] {
+        if itemKind != nil { return Array(gear.indices) }
         var referenced = Set<Int>()
         _ = mappingGearReferences { index in
             referenced.insert(index)
@@ -147,7 +148,13 @@ public struct SharedSetupViolation: Codable, Equatable, Sendable {
     /// Shape errors can quote incoming field names. Show the person what to do,
     /// without displaying field paths or identifiers from the document.
     public var reviewMessage: String {
-        limit == "shape" ? "Whoprrr couldn’t read some of these settings." : message
+        switch limit {
+        case "shape": return "Whoprrr couldn’t read some of these settings."
+        case "keys-command": return "This rule uses an action that cannot be shared."
+        case "range" where line.contains(".trigger") || line.hasSuffix(".key"):
+            return "This item uses a key or button that Whoprrr cannot share."
+        default: return message
+        }
     }
 }
 

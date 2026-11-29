@@ -1,6 +1,6 @@
 # Shared setups: the document format
 
-Format version **1**. For the people building the shelf on `whoprrr.app` and for the Mac app. It is the contract between the two:
+Format version **1** for complete setups and **3** for one item. For the people building the shelf on `whoprrr.app` and for the Mac app. It is the contract between the two:
 the Mac writes a document and checks it, the server checks the same document with the same rules, and the Mac checks it again every
 time it opens one. The Swift code is in `Sources/WhopperKit/SharedSetup/` (`SharedSetupTable.swift` holds every number below in one
 place, `SharedSetupLimits.swift` is the checker). The test vectors at the end let the server prove its JavaScript checker agrees
@@ -196,7 +196,7 @@ These are the owner's numbers. The first column is the rule name a violation car
 | `keepawake-frequency` | the keep-awake tone is inside the app's own range | **15 to 2000 Hz** |
 | `display-codes` | display: only `brightness`, `contrast`, `color`, `sharpness`; applied only on the same model | 4 values |
 | `keys-emergency-off` | no rule has trigger ⎋ (code 53) with `shift control option command` all in `mods` | |
-| `keys-protected-key` | no rule with empty `mods` on Return (36), keypad Enter (76), Space (49), Escape (53), Tab (48), Delete (51), forward Delete (117) or an arrow (123 to 126) has `nothing` (or an empty `sequence`) as its `tap` or `hold` | |
+| `keys-protected-key` | Every tap or hold of an enabled rule for Return (36), keypad Enter (76), Space (49), Escape (53), Tab (48), Delete (51), forward Delete (117), the arrows (123–126), the modifier keys (54–56 and 58–63), Q (12), W (13) or the grave accent (50) must generate input or run a built-in command. A layer switch needs enabled bindings that can run while the switch is held, with a working action for each binding. | |
 | `keys-primary-click` | no rule has trigger `mouse` button 0 | |
 | `keys-no-run`, `keys-command` | no typing, opening, launching or running; commands only from the list in section 4 | |
 | `keys-hid` *(added)* | only the macOS key changes listed in section 4 | |
@@ -297,6 +297,22 @@ anything changes**:
 - The result is an ordinary recipe of the receiver's own, with the author's original and the skipped lines kept so they can be switched
   on later.
 
+### One item on the shelf
+
+Version **3** uses the same envelope, title and description limits, card agreement, and size limit. Version 1 still carries complete sections. Version 2 was previously used as an unknown shelf format and remains unknown. Version 3 has exactly one entry in `parts` and only that key in `settings`. It does not carry a typing language.
+
+| Part | Settings value | Permissions |
+| --- | --- | --- |
+| `mouse-rule` | One Rule from section 4 with a mouse or Logitech trigger | Accessibility, Input Monitoring |
+| `key-rule` | One Rule from section 4 with a key trigger | Accessibility, Input Monitoring |
+| `window-layout` | `{ "action", "inDrawer", "shortcut" }`. An existing layout name, a Boolean, and either `null` or `{ "key", "modifiers" }` with the same window shortcut limits as section 4 | Accessibility |
+| `output-chain` | `{ "plugins": [Plugin] }`. One to ten entries in order, using the Plugin definition in section 4 | System Audio |
+| `microphone-chain` | The same chain shape, for the microphone | Microphone |
+
+A rule may carry one model of the matching role. The primary mouse click is protected for both ordinary and Logitech triggers. The other items have empty gear. The requirements list the permissions above in order, a null minimum macOS version, and the distinct plugin names in chain order. An output chain can be added only to a recipe whose output limiter is already on and set to −1 dB or lower. The share carries no limiter controls. On take, every plugin must be available locally, and these run out of process with their own defaults.
+
+The Mac asks the shelf whether it supports this format before sending a share. Requests with `itemFormat=3` to the public shelf receive `itemFormat: 3` from a server that understands it. List, item, take and mine requests opt in with that value so older apps keep seeing their existing kinds.
+
 ## 11. Test vectors
 
 `Tests/WhopperKitTests/Fixtures/shared-setup-vectors.json` holds the vectors; copy the file to the server's tests.
@@ -311,7 +327,7 @@ its violations, sorted and without repeats, equal to `expect.limits`. In JavaScr
 
 ```js
 for (const v of vectors.vectors) {
-  const r = check(v.document)            // { ok, ordinary, tampered, violations: [{ line, limit, message }] }
+  const r = check(v.document, v.document.formatVersion === 3 ? 3 : 1)
   assert.equal(r.ok, v.expect.ok, v.name)
   assert.equal(r.ordinary, v.expect.ordinary, v.name)
   assert.equal(r.tampered, v.expect.tampered, v.name)
@@ -319,7 +335,7 @@ for (const v of vectors.vectors) {
 }
 ```
 
-The file has 134 vectors. The base documents are `ordinary-audio-only` (one part) and `full-example` (every part, section 12);
+The file has 152 vectors. The base documents are `ordinary-audio-only` (one part) and `full-example` (every part, section 12);
 most vectors are one of those with one value changed. A few, in words (a path means "set this value in the base"):
 
 | Vector | Change | Result |

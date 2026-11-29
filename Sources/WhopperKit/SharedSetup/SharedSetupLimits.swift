@@ -177,16 +177,25 @@ private struct Checker {
         guard let top = doc.object else {
             add("", "shape", "This is not a shared setup: it could not be read.", tampered: true); return
         }
-        if let v = top["formatVersion"], v.integer != T.formatVersion {
+        let singleItem = top["formatVersion"]?.integer == SharedItemKind.formatVersion
+        if let v = top["formatVersion"], v.integer != T.formatVersion, !singleItem {
             let newer = (v.number ?? 0) > Double(T.formatVersion)
             add("formatVersion", "format", newer ? "This setup was made with a newer Whoprrr. Update Whoprrr to open it." : "This setup is in a format Whoprrr does not know.")
             return
         }
-        guard let o = fields(doc, "", required: ["formatVersion", "title", "line", "parts", "gear", "requirements", "settings"], optional: ["typingLanguage"], what: "The setup") else { return }
+        guard let o = fields(doc, "", required: ["formatVersion", "title", "line", "parts", "gear", "requirements", "settings"], optional: singleItem ? [] : ["typingLanguage"], what: "The setup") else { return }
         if top["formatVersion"] == nil { return }
 
         _ = text(o, "title", "", max: T.titleMax, what: "The title", personal: false)
         _ = text(o, "line", "", max: T.lineMax, what: "The description", personal: false)
+
+        if singleItem {
+            checkGear(o)
+            checkRequirements(o)
+            checkItem(o)
+            checkSize(doc)
+            return
+        }
 
         let parts = names(o, "parts", "", T.parts, max: T.parts.count, what: "The list of parts") ?? []
         if let a = o["parts"]?.array, a.isEmpty { add("parts", "shape", "A setup must hold at least one part.", tampered: true) }
@@ -225,6 +234,58 @@ private struct Checker {
             }
         }
 
+        checkSize(doc)
+    }
+
+    mutating func checkItem(_ o: [String: JSONValue]) {
+        guard let parts = o["parts"]?.array, parts.count == 1, let part = parts.first?.string,
+              let kind = SharedItemKind(rawValue: part) else {
+            add("parts", "shape", "A single share must name exactly one kind of item.", tampered: true)
+            return
+        }
+        guard let settings = fields(o["settings"], "settings", required: [part], what: "The item settings"),
+              let value = settings[part] else { return }
+        let path = join("settings", part)
+        let allowedRoles = kind.gearRole.map { [$0] } ?? []
+        if gearRoles.count > allowedRoles.count || !gearRoles.allSatisfy(allowedRoles.contains) {
+            add("gear", "shape", "Only the model of the device that uses this rule can be shared.", tampered: true)
+        }
+        if let requirements = o["requirements"]?.decode(SharedRequirements.self),
+           requirements != kind.requirements(for: value) {
+            add("requirements", "shape", "The listed requirements must match this item.", tampered: true)
+        }
+        switch kind {
+        case .mouseRule, .keyRule:
+            rule(value, path, n: 1)
+            checkLayerOutputs([value], path, single: true)
+            let allowed = kind == .keyRule ? ["key"] : ["mouse", "logi"]
+            if let trigger = value["trigger"]?["type"]?.string, !allowed.contains(trigger) {
+                add(join(path, "trigger"), "shape", "The button or key does not match the kind of rule being shared.", tampered: true)
+            }
+            if value["trigger"]?["type"]?.string == "logi", value["trigger"]?["control"]?.integer == 0x50 {
+                add(join(path, "trigger"), "keys-primary-click", "This rule takes over the main mouse click. A shared setup cannot do that.")
+            }
+        case .windowLayout:
+            guard let layout = fields(value, path, required: ["action", "inDrawer", "shortcut"], what: "The window layout") else { return }
+            _ = choice(layout, "action", path, T.windowActions, what: "The layout")
+            _ = bool(layout, "inDrawer", path, what: "The layout’s drawer switch")
+            let sp = join(path, "shortcut")
+            if let v = layout["shortcut"], !v.isNull,
+               let s = fields(v, sp, required: ["key", "modifiers"], what: "The window shortcut") {
+                let key = number(s, "key", sp, T.keyCode, what: "The shortcut key", whole: true)
+                let mods = names(s, "modifiers", sp, T.shortcutModifiers, max: 4, what: "The shortcut modifiers")
+                shortcut(key: key, mods: mods, sp, what: "The window shortcut")
+            }
+        case .outputChain, .microphoneChain:
+            guard let chain = fields(value, path, required: ["plugins"], what: "The plugin chain") else { return }
+            plugins(chain, "plugins", path, ctx: "Plugin chain")
+            if chain["plugins"]?.array?.isEmpty == true {
+                add(join(path, "plugins"), "shape", "A shared chain needs at least one plugin.", tampered: true)
+            }
+        }
+    }
+
+    mutating func checkSize(_ doc: JSONValue) {
         let size = doc.encoded().count
         if size > T.maxBytes { add("", "size", "This setup is \(size / 1024) KB. The most a shared setup can be is \(T.maxBytes / 1024) KB.") }
     }
@@ -510,6 +571,7 @@ private struct Checker {
         guard let rules = list(o, "rules", p, max: 500, what: "The rules") else { return }
         if rules.count > T.unusualKeyRules { unusual.append("It has \(rules.count) key and mouse rules (more than \(T.unusualKeyRules)).") }
         for (i, r) in rules.enumerated() { rule(r, idx(join(p, "rules"), i), n: i + 1) }
+        checkLayerOutputs(rules, join(p, "rules"))
     }
 
     func modsOf(_ v: JSONValue?) -> [String]? { v?.array?.compactMap(\.string) }
@@ -536,9 +598,10 @@ private struct Checker {
             }
         } else { add(tp, "shape", "\(what) trigger is missing.", tampered: true) }
 
-        let tapNothing = output(r["tap"], join(p, "tap"), what: "\(what) action")
-        var holdNothing = false
-        if r["hold"] != nil { holdNothing = output(r["hold"], join(p, "hold"), what: "\(what) hold action") }
+        let beforeActions = violations.count
+        output(r["tap"], join(p, "tap"), what: "\(what) action")
+        if let hold = r["hold"] { output(hold, join(p, "hold"), what: "\(what) hold action") }
+        let validActions = beforeActions == violations.count
 
         if let s = r["scope"] {
             let sp = join(p, "scope")
@@ -566,18 +629,113 @@ private struct Checker {
         // The safety rules.
         if trigKind == "key", trigCode == T.emergencyKey, T.emergencyMods.allSatisfy(mods.contains) {
             add(tp, "keys-emergency-off", "\(what) uses ⌃⌥⇧⌘⎋, which is Emergency off. Emergency off can never be remapped or switched off.", tampered: true)
+        } else if validActions, r["enabled"]?.bool == true, trigKind == "key", T.protectedKeys.contains(trigCode),
+           (!Self.emitsOutput(r["tap"] ?? .null) || r["hold"].map { !Self.emitsOutput($0) && $0["type"]?.string != "layer" } == true) {
+            add(tp, "keys-protected-key", "\(what) makes an essential key do nothing. Its tap and hold must each send a key or run a known action.")
         }
-        if trigKind == "key", T.protectedKeys.contains(trigCode), mods.isEmpty, tapNothing || holdNothing {
-            add(tp, "keys-protected-key", "\(what) makes a key do nothing: Return, Space, Escape, Tab, Delete and the arrow keys must always work.")
+        if r["enabled"]?.bool == true, trigKind == "key", let own = Self.triggerModifier[trigCode], mods.contains(own) {
+            add(tp, "keys-unreachable-trigger", "\(what) requires the key’s own modifier. The Mac leaves that modifier out when it reads this key.")
         }
         if trigKind == "mouse", trigCode == T.primaryMouseButton {
             add(tp, "keys-primary-click", "\(what) takes over the main mouse click. A shared setup cannot do that, or nobody could click it back.")
         }
     }
 
-    /// Checks an action. Returns true when it does nothing at all.
-    mutating func output(_ v: JSONValue?, _ p: String, what: String) -> Bool {
-        guard let o = v?.object else { add(p, "shape", "\(what) is missing.", tampered: true); return false }
+    /// The shape check verifies the payload. Only actions explicitly known to emit count here.
+    private static func emitsOutput(_ action: JSONValue) -> Bool {
+        switch action["type"]?.string {
+        case "chord", "media", "mouseButton", "command": return true
+        case "modifiers": return action["mods"]?.array?.isEmpty == false
+        case "sequence": return action["chords"]?.array?.isEmpty == false
+        default: return false
+        }
+    }
+
+    private static func actions(_ rule: [String: JSONValue]) -> [JSONValue] {
+        [rule["tap"] ?? .null] + (rule["hold"].map { [$0] } ?? [])
+    }
+
+    private static let triggerModifier = [
+        54: "command", 55: "command", 56: "shift", 60: "shift", 58: "option",
+        61: "option", 59: "control", 62: "control", 63: "fn",
+    ]
+
+    private mutating func checkLayerOutputs(_ values: [JSONValue], _ path: String, single: Bool = false) {
+        let enabled = values.enumerated().compactMap { index, value -> (Int, [String: JSONValue])? in
+            guard value["enabled"]?.bool == true, let rule = value.object else { return nil }
+            return (index, rule)
+        }
+        func apps(_ rule: [String: JSONValue]) -> [String] {
+            rule["scope"]?["apps"]?.array?.compactMap(\.string) ?? []
+        }
+        func allows(_ rule: [String: JSONValue], app: String?) -> Bool {
+            let named = app.map(apps(rule).contains) ?? false
+            switch rule["scope"]?["mode"]?.string {
+            case "only": return named
+            case "except": return !named
+            default: return true
+            }
+        }
+        func receives(_ rule: [String: JSONValue]) -> Bool {
+            let trigger = rule["trigger"]
+            let mods = rule["mods"]?.array?.compactMap(\.string) ?? []
+            guard !mods.contains("fn") else { return false }
+            if trigger?["type"]?.string == "key" {
+                guard let key = trigger?["code"]?.integer, key != 57 else { return false }
+                return Self.triggerModifier[key].map { !mods.contains($0) } ?? true
+            }
+            if trigger?["type"]?.string == "mouse", (trigger?["button"]?.integer ?? 0) < 2 { return false }
+            return rule["layouts"]?.array?.isEmpty != false && rule["keyboardTypes"]?.array?.isEmpty != false
+        }
+
+        // All named apps plus one representative for every other app.
+        let appScopes = [nil] + Set(enabled.flatMap { apps($0.1) }).sorted().map(Optional.some)
+        var blocked: [Int: Set<Int>] = [:]
+        for app in appScopes {
+            let scoped = enabled.filter { allows($0.1, app: app) }
+            let bindings = Dictionary(grouping: scoped.compactMap { _, rule in
+                rule["layer"]?.string.map { ($0, rule) }
+            }, by: { $0.0 }).mapValues { $0.map(\.1) }
+            var safe: Set<String> = []
+            func transition(_ action: JSONValue, _ index: Int, _ rule: [String: JSONValue]) -> Bool {
+                guard action["type"]?.string == "layer", let name = action["name"]?.string,
+                      safe.contains(name), index == 1 || rule["hold"] == nil else { return false }
+                return bindings[name]?.contains { binding in
+                    binding["trigger"] != rule["trigger"] && receives(binding) && Self.actions(binding).allSatisfy(Self.emitsOutput)
+                } == true
+            }
+            // A cycle cannot serve as its own proof of usable output.
+            while true {
+                let proven = bindings.filter { name, rules in
+                    !safe.contains(name) && rules.allSatisfy { rule in
+                        Self.actions(rule).enumerated().allSatisfy { index, action in
+                            Self.emitsOutput(action) || transition(action, index, rule)
+                        }
+                    }
+                }.keys
+                if proven.isEmpty { break }
+                safe.formUnion(proven)
+            }
+
+            for (i, rule) in scoped {
+                for (index, action) in Self.actions(rule).enumerated() where action["type"]?.string == "layer" {
+                    let essentialTap = index == 0 && rule["trigger"]?["type"]?.string == "key"
+                        && rule["trigger"]?["code"]?.integer.map(T.protectedKeys.contains) == true
+                    if !essentialTap && !transition(action, index, rule) { blocked[i, default: []].insert(index) }
+                }
+            }
+        }
+        for (i, indexes) in blocked.sorted(by: { $0.key < $1.key }) {
+            let rulePath = single ? path : idx(path, i)
+            for index in indexes.sorted() {
+                add(join(rulePath, index == 0 ? "tap" : "hold"), "keys-protected-key",
+                    "Rule \(i + 1) switches to a layer without working actions for its keys and buttons.")
+            }
+        }
+    }
+
+    mutating func output(_ v: JSONValue?, _ p: String, what: String) {
+        guard let o = v?.object else { add(p, "shape", "\(what) is missing.", tampered: true); return }
         switch o["type"]?.string {
         case "chord":
             if let c = fields(v, p, required: ["type", "key", "mods"], what: what) {
@@ -585,7 +743,9 @@ private struct Checker {
                 _ = names(c, "mods", p, T.modifierNames, max: 5, what: "\(what) modifiers")
             }
         case "modifiers":
-            if let c = fields(v, p, required: ["type", "mods"], what: what) { _ = names(c, "mods", p, T.modifierNames, max: 5, what: "\(what) modifiers") }
+            if let c = fields(v, p, required: ["type", "mods"], what: what) {
+                _ = names(c, "mods", p, T.modifierNames, max: 5, what: "\(what) modifiers")
+            }
         case "layer":
             if let c = fields(v, p, required: ["type", "name"], what: what) {
                 if let s = c["name"]?.string, s.range(of: #"^[A-Za-z0-9 _\-]{1,24}\z"#, options: .regularExpression) != nil {} else {
@@ -611,17 +771,14 @@ private struct Checker {
                         _ = names(ch, "mods", ip, T.modifierNames, max: 5, what: "\(what) step \(i + 1) modifiers")
                     }
                 }
-                return a.isEmpty
             }
         case "nothing":
             _ = fields(v, p, required: ["type"], what: what)
-            return true
         case "text", "openURL", "openApp", "shell":
             add(p, "keys-no-run", "\(what) would \(o["type"]?.string == "text" ? "type text" : o["type"]?.string == "openURL" ? "open a web address" : o["type"]?.string == "openApp" ? "open an app" : "run a command"). A shared setup cannot type text, open addresses, launch apps or run commands.", tampered: true)
         default:
             add(p, "shape", "\(what) is not one Whoprrr writes.", tampered: true)
         }
-        return false
     }
 
     // MARK: Display

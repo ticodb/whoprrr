@@ -158,6 +158,21 @@ public enum SharedSetupFit {
 
     /// Proposes a match for each of the author's devices (exact model first, the same role otherwise, none) and a state for each line.
     /// `overrides` replaces the proposal for the author's devices a person chose; `switchedOff` holds line ids the person turned off.
+    public static func itemRule(_ value: JSONValue, id: UUID = UUID()) -> JSONValue {
+        Merger.rule(value, id: id)
+    }
+
+    public static func itemPlugins(_ value: JSONValue, for env: ReceiverEnvironment) -> [JSONValue]? {
+        guard let plugins = value["plugins"]?.array else { return nil }
+        let fitted = plugins.compactMap { Merger.slot($0, env) }
+        return fitted.count == plugins.count ? fitted : nil
+    }
+
+    public static func itemShortcut(_ value: JSONValue) -> Shortcut? {
+        guard let key = value["key"]?.integer, let mods = value["modifiers"]?.array else { return nil }
+        return Shortcut(key, UInt32(CarbonMods.bits(mods.compactMap(\.string))))
+    }
+
     public static func plan(_ setup: SharedSetup, for env: ReceiverEnvironment, overrides: [Int: GearOverride] = [:], switchedOff: Set<String> = []) -> FitPlan {
         let matches = Planner.matches(setup, env, overrides)
         var p = Planner(setup: setup, env: env, matches: matches)
@@ -542,7 +557,7 @@ private enum Merger {
         default: trig = .object(["key": .object(["_0": t["code"] ?? .int(0)])])
         }
         var o: [String: J] = [
-            "id": .string(id.uuidString), "name": .string(""), "enabled": r["enabled"] ?? .bool(true), "trigger": trig,
+            "id": .string(SharedRuleIdentity.mark(id).uuidString), "name": .string(""), "shared": .bool(true), "enabled": r["enabled"] ?? .bool(true), "trigger": trig,
             "requiredMods": .int(InputMods.bits((r["mods"]?.array ?? []).compactMap(\.string))), "allowExtraModifiers": r["anyExtraMods"] ?? .bool(false),
             "tap": output(r["tap"] ?? .null), "holdMs": r["holdMs"] ?? .int(200),
             "scope": .object(["mode": r["scope"]?["mode"] ?? .string("everywhere"), "bundleIDs": r["scope"]?["apps"] ?? .array([])]),

@@ -73,6 +73,7 @@ struct WindowPanel: View {
                 .buttonStyle(.plain).help("Run on the front window")
             status(a)
             ShortcutRecorder(shortcut: m.shortcut(a)) { m.setShortcut(a, $0) }.frame(width: 104, height: 22)
+            RecipeItemMenu(item: .layout(LayoutItem(a, in: m.settings)))
             Button { m.reset(a) } label: { Image(systemName: "arrow.counterclockwise") }
                 .buttonStyle(.plain).opacity(m.isCustomised(a) ? 1 : 0.2).disabled(!m.isCustomised(a)).help("Reset to default")
         }

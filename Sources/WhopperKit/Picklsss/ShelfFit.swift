@@ -59,7 +59,9 @@ public enum ShelfRanking {
         public var id: String { card.id }
 
         /// Single-section cards may carry the whole recipe's gear. Only the opened setup can tell which models it uses.
-        public var listGear: [SharedGear] { card.parts.count == 1 ? [] : card.displayGear }
+        public var listGear: [SharedGear] {
+            card.parts.count != 1 || SharedItemKind.only(card.parts) != nil ? card.displayGear : []
+        }
         public var listFit: String? {
             guard card.parts.count != 1, summary.total > 0 else { return nil }
             if summary.matched == summary.total { return "All listed gear connected" }

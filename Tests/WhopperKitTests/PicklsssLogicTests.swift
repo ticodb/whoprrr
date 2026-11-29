@@ -104,6 +104,21 @@ final class KeepTrackerTests: XCTestCase {
         XCTAssertEqual(a, [KeepTracker.Answer(picklsssId: "p1", takeToken: "tok", kept: true)])
     }
 
+    func testTwoSingleItemsInOneRecipeBothCountAndPutBackDoesNotCount() {
+        let kept = TakenItemLocation(recipeID: recipe, kind: .mouseRule, marker: "rule")
+        let removed = TakenItemLocation(recipeID: recipe, kind: .windowLayout, marker: "layout")
+        var takes = [take(), take()]
+        takes[0].recipeID = nil; takes[0].itemLocation = kept
+        takes[1].recipeID = nil; takes[1].itemLocation = removed; takes[1].picklsssId = "p2"
+        for _ in 0..<3 {
+            XCTAssertTrue(tracker().noteActive(recipeID: recipe, in: &takes, itemStillPresent: { _ in true }))
+            now.addTimeInterval(day)
+        }
+        XCTAssertEqual(takes.map { $0.activeDays.count }, [3, 3])
+        now = takes[0].askFrom!
+        XCTAssertEqual(tracker().due(takes: &takes, recipeIDs: [recipe], itemStillPresent: { $0 == kept }).map(\.kept), [true, false])
+    }
+
     func testTwoDaysIsNotKept() {
         var takes = [take()]
         activeOn(2, &takes)

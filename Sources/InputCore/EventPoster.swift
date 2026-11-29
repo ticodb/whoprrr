@@ -5,6 +5,7 @@ import CoreGraphics
 public final class EventPoster: @unchecked Sendable {
     public static let marker: Int64 = 0x57484F50   // 'WHOP'
     public var onCommand: (@Sendable (String) -> Void)?
+    public var onProtectedCommand: (@Sendable (String, InputEvent) -> Void)?
     private let source = CGEventSource(stateID: .hidSystemState)
 
     public init() {}
@@ -17,12 +18,39 @@ public final class EventPoster: @unchecked Sendable {
             case .mouse(let b, let down): mouse(b, down: down)
             case .media(let k, let down): media(k, down: down)
             case .command(let c): onCommand?(c)
+            case .protectedCommand(let c, let original):
+                if let onProtectedCommand { onProtectedCommand(c, original) } else { replayPress(original) }
+            case .replayKey(let original): replayKey(original)
             case .openApp(let id): DispatchQueue.main.async { Self.open(app: id) }
             case .openURL(let s): DispatchQueue.main.async { if let u = URL(string: s) { NSWorkspace.shared.open(u) } }
             case .shell(let s): Self.shell(s)
             case .text(let t): text(t)
             }
         }
+    }
+
+    /// Used if an asynchronous command could not act. Post a complete original keystroke.
+    public func replayPress(_ input: InputEvent) {
+        replayKey(input)
+        var up = input
+        up.kind = .up
+        up.rawFlags = nil
+        replayKey(up)
+    }
+
+    private func replayKey(_ input: InputEvent) {
+        guard case .key(let code) = input.trigger else { return }
+        let down = input.kind == .down
+        let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down)
+        if let type = input.keyboardType { event?.setIntegerValueField(.keyboardEventKeyboardType, value: Int64(type)) }
+        if let modifier = ModifierKey.mods(for: code) {
+            event?.type = .flagsChanged
+            let flags = down ? input.mods.union(modifier) : input.mods
+            event?.flags = input.rawFlags.map(CGEventFlags.init(rawValue:)) ?? flags.cgFlags
+        } else {
+            event?.flags = input.rawFlags.map(CGEventFlags.init(rawValue:)) ?? input.mods.cgFlags
+        }
+        send(event)
     }
 
     private func send(_ e: CGEvent?) {

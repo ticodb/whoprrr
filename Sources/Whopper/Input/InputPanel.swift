@@ -115,40 +115,23 @@ struct InputPanel: View {
 
     // MARK: Rules
 
-    /// "Middle button (wheel click) → Mission Control": Logitech buttons by name, commands by title.
-    private func triggerName(_ t: Trigger) -> String {
-        if case .logi(let cid) = t { return Reprog.name(of: UInt16(cid)) }
-        return t.label
-    }
-    private func outputName(_ o: Output) -> String {
-        if case .command(let id) = o {
-            let title = c.commands.first { $0.id == id }?.title ?? CommonActions.all.first { $0.id == id }?.title ?? SystemActions.all.first { $0.id == id }?.title
-            return title?.replacingOccurrences(of: "Window: ", with: "") ?? (id == "clipboard.open" ? "Open clipboard history" : o.summary)
-        }
-        return o.summary
-    }
-    private func describe(_ r: Rule) -> String {
-        let t = r.requiredMods.symbols + triggerName(r.trigger)
-        if let h = r.hold { return "\(t): tap → \(outputName(r.tap)), hold → \(outputName(h))" }
-        return "\(t) → \(outputName(r.tap))"
-    }
-
     private func row(_ r: Rule) -> some View {
         BrandCard {
             HStack(alignment: .top, spacing: 8) {
                 Toggle("", isOn: Binding(get: { r.enabled }, set: { var n = r; n.enabled = $0; c.save(n) })).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 VStack(alignment: .leading, spacing: 3) {
                     if !r.name.isEmpty { Text(r.name).font(Brand.display(14.5, .semibold)) }
-                    Text(describe(r)).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Text(ItemWords.rule(r)).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 4) {
                         if !r.layouts.isEmpty { chip(r.layouts.map { $0.rawValue.uppercased() }.joined(separator: "/") + " keyboards") }
-                        if !r.keyboardTypes.isEmpty { chip("keyboard " + r.keyboardTypes.map(String.init).joined(separator: ", ")) }
+                        if !r.keyboardTypes.isEmpty { chip("Specific keyboards") }
                         if r.scope.mode != .everywhere { chip("\(r.scope.mode == .only ? "only in" : "except in") \(r.scope.bundleIDs.count) app\(r.scope.bundleIDs.count == 1 ? "" : "s")") }
                         if let l = r.layer { chip("layer “\(l)”") }
                     }
                 }
                 Spacer(minLength: 4)
                 Button { edit(r) } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
+                RecipeItemMenu(item: .rule(r))
                 Button { c.delete(r.id) } label: { Image(systemName: "trash") }.buttonStyle(.plain)
             }
         }
@@ -180,7 +163,7 @@ struct InputPanel: View {
                 Spacer()
                 Button(c.learningLogitech ? "Press a button on the mouse…" : "Learn a button") {
                     if c.learningLogitech { c.cancelLearn() } else {
-                        c.learnLogitech { cid in edit(Rule(name: Reprog.name(of: UInt16(cid)), trigger: .logi(cid), tap: .command("clipboard.open"))) }
+                        c.learnLogitech { cid in edit(Rule(name: ItemWords.trigger(.logi(cid)), trigger: .logi(cid), tap: .command("clipboard.open"))) }
                     }
                 }.buttonStyle(.brandQuiet)
             }
@@ -214,7 +197,7 @@ struct InputPanel: View {
     }
 
     private func logiRow(_ ctl: Reprog.Control) -> some View {
-        buttonRow(title: ctl.name, trigger: .logi(Int(ctl.cid)))
+        buttonRow(title: ItemWords.trigger(.logi(Int(ctl.cid))), trigger: .logi(Int(ctl.cid)))
     }
 
     /// The Logitech control that carries the same button, for devices whose standard buttons are diverted.
@@ -231,7 +214,7 @@ struct InputPanel: View {
             Text(title).font(Brand.caption)
             Spacer()
             if let rule {
-                Text(outputName(rule.tap)).font(Brand.caption).foregroundStyle(Brand.accentText).lineLimit(1)
+                Text(ItemWords.output(rule.tap)).font(Brand.caption).foregroundStyle(Brand.accentText).lineLimit(1)
                 Button { edit(rule) } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
                 Button { c.delete(rule.id) } label: { Image(systemName: "trash") }.buttonStyle(.plain)
             } else {

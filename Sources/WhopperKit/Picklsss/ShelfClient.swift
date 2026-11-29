@@ -125,8 +125,11 @@ public struct ShelfClient: Sendable {
 
     /// One page of the shelf. Nothing about the person's gear is sent: ranking for their gear is done on the Mac.
     /// `q` is the search the person typed, when they typed one.
-    public func list(tab: ShelfTab = .popular, part: String? = nil, search: String? = nil, cursor: String? = nil) async throws -> ShelfPage {
+    public func list(tab: ShelfTab = .popular, part: String? = nil, search: String? = nil, cursor: String? = nil, itemParts: [String] = [], supportsItems: Bool = false, kind: ShelfKind = .everything) async throws -> ShelfPage {
         var q = [URLQueryItem(name: "tab", value: tab.rawValue)]
+        if supportsItems { q.append(URLQueryItem(name: "itemFormat", value: String(SharedItemKind.formatVersion))) }
+        if let category = kind.queryCategory { q.append(URLQueryItem(name: "category", value: category)) }
+        q += (itemParts + kind.queryParts).map { URLQueryItem(name: "part", value: $0) }
         if let part { q.append(URLQueryItem(name: "part", value: part)) }
         if let s = search?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { q.append(URLQueryItem(name: "q", value: s)) }
         if let cursor { q.append(URLQueryItem(name: "cursor", value: cursor)) }
@@ -137,15 +140,25 @@ public struct ShelfClient: Sendable {
 
     // MARK: With a pass
 
-    public func item(pass: String, id: String) async throws -> ShelfItem {
-        let r = try await post("api/shelf/item", ["pass": pass, "id": id])
+    public func item(pass: String, id: String, supportsItems: Bool = false) async throws -> ShelfItem {
+        var body: [String: Any] = ["pass": pass, "id": id]
+        if supportsItems { body["itemFormat"] = SharedItemKind.formatVersion }
+        let r = try await post("api/shelf/item", body)
         guard let v = JSONValue.parse(r), let o = v.object, let doc = o["document"], let card = v.decode(ShelfCard.self) else { throw malformed() }
-        return ShelfItem(card: card, document: doc, formatVersion: o["formatVersion"]?.integer ?? 1)
+        // Check every document on this Mac, including documents from an older shelf server.
+        guard SharedSetupLimits.check(value: doc).ok, let setup = SharedSetup(json: doc) else {
+            throw ShelfFailure.other(status: 200, code: nil, message: "This shared setup breaks Whoprrr’s limits, so it was not opened.")
+        }
+        guard card.id == id, o["formatVersion"]?.integer == setup.formatVersion, card.agrees(with: setup) else {
+            throw ShelfFailure.other(status: 200, code: nil, message: "This shared setup does not match its card, so it was not opened.")
+        }
+        return ShelfItem(card: card, document: doc, setup: setup)
     }
 
     /// `counted` is the person's answer to "Count what you keep?". `part` is informational.
-    public func take(pass: String, id: String, counted: Bool, part: String? = nil) async throws -> TakeReceipt {
+    public func take(pass: String, id: String, counted: Bool, part: String? = nil, supportsItems: Bool = false) async throws -> TakeReceipt {
         var body: [String: Any] = ["pass": pass, "id": id, "counted": counted]
+        if supportsItems { body["itemFormat"] = SharedItemKind.formatVersion }
         if let part { body["part"] = part }
         let data = try await post("api/shelf/take", body)
         struct R: Decodable { var again: Bool?; var takeToken: String?; var counted: Bool?; var askFrom: String?; var askUntil: String? }
@@ -169,6 +182,12 @@ public struct ShelfClient: Sendable {
     }
 
     public func share(pass: String, _ r: ShareRequest) async throws -> ShareOutcome {
+        if r.formatVersion == SharedItemKind.formatVersion {
+            let page = try await list(part: r.parts.first, supportsItems: true)
+            guard page.itemFormat == SharedItemKind.formatVersion else {
+                throw ShelfFailure.unavailable("Sharing single items will be available when the shelf is updated.")
+            }
+        }
         var body = fields(r)
         body["pass"] = pass
         if let h = r.handle { body["handle"] = h }
@@ -184,8 +203,10 @@ public struct ShelfClient: Sendable {
 
     public func takedown(pass: String, id: String) async throws { _ = try await post("api/shelf/takedown", ["pass": pass, "id": id]) }
 
-    public func mine(pass: String) async throws -> ShelfMine {
-        let data = try await post("api/shelf/mine", ["pass": pass])
+    public func mine(pass: String, supportsItems: Bool = false) async throws -> ShelfMine {
+        var body: [String: Any] = ["pass": pass]
+        if supportsItems { body["itemFormat"] = SharedItemKind.formatVersion }
+        let data = try await post("api/shelf/mine", body)
         guard let v = JSONValue.parse(data), let o = v.object else { throw malformed() }
         let cook = o["cook"].flatMap { $0.isNull ? nil : $0.decode(ShelfCook.self) }
         let cards = (o["picklsss"]?.array ?? []).compactMap { $0.decode(ShelfCard.self) }

@@ -73,6 +73,40 @@ public enum SharedSetupExport {
         }
         return SharedSetupExportResult(setup: setup, violations: [], removed: b.removed, adjusted: b.adjusted, report: report)
     }
+
+    /// Export the selected item with the same rule and plugin conversions used for full sections.
+    public static func item(_ kind: SharedItemKind, settings: JSONValue, title: String, line: String,
+                            gear: SharedGear? = nil) -> SharedSetupExportResult {
+        var b = Builder(recipe: Recipe(name: title), display: [:])
+        let part = kind.rawValue
+        let value: J?
+        switch kind {
+        case .mouseRule, .keyRule:
+            value = b.keys(.object(["rules": .array([settings])]))["rules"]?.array?.first
+        case .windowLayout:
+            if let shortcut = settings["shortcut"], !shortcut.isNull {
+                let mods = CarbonMods.names(shortcut["modifiers"]?.integer ?? 0) ?? []
+                var fields = settings.object ?? [:]
+                fields["shortcut"] = .object(["key": shortcut["keyCode"] ?? .null, "modifiers": .strings(mods)])
+                value = .object(fields)
+            } else {
+                value = settings
+            }
+        case .outputChain, .microphoneChain:
+            value = .object(["plugins": b.pluginList(part, settings.array ?? [])])
+        }
+        guard let value else {
+            let reason = SharedSetupViolation(line: part, limit: "shape", message: "This rule has an action that cannot be shared.")
+            return SharedSetupExportResult(setup: nil, violations: [reason], removed: b.removed, adjusted: [], report: nil)
+        }
+        var setup = SharedSetup(title: title, line: line, parts: [part], gear: gear.map { [$0] } ?? [],
+                                requirements: kind.requirements(for: value), settings: [part: value])
+        setup.formatVersion = SharedItemKind.formatVersion
+        let report = SharedSetupLimits.check(setup)
+        return SharedSetupExportResult(setup: report.ok ? setup : nil, violations: report.violations,
+                                       removed: b.removed, adjusted: [], report: report)
+    }
+
 }
 
 // MARK: - Reading the app's own settings JSON

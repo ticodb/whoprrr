@@ -97,7 +97,7 @@ public final class EventTapRunner: @unchecked Sendable {
             let kbType = Int(event.getIntegerValueField(.keyboardEventKeyboardType))
             noteKeyboard(kbType)
             input = InputEvent(type == .keyDown ? .down : .up, .key(code), mods: Mods(cg: flags), bundle: bundle, time: now,
-                               isRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0, keyboardType: kbType)
+                               isRepeat: type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0, keyboardType: kbType, rawFlags: flags.rawValue)
         case .flagsChanged:
             let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
             guard let m = ModifierKey.mods(for: code) else { return pass }       // Caps Lock: handled by hidutil
@@ -105,7 +105,7 @@ public final class EventTapRunner: @unchecked Sendable {
             if let dm = Self.deviceMask[code] { isDown = flags.rawValue & dm != 0 } else { isDown = flags.contains(.maskSecondaryFn) }
             let kbType = Int(event.getIntegerValueField(.keyboardEventKeyboardType))
             noteKeyboard(kbType)
-            input = InputEvent(isDown ? .down : .up, .key(code), mods: Mods(cg: flags).subtracting(m), bundle: bundle, time: now, keyboardType: kbType)
+            input = InputEvent(isDown ? .down : .up, .key(code), mods: Mods(cg: flags).subtracting(m), bundle: bundle, time: now, keyboardType: kbType, rawFlags: flags.rawValue)
         case .otherMouseDown, .otherMouseUp:
             let b = Int(event.getIntegerValueField(.mouseEventButtonNumber))
             input = InputEvent(type == .otherMouseDown ? .down : .up, .mouse(b), mods: Mods(cg: flags), bundle: bundle, time: now)
@@ -143,9 +143,9 @@ public final class EventTapRunner: @unchecked Sendable {
         let delay = max(0, deadline - ProcessInfo.processInfo.systemUptime)
         timerQueue.asyncAfter(deadline: .now() + delay + 0.002) { [weak self] in
             guard let self else { return }
-            self.lock.lock(); let current = self.timerGen; self.lock.unlock()
+            self.lock.lock(); let current = self.timerGen; let bundle = self.frontBundle; self.lock.unlock()
             guard gen == current else { return }
-            self.poster.post(self.engine.tick(now: ProcessInfo.processInfo.systemUptime))
+            self.poster.post(self.engine.tick(now: ProcessInfo.processInfo.systemUptime, frontmostApp: bundle))
             self.scheduleTick()
         }
     }

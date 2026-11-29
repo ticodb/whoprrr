@@ -199,3 +199,83 @@ final class HIDParseTests: XCTestCase {
         XCTAssertEqual(HIDUtil.parse("RegistryID  Key  Value\n1  UserKeyMapping   (null)"), [])
     }
 }
+
+extension EngineTests {
+    func testEmergencyEscapeDoesNotResumeOnRepeat() {
+        let engine = RemapEngine()
+        _ = engine.handle(InputEvent(.down, .key(53), mods: .main))
+        _ = engine.handle(InputEvent(.down, .key(53), mods: .main, isRepeat: true))
+        XCTAssertTrue(engine.panicked)
+    }
+
+    func testSharedPathsPreserveEssentialKeysAndLocalDisablesStillWork() {
+        var imported = Rule(trigger: .key(36), tap: .command("clipboard.open"))
+        imported.shared = true
+        let engine = RemapEngine(rules: [imported], actionAvailable: { _, _ in false })
+        XCTAssertTrue(engine.handle(InputEvent(.down, .key(36))).isPlainPass)
+        XCTAssertTrue(engine.handle(InputEvent(.up, .key(36))).isPlainPass)
+
+        let local = Rule(trigger: .key(36), requiredMods: .shift, tap: .nothing)
+        var shift = Rule(trigger: .key(79), tap: .modifiers(.shift))
+        shift.shared = true
+        engine.setRules([local, shift])
+        _ = engine.handle(InputEvent(.down, .key(79)))
+        let derived = engine.handle(InputEvent(.down, .key(36)))
+        XCTAssertFalse(derived.swallow)
+        XCTAssertFalse(derived.addMods.contains(.shift))
+        XCTAssertFalse(engine.handle(InputEvent(.up, .key(36))).swallow)
+        XCTAssertTrue(engine.handle(InputEvent(.down, .key(36), mods: .shift)).swallow)
+
+        let inside = Rule(trigger: .key(36), tap: .nothing, layer: "nav")
+        var layer = Rule(trigger: .key(80), tap: .layer("nav"))
+        layer.shared = true
+        engine.setRules([inside, layer])
+        _ = engine.releaseAll()
+        _ = engine.handle(InputEvent(.down, .key(80)))
+        XCTAssertTrue(engine.handle(InputEvent(.down, .key(36))).isPlainPass)
+    }
+
+    func testBeforeAndAfterUsesAppScopedAndNestedHolds() {
+        let safari = Scope(mode: .only, bundleIDs: ["com.apple.Safari"])
+        let opener = Rule(trigger: .key(79), tap: .layer("outer"), scope: safari)
+        let press = Rule(trigger: .key(80), tap: .nothing, hold: .modifiers(.shift), layer: "outer")
+        let local = Rule(trigger: .key(36), requiredMods: .shift, tap: .nothing, layer: "outer")
+        var donor = press
+        donor.tap = .chord(Chord(0))
+        donor.hold = .nothing
+        donor.shared = true
+        let after = [opener, press, local]
+        XCTAssertEqual(RemapEngine.compareEssentialKeys(before: [opener, donor, local], after: after), .lost(36))
+    }
+}
+
+extension EngineTests {
+    func testSharedSpaceLayerPassesThroughOutsideTheAppsWhereItWorks() {
+        var space = Rule(trigger: .key(49), tap: .chord(Chord(49)), hold: .layer("nav"))
+        space.shared = true
+        let arrow = Rule(trigger: .key(34), tap: .chord(Chord(126)),
+                         scope: Scope(mode: .only, bundleIDs: ["com.apple.Safari"]), layer: "nav")
+        let engine = RemapEngine(rules: [space, arrow])
+        let safari = "com.apple.Safari"
+        XCTAssertTrue(engine.handle(InputEvent(.down, .key(49))).isPlainPass)
+        XCTAssertTrue(engine.handle(InputEvent(.up, .key(49))).isPlainPass)
+        let press = InputEvent(.down, .key(49), bundle: safari)
+        XCTAssertTrue(engine.handle(press).swallow)
+        XCTAssertEqual(engine.tick(now: 0.3, frontmostApp: "com.apple.Terminal"), [.replayKey(press)])
+        XCTAssertTrue(engine.handle(InputEvent(.up, .key(49), bundle: safari)).isPlainPass)
+        XCTAssertTrue(engine.handle(press).swallow)
+        XCTAssertEqual(engine.tick(now: 0.3, frontmostApp: safari), [])
+        XCTAssertEqual(engine.layers, ["nav"])
+        XCTAssertTrue(engine.handle(InputEvent(.down, .key(34), bundle: safari)).swallow)
+    }
+
+    func testPausingReleasesAnOriginalEssentialPressThatWasWaiting() {
+        var space = Rule(trigger: .key(49), tap: .chord(Chord(49)), hold: .modifiers(.shift))
+        space.shared = true
+        let press = InputEvent(.down, .key(49))
+        let engine = RemapEngine(rules: [space])
+        XCTAssertTrue(engine.handle(press).swallow)
+        XCTAssertEqual(engine.setPaused(true), [.replayKey(press)])
+        XCTAssertTrue(engine.handle(InputEvent(.up, .key(49))).isPlainPass)
+    }
+}

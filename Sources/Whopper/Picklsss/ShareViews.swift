@@ -45,7 +45,8 @@ struct ShareFlowView: View {
                     HStack { Button("OK") { c.sharing = nil }.buttonStyle(.brand); Spacer() }
                 } else {
                 switch s.step {
-                case .goes: goes
+                case .goes:
+                    if let item = s.onlyItem { itemReview(item) } else { goes }
                 case .describe: describe
                 case .sending:
                     VStack(alignment: .leading, spacing: 10) {
@@ -57,6 +58,28 @@ struct ShareFlowView: View {
                 }
             }
             .padding(24)
+    }
+
+    private func itemReview(_ item: RecipeItem) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(s.headline).font(Brand.display(20, .semibold)).fixedSize(horizontal: false, vertical: true)
+            BrandCard {
+                Text("Leaves your Mac").font(Brand.headline)
+                if let first = s.blocking.first {
+                    Text(s.export?.report == nil ? first.message : first.reviewMessage).font(Brand.subheadline).foregroundStyle(StatusChip.Tone.bad.text)
+                } else {
+                    ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in
+                        Text(detail).font(Brand.subheadline).foregroundStyle(.secondary)
+                    }
+                    ForEach(s.gearTags, id: \.self) { Text($0).font(Brand.subheadline).foregroundStyle(.secondary) }
+                    Text("Title, description and your public name").font(Brand.caption).foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 8) {
+                Button("Next") { s.next() }.buttonStyle(.brand).disabled(!s.canContinue).keyboardShortcut(.defaultAction)
+                Button("Cancel") { c.sharing = nil }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
+            }
+        }
     }
 
     // MARK: 1. What goes
@@ -220,7 +243,7 @@ struct ShareFlowView: View {
     @ViewBuilder private func resultCard(_ o: ShareOutcome) -> some View {
         switch o.state {
         case .public:
-            Text(s.isUpdate ? "Your update is public" : "\(s.title) is a picklsss now").font(Brand.display(20, .semibold))
+            Text(s.isUpdate ? "Your update is public" : s.onlyItem != nil ? "Shared on Picklsss" : "\(s.title) is a picklsss now").font(Brand.display(20, .semibold))
             BrandCard {
                 Text("Accepted and public").font(Brand.headline)
                 Text(s.isUpdate ? "People who took the earlier version are offered this one, with your note. Nobody’s Mac changes by itself." : "Shown as \(o.handle). Nobody has taken it yet.").font(Brand.subheadline).foregroundStyle(.secondary)

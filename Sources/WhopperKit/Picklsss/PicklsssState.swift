@@ -9,7 +9,22 @@ public enum CountChoice: String, Codable, Equatable, Sendable {
     public var counted: Bool { self == .yes }
 }
 
-/// A shared setup this Mac took, as a recipe of the person's own. The take token is the only credential for the day-7 answer.
+/// Where a shelf item landed, separate from a take that created an entire recipe.
+public struct TakenItemLocation: Codable, Equatable, Sendable {
+    public let recipeID: UUID
+    public let kind: SharedItemKind
+    public let marker: String
+    public let slot: String?
+
+    public init(recipeID: UUID, kind: SharedItemKind, marker: String, slot: String? = nil) {
+        self.recipeID = recipeID
+        self.kind = kind
+        self.marker = marker
+        self.slot = slot
+    }
+}
+
+/// A shared setup this Mac took. The take token is the only credential for the day-7 answer.
 public struct TakeRecord: Codable, Equatable, Identifiable, Sendable {
     public var id: String { picklsssId }
     public var picklsssId: String
@@ -19,6 +34,7 @@ public struct TakeRecord: Codable, Equatable, Identifiable, Sendable {
     public var version: Int
     /// The recipe the take became. Nil for a part taken on its own (it landed in the presets).
     public var recipeID: UUID?
+    public var itemLocation: TakenItemLocation?
     public var takenAt: Date
     public var counted: Bool
     /// Present only for a counted take, until the answer is given or the window passes.
@@ -36,9 +52,10 @@ public struct TakeRecord: Codable, Equatable, Identifiable, Sendable {
     public var beforeParts: [String]
 
     public init(picklsssId: String, title: String, handle: String, version: Int = 1, recipeID: UUID?, takenAt: Date, counted: Bool,
-                takeToken: String? = nil, askFrom: Date? = nil, askUntil: Date? = nil, before: [String: Data] = [:], beforeParts: [String] = []) {
+                takeToken: String? = nil, askFrom: Date? = nil, askUntil: Date? = nil, before: [String: Data] = [:], beforeParts: [String] = [], itemLocation: TakenItemLocation? = nil) {
         self.picklsssId = picklsssId; self.title = title; self.handle = handle; self.version = version; self.recipeID = recipeID
         self.takenAt = takenAt; self.counted = counted; self.takeToken = takeToken; self.askFrom = askFrom; self.askUntil = askUntil
+        self.itemLocation = itemLocation
         self.activeDays = []; self.verdict = nil; self.answered = false; self.before = before; self.beforeParts = beforeParts
     }
 }
@@ -119,14 +136,20 @@ public struct KeepTracker: Sendable {
     /// Notes that `recipeID` is the active recipe today. Does nothing unless it is a taken setup that is still waiting to be judged.
     /// Returns whether anything changed.
     @discardableResult
-    public func noteActive(recipeID: UUID?, in takes: inout [TakeRecord]) -> Bool {
-        guard let recipeID, let i = takes.firstIndex(where: { $0.recipeID == recipeID && $0.counted && !$0.answered && $0.takeToken != nil }) else { return false }
+    public func noteActive(recipeID: UUID?, in takes: inout [TakeRecord],
+                           itemStillPresent: (TakenItemLocation) -> Bool = { _ in false }) -> Bool {
+        guard let recipeID else { return false }
         let key = dayKey(clock())
-        if takes[i].activeDays.contains(key) { return false }
-        takes[i].activeDays.append(key)
-        // Three days settle it; keep a few more at most so the file never grows.
-        if takes[i].activeDays.count > 40 { takes[i].activeDays.removeFirst(takes[i].activeDays.count - 40) }
-        return true
+        var changed = false
+        for i in takes.indices where takes[i].counted && !takes[i].answered && takes[i].takeToken != nil {
+            let take = takes[i]
+            let active = take.itemLocation.map { $0.recipeID == recipeID && itemStillPresent($0) } ?? (take.recipeID == recipeID)
+            guard active, !take.activeDays.contains(key) else { continue }
+            takes[i].activeDays.append(key)
+            if takes[i].activeDays.count > 40 { takes[i].activeDays.removeFirst(takes[i].activeDays.count - 40) }
+            changed = true
+        }
+        return changed
     }
 
     /// One answer ready to send.
@@ -138,7 +161,8 @@ public struct KeepTracker: Sendable {
 
     /// Looks at every counted take: forgets the ones whose window has passed, and for the ones inside it works the answer out once.
     /// `recipeIDs` is the ids of the recipes that exist now.
-    public func due(takes: inout [TakeRecord], recipeIDs: Set<UUID>) -> [Answer] {
+    public func due(takes: inout [TakeRecord], recipeIDs: Set<UUID>,
+                    itemStillPresent: (TakenItemLocation) -> Bool = { _ in false }) -> [Answer] {
         let now = clock()
         var out: [Answer] = []
         for i in takes.indices {
@@ -146,7 +170,7 @@ public struct KeepTracker: Sendable {
             if now > until { takes[i].takeToken = nil; takes[i].verdict = nil; continue }          // too late: forget it, never ask
             guard now >= from else { continue }
             if takes[i].verdict == nil {
-                let still = takes[i].recipeID.map(recipeIDs.contains) ?? false
+                let still = takes[i].itemLocation.map(itemStillPresent) ?? takes[i].recipeID.map(recipeIDs.contains) ?? false
                 takes[i].verdict = still && Set(takes[i].activeDays).count >= Self.daysNeeded
             }
             out.append(Answer(picklsssId: takes[i].picklsssId, takeToken: token, kept: takes[i].verdict ?? false))

@@ -6,7 +6,7 @@ public struct WhopperBackup: Codable, Equatable, Sendable {
     public static let currentVersion = 1
 
     public enum Component: String, CaseIterable, Sendable {
-        case recipes, presets, audio, input, windows, clipboard, displayPresets, displayLearned, saveDraft
+        case recipes, recipeItems, presets, audio, input, windows, clipboard, displayPresets, displayLearned, saveDraft
     }
 
     public enum Problem: Error, Equatable, LocalizedError {
@@ -61,9 +61,11 @@ public struct WhopperBackup: Codable, Equatable, Sendable {
         if let version = try decoder.decode(Header.self, from: data).formatVersion, version > RecipeFile.currentVersion {
             throw Problem.newerVersion(version)
         }
-        let file = try decoder.decode(RecipeFile.self, from: data)
+        var file = try decoder.decode(RecipeFile.self, from: data)
         let ids = Set(file.recipes.map(\.id))
         guard ids.count == file.recipes.count, file.activeID.map(ids.contains) != false else { throw Problem.unreadable }
+        let items = try self[.recipeItems].map { try decoder.decode(RecipeItemsFile.self, from: $0) } ?? RecipeItemsFile()
+        items.attach(to: &file)
         return file.recipes
     }
 
@@ -84,7 +86,11 @@ public struct WhopperBackupFiles {
     private let journal: URL
 
     public init(urls: [WhopperBackup.Component: URL], journal: URL) {
-        self.urls = urls
+        var paths = urls
+        if let recipes = paths[.recipes], paths[.recipeItems] == nil {
+            paths[.recipeItems] = RecipeItemsFile.url(beside: recipes)
+        }
+        self.urls = paths
         self.journal = journal
     }
 
@@ -166,6 +172,7 @@ extension WhopperBackup.Component {
     var restoreTitle: String {
         switch self {
         case .recipes: "Recipes"
+        case .recipeItems: "Standalone recipe items"
         case .presets, .displayPresets: "Presets"
         case .audio: "Audio"
         case .input: "Remapping"

@@ -13,10 +13,14 @@ struct TakeFlowView: View {
             switch s.stage {
             case .loading: loading
             case .failed(let m): failed(m)
-            case .detail: DetailStep(s: s)
+            case .detail:
+                if let kind = s.singleItemKind { ItemDetailStep(s: s, kind: kind) }
+                else { DetailStep(s: s) }
             case .match: MatchStep(s: s)
             case .review: ReviewStep(s: s)
-            case .destination: SectionDestinationStep(s: s)
+            case .destination:
+                if let item = s.incomingItem { ShelfItemDestination(s: s, item: item) }
+                else { SectionDestinationStep(s: s) }
             case .cookin: CookinStep(s: s)
             case .done:
                 if let name = s.savedSection { SectionTakenStep(s: s, recipeName: name) }
@@ -42,6 +46,62 @@ struct TakeFlowView: View {
                 Text("This could not be opened").font(Brand.display(15, .semibold))
                 Text(m).font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 HStack { Button("Try again") { Task { await s.load() } }.buttonStyle(.brand); Button("Back to the shelf") { c.close() }.buttonStyle(.brandPlain) }
+            }
+        }
+    }
+}
+
+private struct ItemDetailStep: View {
+    @ObservedObject var s: TakeSession
+    let kind: SharedItemKind
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button { s.controller.close() } label: { Label("The shelf", systemImage: "chevron.left") }
+                .buttonStyle(.plain).foregroundStyle(Brand.accentText)
+            Text(s.title).font(Brand.display(22, .semibold)).fixedSize(horizontal: false, vertical: true)
+            if let card = s.card {
+                Text("\(kind.title) · \(card.cook.handle) · \(PicklsssWords.keeps(card.keeps))")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+            }
+            if let line = s.setup?.line { Text(line).font(Brand.body).foregroundStyle(.secondary) }
+            if let item = s.incomingItem {
+                BrandCard {
+                    if case .rule = item, item.title != s.title { Text(item.title).font(Brand.headline) }
+                    ForEach(Array(item.details.enumerated()), id: \.offset) { _, detail in
+                        Text(detail).font(Brand.subheadline).foregroundStyle(.secondary)
+                    }
+                    ForEach(s.setup?.gear.map(\.model) ?? [], id: \.self) { model in
+                        Text("Made for \(model)").font(Brand.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if !s.missingItemPlugins.isEmpty {
+                Text("Install these plugins to take the chain: \(s.missingItemPlugins.joined(separator: ", ")).")
+                    .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if s.isOwn && !s.canTake {
+                Text("Only you can see this item while it’s being checked. You can take it when it’s public.")
+                    .font(Brand.subheadline).foregroundStyle(.secondary)
+            }
+            Button("Take") { s.requestApply() }.buttonStyle(.brand)
+                .disabled(!s.canTake || s.incomingItem == nil)
+        }
+    }
+}
+
+private struct ShelfItemDestination: View {
+    @ObservedObject var s: TakeSession
+    let item: RecipeItem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ItemDestination(item: item, recipes: s.controller.recipes, fromShelf: true, busy: s.busy,
+                            message: s.message, back: { s.backToDetail(); s.message = nil }) { target in
+                s.requestItem(in: target)
+            }
+            if s.showLock {
+                LockCard(headline: "Taking a shared item", detail: "Picklsss lets you add shared items to your recipes.", onUnlocked: { s.unlocked() })
             }
         }
     }
@@ -245,7 +305,7 @@ private struct SectionTakenStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelHeader("Saved to \(recipeName)", symbol: "checkmark.circle", subtitle: s.singleSection?.title)
+            PanelHeader("Saved to \(recipeName)", symbol: "checkmark.circle", subtitle: s.incomingItem?.title ?? s.singleSection?.title)
             HStack(spacing: 8) {
                 if s.canPutSectionBack { Button("Put back") { s.putSectionBack() }.buttonStyle(.brandQuiet) }
                 Button("See recipes") { shelf.close(); Shared.openSection(.recipes) }.buttonStyle(.brand)
