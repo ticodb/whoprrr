@@ -6,6 +6,14 @@ struct RecipeItemStore {
     let recipes: RecipeStore
     let saveBar: SaveBarController
 
+    let availableLogitechControls: () -> Set<Int>
+
+    init(recipes: RecipeStore, saveBar: SaveBarController, availableLogitechControls: @escaping () -> Set<Int> = { [] }) {
+        self.recipes = recipes
+        self.saveBar = saveBar
+        self.availableLogitechControls = availableLogitechControls
+    }
+
     struct Target: Equatable {
         let id: UUID
         let name: String
@@ -32,7 +40,10 @@ struct RecipeItemStore {
         let otherOccupied = active && stored != live ? stored.map(item.occupied) ?? [] : []
         let conflicts = occupied + otherOccupied.filter { !occupied.contains($0) }
         let problem: String?
-        if let base = live ?? stored {
+        if fromShelf, case .rule(let rule) = item, case .logi(let control) = rule.trigger,
+           !availableLogitechControls().contains(control) {
+            problem = "This Mac hasn’t found a Logitech mouse that can send this button. Connect a compatible mouse and try again."
+        } else if let base = live ?? stored {
             problem = item.block(in: base, fromShelf: fromShelf)
                 ?? stored.flatMap { item.block(in: $0, fromShelf: fromShelf) }
         } else {

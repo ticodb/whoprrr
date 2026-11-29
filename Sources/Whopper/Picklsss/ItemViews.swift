@@ -63,6 +63,7 @@ struct ItemDestination: View {
     let message: String?
     let back: () -> Void
     let add: (RecipeItemStore.Target) -> Void
+    @ObservedObject private var input = Shared.input
     @State private var selected: UUID?
 
     private var choices: [Recipe] {
@@ -78,7 +79,8 @@ struct ItemDestination: View {
 
     private var target: RecipeItemStore.Target? {
         destination.wrappedValue.flatMap {
-            RecipeItemStore(recipes: recipes, saveBar: Shared.saveBar).target(for: item, in: $0, fromShelf: fromShelf)
+            RecipeItemStore(recipes: recipes, saveBar: Shared.saveBar, availableLogitechControls: { input.availableLogitechControls })
+                .target(for: item, in: $0, fromShelf: fromShelf)
         }
     }
 

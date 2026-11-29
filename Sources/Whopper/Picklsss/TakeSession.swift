@@ -353,9 +353,15 @@ final class TakeSession: ObservableObject, Identifiable {
     }
 
     private func commitItem(_ item: RecipeItem, target: RecipeItemStore.Target) async {
-        let store = RecipeItemStore(recipes: controller.recipes, saveBar: Shared.saveBar)
-        guard Shared.saveBar.flush(), store.target(for: item, in: target.id, fromShelf: true) == target else {
-            message = "The recipe changed. Review it again before adding this item."
+        let store = RecipeItemStore(recipes: controller.recipes, saveBar: Shared.saveBar,
+                                    availableLogitechControls: { Shared.input.availableLogitechControls })
+        guard Shared.saveBar.flush() else {
+            message = "Could not save the current recipe. Try again before adding this item."
+            return
+        }
+        let current = store.target(for: item, in: target.id, fromShelf: true)
+        guard current == target else {
+            message = current?.problem ?? "The recipe changed. Review it again before adding this item."
             return
         }
         #if DEBUG
@@ -381,7 +387,8 @@ final class TakeSession: ObservableObject, Identifiable {
             }
         }
         guard let saved = store.save(item, in: target, fromShelf: true) else {
-            message = "The item could not be saved. Review the recipe and try again."
+            message = store.target(for: item, in: target.id, fromShelf: true)?.problem
+                ?? "The item could not be saved. Review the recipe and try again."
             return
         }
         if let card, !localOnly {

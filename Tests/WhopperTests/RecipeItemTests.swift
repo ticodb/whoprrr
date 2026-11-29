@@ -27,7 +27,7 @@ final class RecipeItemTests: XCTestCase {
     }
 
     @MainActor
-    func testCopyAndPutBackRestoreSameButtonRulesOnly() throws {
+    func testCopyAndPutBackReplaceOnlyTheSameTriggerAndScope() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -35,24 +35,27 @@ final class RecipeItemTests: XCTestCase {
         let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
         let changes = RecipeItemStore(recipes: recipes, saveBar: bar)
         var input = InputSettings()
-        input.rules = [
-            Rule(trigger: .logi(0x52), tap: .command("system.missionControl")),
-            Rule(trigger: .mouse(3), tap: .command("common.back")),
-            Rule(trigger: .mouse(2), requiredMods: .shift, tap: .command("system.showDesktop")),
-        ]
+        let matching = Rule(trigger: .mouse(2), tap: .command("common.newTab"))
+        let logitech = Rule(trigger: .logi(0x52), tap: .command("system.missionControl"))
+        let back = Rule(trigger: .mouse(3), tap: .command("common.back"))
+        let shifted = Rule(trigger: .mouse(2), requiredMods: .shift, tap: .command("system.showDesktop"))
+        let scoped = Rule(trigger: .mouse(2), tap: .command("common.nextTab"),
+                          scope: Scope(mode: .only, bundleIDs: ["com.apple.Safari"]))
+        let layered = Rule(trigger: .mouse(2), tap: .command("common.prevTab"), layer: "nav")
+        input.rules = [logitech, back, matching, shifted, scoped, layered]
         input.invertMouseWheel = true
         let original = try XCTUnwrap(RecipeJSON.encode(input))
         let recipe = recipes.addTaken(Recipe(name: "Desk", sections: ["input": original]))
         let item = RecipeItem.rule(Rule(trigger: .mouse(2), tap: .command("clipboard.open")))
         let target = try XCTUnwrap(changes.target(for: item, in: recipe.id, fromShelf: true))
-        XCTAssertEqual(target.occupied.count, 2)
-        XCTAssertTrue(target.occupied[0].contains("Mission Control"))
+        XCTAssertEqual(target.occupied.count, 1)
+        XCTAssertTrue(target.occupied.first?.contains("New tab") == true)
         XCTAssertNil(target.problem)
         let saved = try XCTUnwrap(changes.save(item, in: target, fromShelf: true))
         let current = try XCTUnwrap(recipes.recipe(recipe.id))
         let section = try XCTUnwrap(current.sections["input"])
         var applied = try XCTUnwrap(RecipeJSON.decode(InputSettings.self, from: section))
-        XCTAssertEqual(applied.rules.map(\.tap), [.command("clipboard.open"), .command("common.back")])
+        XCTAssertEqual(applied.rules.map(\.tap), [logitech.tap, back.tap, .command("clipboard.open"), shifted.tap, scoped.tap, layered.tap])
         XCTAssertTrue(applied.invertMouseWheel)
         XCTAssertTrue(RecipeItem.isPresent(saved.location, in: current))
 
@@ -65,6 +68,39 @@ final class RecipeItemTests: XCTestCase {
         XCTAssertTrue(decoded.invertMouseWheel)
         XCTAssertFalse(decoded.enabled)
         XCTAssertFalse(RecipeItem.isPresent(saved.location, in: restored))
+    }
+
+    @MainActor
+    func testUnsupportedLogitechButtonCannotReplaceWorkingMouseButton() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let recipes = RecipeStore(url: dir.appendingPathComponent("recipes.json"))
+        let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+        var available = Set<Int>()
+        let changes = RecipeItemStore(recipes: recipes, saveBar: bar, availableLogitechControls: { available })
+        var input = InputSettings()
+        input.rules = [Rule(trigger: .mouse(2), tap: .command("common.back"))]
+        let original = try XCTUnwrap(RecipeJSON.encode(input))
+        let desk = recipes.addTaken(Recipe(name: "Desk", sections: ["input": original]))
+        let item = RecipeItem.rule(Rule(trigger: .logi(0x52), tap: .command("clipboard.open")))
+        let target = try XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true))
+        XCTAssertTrue(target.problem?.contains("Logitech") == true)
+        XCTAssertNil(changes.save(item, in: target, fromShelf: true))
+        XCTAssertEqual(recipes.recipe(desk.id)?.sections["input"], original)
+
+        available.insert(0x52)
+        let supported = try XCTUnwrap(changes.target(for: item, in: desk.id, fromShelf: true))
+        XCTAssertNil(supported.problem)
+        XCTAssertTrue(supported.occupied.isEmpty, "The ordinary middle button is a different trigger")
+        available.removeAll()
+        XCTAssertNil(changes.save(item, in: supported, fromShelf: true), "The mouse can disconnect after review")
+        XCTAssertEqual(recipes.recipe(desk.id)?.sections["input"], original)
+
+        available.insert(0x52)
+        XCTAssertNotNil(changes.save(item, in: supported, fromShelf: true))
+        let updated = try XCTUnwrap(recipes.recipe(desk.id)?.sections["input"].flatMap { RecipeJSON.decode(InputSettings.self, from: $0) })
+        XCTAssertEqual(updated.rules.map(\.trigger), [.mouse(2), .logi(0x52)])
     }
 
     @MainActor

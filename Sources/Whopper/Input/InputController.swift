@@ -28,6 +28,10 @@ final class InputController: ObservableObject {
     @Published private(set) var status: Status = .off
     @Published private(set) var logiDevices: [LogiDevice] = []
     private let hub = LogitechHub()
+    var availableLogitechControls: Set<Int> {
+        guard hub.isRunning else { return [] }
+        return Set(logiDevices.flatMap(\.controls).filter(\.isDivertable).map { Int($0.cid) })
+    }
     @Published var selfTestResult: String?
     @Published private(set) var learningLogitech = false
     /// The last Logitech button press that reached Whoprrr, so a button that "does nothing" can be told apart from one that is never seen.

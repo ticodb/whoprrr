@@ -134,25 +134,21 @@ enum RecipeItem {
         }
     }
 
-    /// The labels match even when a Logitech button and its ordinary mouse trigger are saved separately.
-    static func sameButton(_ lhs: Trigger, _ rhs: Trigger) -> Bool {
-        func normalized(_ trigger: Trigger) -> Trigger {
-            switch trigger {
-            case .logi(0x50): .mouse(0)
-            case .logi(0x51): .mouse(1)
-            case .logi(0x52): .mouse(2)
-            case .logi(0x53): .mouse(3)
-            case .logi(0x56): .mouse(4)
-            default: trigger
-            }
-        }
-        return normalized(lhs) == normalized(rhs)
+    private static func sameRuleSlot(_ lhs: Rule, _ rhs: Rule) -> Bool {
+        lhs.trigger == rhs.trigger
+            && lhs.requiredMods == rhs.requiredMods
+            && lhs.allowExtraModifiers == rhs.allowExtraModifiers
+            && lhs.scope.mode == rhs.scope.mode
+            && (lhs.scope.mode == .everywhere || Set(lhs.scope.bundleIDs) == Set(rhs.scope.bundleIDs))
+            && lhs.layer == rhs.layer
+            && Set(lhs.layouts) == Set(rhs.layouts)
+            && Set(lhs.keyboardTypes) == Set(rhs.keyboardTypes)
     }
 
     private func rules(in data: Data) -> [Rule]? {
         guard case .rule(let rule) = self,
               let settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
-        return settings.rules.filter { Self.sameButton($0.trigger, rule.trigger) }
+        return settings.rules.filter { Self.sameRuleSlot($0, rule) }
     }
 
     static func plugins(_ kind: SharedItemKind, in audio: AudioSettings) -> [PluginSlot] {
@@ -181,8 +177,8 @@ enum RecipeItem {
         case .rule(let incoming):
             guard let source = RecipeJSON.decode(InputSettings.self, from: source),
                   var target = RecipeJSON.decode(InputSettings.self, from: target) else { return nil }
-            let matches = source.rules.enumerated().filter { Self.sameButton($0.element.trigger, incoming.trigger) }
-            target.rules.removeAll { Self.sameButton($0.trigger, incoming.trigger) }
+            let matches = source.rules.enumerated().filter { Self.sameRuleSlot($0.element, incoming) }
+            target.rules.removeAll { Self.sameRuleSlot($0, incoming) }
             for (index, rule) in matches { target.rules.insert(rule, at: min(index, target.rules.count)) }
             return RecipeJSON.encode(target)
         case .layout(let layout):
@@ -206,8 +202,8 @@ enum RecipeItem {
         switch self {
         case .rule(var rule):
             guard var settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
-            let index = settings.rules.firstIndex { Self.sameButton($0.trigger, rule.trigger) } ?? settings.rules.count
-            settings.rules.removeAll { Self.sameButton($0.trigger, rule.trigger) }
+            let index = settings.rules.firstIndex { Self.sameRuleSlot($0, rule) } ?? settings.rules.count
+            settings.rules.removeAll { Self.sameRuleSlot($0, rule) }
             rule.id = UUID()
             settings.rules.insert(rule, at: index)
             return RecipeJSON.encode(settings)
