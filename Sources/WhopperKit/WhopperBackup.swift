@@ -137,3 +137,33 @@ public struct WhopperBackupFiles {
         try data.write(to: url, options: .atomic)
     }
 }
+
+extension WhopperBackup {
+    public static let localKeyID = "local-restore-point"
+
+    public func hasSameSettings(as other: WhopperBackup) -> Bool {
+        Component.allCases.allSatisfy { matches($0, in: other) }
+    }
+
+    func matches(_ component: Component, in other: WhopperBackup?) -> Bool {
+        let left = self[component], right = other?[component]
+        if left == right { return true }
+        guard let left, let right, let leftJSON = JSONValue.parse(left), let rightJSON = JSONValue.parse(right) else { return false }
+        return leftJSON == rightJSON
+    }
+}
+
+extension WhopperBackup.Component {
+    var restoreTitle: String {
+        switch self {
+        case .recipes: "Recipes"
+        case .presets, .displayPresets: "Presets"
+        case .audio: "Audio"
+        case .input: "Remapping"
+        case .windows: "Windows"
+        case .clipboard: "Clipboard settings"
+        case .displayLearned: "Monitor settings"
+        case .saveDraft: "Recipe edits"
+        }
+    }
+}
