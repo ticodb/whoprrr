@@ -145,6 +145,12 @@ enum RecipeItem {
             && Set(lhs.keyboardTypes) == Set(rhs.keyboardTypes)
     }
 
+    private static func insert(_ rule: Rule, into rules: inout [Rule]) {
+        let index = rules.firstIndex { sameRuleSlot($0, rule) } ?? rules.count
+        rules.removeAll { sameRuleSlot($0, rule) }
+        rules.insert(rule, at: index)
+    }
+
     private func rules(in data: Data) -> [Rule]? {
         guard case .rule(let rule) = self,
               let settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
@@ -202,10 +208,8 @@ enum RecipeItem {
         switch self {
         case .rule(var rule):
             guard var settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
-            let index = settings.rules.firstIndex { Self.sameRuleSlot($0, rule) } ?? settings.rules.count
-            settings.rules.removeAll { Self.sameRuleSlot($0, rule) }
             rule.id = UUID()
-            settings.rules.insert(rule, at: index)
+            Self.insert(rule, into: &settings.rules)
             return RecipeJSON.encode(settings)
         case .layout(let layout):
             guard var settings = RecipeJSON.decode(WindowSettings.self, from: data) else { return nil }
@@ -233,8 +237,22 @@ enum RecipeItem {
         }
     }
 
-    @MainActor func block(in data: Data, fromShelf: Bool) -> String? {
+    @MainActor func block(in data: Data, fromShelf: Bool, logitech: Set<Int>? = nil) -> String? {
         switch self {
+        case .rule(let rule) where fromShelf:
+            if kind == .mouseRule, !rule.layouts.isEmpty || !rule.keyboardTypes.isEmpty {
+                return "This button cannot send the keyboard information the rule needs."
+            }
+            guard var settings = RecipeJSON.decode(InputSettings.self, from: data) else {
+                return "These key and mouse settings could not be read."
+            }
+            guard rule.enabled, settings.enabled else {
+                return "This rule can’t run while it or key and mouse rules are switched off."
+            }
+            Self.insert(rule, into: &settings.rules)
+            if !RemapEngine.canMatch(rule, among: settings.rules, availableLogitechControls: logitech) {
+                return "This rule won’t run with the recipe’s current rules. Check which rules use the same key or button and whether its layer can be turned on."
+            }
         case .layout(let layout):
             guard let settings = RecipeJSON.decode(WindowSettings.self, from: data) else { return "These window settings could not be read." }
             if layout.inDrawer, !settings.drawer.contains(layout.action), settings.drawer.count >= WindowSettings.drawerLimit {

@@ -104,6 +104,31 @@ final class RecipeItemTests: XCTestCase {
     }
 
     @MainActor
+    func testAnEarlierCatchAllAndKeyboardFiltersCanMakeAMouseRuleUnusable() throws {
+        var input = InputSettings()
+        var catchAll = Rule(trigger: .logi(0x52), tap: .command("common.back"))
+        catchAll.allowExtraModifiers = true
+        let theirs = Rule(trigger: .logi(0x52), requiredMods: .shift, tap: .command("clipboard.open"))
+        input.rules = [catchAll]
+        let shadowed = try XCTUnwrap(RecipeJSON.encode(input))
+        XCTAssertNotNil(RecipeItem.rule(theirs).block(in: shadowed, fromShelf: true))
+
+        // A higher-ranked app-specific rule still gets its turn.
+        var inSafari = theirs
+        inSafari.scope = Scope(mode: .only, bundleIDs: ["com.apple.Safari"])
+        XCTAssertNil(RecipeItem.rule(inSafari).block(in: shadowed, fromShelf: true))
+
+        input.rules.removeAll()
+        let empty = try XCTUnwrap(RecipeJSON.encode(input))
+        var needsKeyboard = theirs
+        needsKeyboard.layouts = [.ansi]
+        XCTAssertNotNil(RecipeItem.rule(needsKeyboard).block(in: empty, fromShelf: true))
+        needsKeyboard.layouts = []
+        needsKeyboard.keyboardTypes = [40]
+        XCTAssertNotNil(RecipeItem.rule(needsKeyboard).block(in: empty, fromShelf: true))
+    }
+
+    @MainActor
     func testFirstItemInAnActiveRecipeKeepsTheMacsOtherSettings() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

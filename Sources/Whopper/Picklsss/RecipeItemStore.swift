@@ -39,13 +39,14 @@ struct RecipeItemStore {
         let occupied = (live ?? stored).map(item.occupied) ?? []
         let otherOccupied = active && stored != live ? stored.map(item.occupied) ?? [] : []
         let conflicts = occupied + otherOccupied.filter { !occupied.contains($0) }
+        let controls = availableLogitechControls()
         let problem: String?
         if fromShelf, case .rule(let rule) = item, case .logi(let control) = rule.trigger,
-           !availableLogitechControls().contains(control) {
+           !controls.contains(control) {
             problem = "This Mac hasn’t found a Logitech mouse that can send this button. Connect a compatible mouse and try again."
         } else if let base = live ?? stored {
-            problem = item.block(in: base, fromShelf: fromShelf)
-                ?? stored.flatMap { item.block(in: $0, fromShelf: fromShelf) }
+            problem = item.block(in: base, fromShelf: fromShelf, logitech: controls)
+                ?? stored.flatMap { item.block(in: $0, fromShelf: fromShelf, logitech: controls) }
         } else {
             problem = "Could not read the current settings on this Mac."
         }
@@ -57,12 +58,13 @@ struct RecipeItemStore {
         guard target.problem == nil, saveBar.flush(), self.target(for: item, in: target.id, fromShelf: fromShelf) == target,
               let recipe = recipes.recipe(target.id) else { return nil }
         let key = item.sectionKey
+        let controls = availableLogitechControls()
         let section = SaveBarSection(id: key, title: item.kind.title, recipePart: key, fingerprint: item.fingerprint, copy: item.copy)
         if target.active {
             var location: TakenItemLocation?
             let undo = saveBar.copySectionWithUndo(section, expectedRecipe: target.id) { current in
                 // A recipe snapshot synchronizes plugin editors before this closure runs.
-                guard item.block(in: current, fromShelf: fromShelf) == nil, let changed = item.inserting(in: current) else { return nil }
+                guard item.block(in: current, fromShelf: fromShelf, logitech: controls) == nil, let changed = item.inserting(in: current) else { return nil }
                 location = item.location(in: changed, recipeID: target.id)
                 return location == nil ? nil : changed
             }
@@ -71,7 +73,7 @@ struct RecipeItemStore {
         }
         let stored = recipe.sections[key]
         guard let base = stored ?? recipes.snapshot([key])[key],
-              item.block(in: base, fromShelf: fromShelf) == nil, let changed = item.inserting(in: base),
+              item.block(in: base, fromShelf: fromShelf, logitech: controls) == nil, let changed = item.inserting(in: base),
               let location = item.location(in: changed, recipeID: target.id),
               recipes.saveInactiveSection(changed, key: key, recipeID: target.id, replacing: stored) else { return nil }
         return Saved(name: target.name, location: location, undo: {

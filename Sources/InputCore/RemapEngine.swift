@@ -66,10 +66,15 @@ public final class RemapEngine: @unchecked Sendable {
 
     public func setRules(_ r: [Rule]) {
         lock.lock(); defer { lock.unlock() }
+        rules = Self.rulesInMatchOrder(r)
+    }
+
+    private static func rulesInMatchOrder(_ rules: [Rule]) -> [Rule] {
         // More specific rules first: layer rules, then app-scoped ones, then global, each keeping the user's order.
-        func rank(_ x: Rule) -> Int { (x.layer != nil ? 0 : 2) + (x.scope.mode == .everywhere ? 1 : 0) }
-        rules = r.filter(\.enabled).enumerated().sorted { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }.map(\.element)
-        // A layer whose rules vanished must not stay "on".
+        func rank(_ rule: Rule) -> Int { (rule.layer != nil ? 0 : 2) + (rule.scope.mode == .everywhere ? 1 : 0) }
+        return rules.filter(\.enabled).enumerated().sorted {
+            (rank($0.element), $0.offset) < (rank($1.element), $1.offset)
+        }.map(\.element)
     }
 
     public var layers: Set<String> { lock.lock(); defer { lock.unlock() }; return activeLayers }
@@ -184,13 +189,72 @@ public final class RemapEngine: @unchecked Sendable {
     // MARK: Matching
 
     private func match(_ e: InputEvent, _ eff: Mods) -> Rule? {
-        rules.first { r in
-            guard r.trigger == e.trigger, r.scope.allows(e.bundle) else { return false }
-            if let l = r.layer, !activeLayers.contains(l) { return false }
-            if !r.layouts.isEmpty { guard let l = e.layout, r.layouts.contains(l) else { return false } }
-            if !r.keyboardTypes.isEmpty { guard let k = e.keyboardType, r.keyboardTypes.contains(k) else { return false } }
-            let have = eff.intersection(.main)
-            return r.allowExtraModifiers ? have.isSuperset(of: r.requiredMods) : have == r.requiredMods
+        rules.first { Self.matches($0, e, eff, layers: activeLayers) }
+    }
+
+    private static func matches(_ rule: Rule, _ event: InputEvent, _ mods: Mods, layers: Set<String>) -> Bool {
+        guard rule.trigger == event.trigger, rule.scope.allows(event.bundle) else { return false }
+        if let layer = rule.layer, !layers.contains(layer) { return false }
+        if !rule.layouts.isEmpty { guard let layout = event.layout, rule.layouts.contains(layout) else { return false } }
+        if !rule.keyboardTypes.isEmpty { guard let type = event.keyboardType, rule.keyboardTypes.contains(type) else { return false } }
+        let have = mods.intersection(.main)
+        return rule.allowExtraModifiers ? have.isSuperset(of: rule.requiredMods) : have == rule.requiredMods
+    }
+
+    /// Can the rule win matching in any app, modifier combination and keyboard layout it accepts?
+    public static func canMatch(_ candidate: Rule, among rules: [Rule], availableLogitechControls: Set<Int>? = nil) -> Bool {
+        let ordered = rulesInMatchOrder(rules)
+        let byTrigger = Dictionary(grouping: ordered, by: \.trigger)
+        let contenders = candidate.layer == nil ? byTrigger[candidate.trigger] ?? [] : ordered
+        let apps = [nil] + Set(contenders.flatMap(\.scope.bundleIDs)).map(Optional.some)
+
+        func canWin(_ rule: Rule, app: String?, layers: Set<String>) -> Bool {
+            guard rule.scope.allows(app), let contenders = byTrigger[rule.trigger] else { return false }
+            let types: [Int?]
+            switch rule.trigger {
+            case .logi(let control):
+                if availableLogitechControls?.contains(control) == false { return false }
+                types = [nil]
+            case .mouse(let button):
+                guard button >= 2 else { return false }  // The event tap receives only other mouse buttons.
+                types = [nil]
+            case .key(let code):
+                guard code != ModifierKey.capsLock else { return false }
+                types = contenders.contains(where: { !$0.layouts.isEmpty || !$0.keyboardTypes.isEmpty })
+                    ? (0...255).map(Optional.some) : [nil]
+            }
+            for type in types {
+                let event = InputEvent(.down, rule.trigger, bundle: app, keyboardType: type)
+                for bits in 0...Mods.main.rawValue {
+                    let mods = Mods(rawValue: bits)
+                    guard matches(rule, event, mods, layers: layers) else { continue }
+                    if contenders.first(where: { matches($0, event, mods, layers: layers) })?.id == rule.id { return true }
+                }
+            }
+            return false
+        }
+
+        // Keep the actual layers and app of each possible path. An opener and the rule it opens
+        // must be usable together, with different buttons held and the engine's usual ordering.
+        func withLayer(_ layer: String, app: String?, held: Set<Trigger>, visiting: Set<String>,
+                       matchesCandidate: (Set<String>) -> Bool) -> Bool {
+            guard !visiting.contains(layer) else { return false }
+            return ordered.contains { opener in
+                guard !held.contains(opener.trigger), (opener.hold ?? opener.tap) == .layer(layer) else { return false }
+                func opened(_ active: Set<String>) -> Bool {
+                    canWin(opener, app: app, layers: active) && matchesCandidate(active.union([layer]))
+                }
+                guard let parent = opener.layer else { return opened([]) }
+                return withLayer(parent, app: app, held: held.union([opener.trigger]), visiting: visiting.union([layer]),
+                                 matchesCandidate: opened)
+            }
+        }
+        return apps.contains { app in
+            guard let layer = candidate.layer else { return canWin(candidate, app: app, layers: []) }
+            guard canWin(candidate, app: app, layers: [layer]) else { return false }
+            return withLayer(layer, app: app, held: [candidate.trigger], visiting: []) {
+                canWin(candidate, app: app, layers: $0)
+            }
         }
     }
 
