@@ -89,12 +89,57 @@ struct BackupReviewSheet: View {
     }
 }
 
+struct BackupsView: View {
+    @ObservedObject var controller: BackupController
+    @EnvironmentObject private var recipes: RecipeStore
+    @EnvironmentObject private var presets: PresetLibrary
+    @EnvironmentObject private var display: AppModel
+
+    private var hasSavedSettings: Bool {
+        !recipes.recipes.isEmpty || presets.hasPersonalPresets || !display.presets.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PanelHeader("Backups", symbol: "archivebox", subtitle: "Saved automatically on this Mac")
+            HStack(spacing: 8) {
+                if hasSavedSettings {
+                    Button("Export a backup file") { controller.prepareExport() }.buttonStyle(.brandQuiet)
+                }
+                Button("Open a backup file") { controller.chooseFile() }.buttonStyle(.brandQuiet)
+            }
+            if let failure = controller.pointFailure {
+                BrandCard {
+                    HStack {
+                        Label(failure, systemImage: "exclamationmark.circle").font(Brand.caption)
+                        Spacer()
+                        if controller.canRetryPoint {
+                            Button("Try again") { controller.retryPoint() }.buttonStyle(.brandQuiet)
+                        }
+                    }
+                }
+            }
+            if let status = controller.status {
+                HStack {
+                    Label(status, systemImage: "checkmark.circle").font(Brand.caption)
+                    Spacer()
+                    if controller.undoBackup != nil {
+                        Button("Undo") { controller.undoRestore() }.buttonStyle(.brandQuiet)
+                    }
+                    Button { controller.status = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("Dismiss backup message")
+                }.foregroundStyle(StatusChip.Tone.good.text)
+            }
+            if hasSavedSettings { RestorePointsView(controller: controller) }
+        }
+    }
+}
+
 struct RestorePointsView: View {
     @ObservedObject var controller: BackupController
     @ObservedObject private var updates = UpdateController.shared
     @EnvironmentObject private var audio: AudioModel
     @EnvironmentObject private var display: AppModel
-    var close: () -> Void
 
     @State private var points: [RestorePointStore.Point]?
     @State private var review: BackupController.PointReview?
@@ -106,9 +151,7 @@ struct RestorePointsView: View {
             if let review {
                 comparison(review)
             } else {
-                PanelHeader("Restore points", symbol: "clock.arrow.circlepath", subtitle: "Kept on this Mac. Newest first.") {
-                    Button("Back to Recipes", action: close).buttonStyle(.brandQuiet)
-                }
+                SectionLabel("Restore points")
                 if let failure {
                     Text(failure).font(Brand.body)
                 } else if let points {
@@ -121,8 +164,8 @@ struct RestorePointsView: View {
                 }
             }
         }
-        .task {
-            do { points = try await controller.listPoints() }
+        .task(id: controller.status) {
+            do { points = try await controller.listPoints(); failure = nil }
             catch { failure = "Could not open restore points." }
         }
     }
@@ -186,7 +229,7 @@ struct RestorePointsView: View {
                 .font(Brand.caption).foregroundStyle(.secondary)
             if !lines.isEmpty {
                 Button("Restore \(picked.count) of \(lines.count)") {
-                    if controller.restore(review, picked: picked) { close() }
+                    if controller.restore(review, picked: picked) { self.review = nil }
                 }.buttonStyle(.brand).disabled(picked.isEmpty)
             }
         }

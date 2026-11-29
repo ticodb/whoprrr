@@ -11,6 +11,25 @@ public enum RecipeWording {
         }
     }
 
+    public static func otherRecipes(_ recipes: [Recipe], activeID: UUID?) -> [Recipe] {
+        recipes.filter { $0.id != activeID }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    public static func otherRecipesTitle(_ count: Int) -> String {
+        count == 1 ? "1 other recipe" : "\(count) other recipes"
+    }
+
+    public static func gearStatus(_ recipe: Recipe, connected: [DeviceSignature]) -> String {
+        let count = recipe.devices.count
+        guard count > 0 else { return "Not tied to any gear" }
+        let present = recipe.gear(connected: connected).present.count
+        switch present {
+        case 0: return "Not connected"
+        case count: return "All gear connected"
+        default: return "\(present) of \(count) gear connected"
+        }
+    }
+
     /// The recipe menu item that swaps the current and the previous version.
     public static func goBackTitle(_ previous: RecipeVersion, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
         if previous.isNewer {

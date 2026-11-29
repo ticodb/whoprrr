@@ -3,7 +3,7 @@ import WhopperKit
 
 /// The pages of the main window.
 enum AppPage: Hashable {
-    case feature(Feature), features, permissions, recipes, about, welcome, picklsss, extras
+    case feature(Feature), features, permissions, recipes, backups, about, welcome, picklsss, extras
 
     var storageName: String {
         switch self {
@@ -11,6 +11,7 @@ enum AppPage: Hashable {
         case .features: return "features"
         case .permissions: return "permissions"
         case .recipes: return "recipes"
+        case .backups: return "backups"
         case .about: return "about"
         case .welcome: return "welcome"
         case .picklsss: return "picklsss"
@@ -23,6 +24,7 @@ enum AppPage: Hashable {
         case "features": self = .features
         case "permissions": self = .permissions
         case "recipes": self = .recipes
+        case "backups": self = .backups
         case "about": self = .about
         case "welcome": self = .welcome
         case "picklsss": self = .picklsss
@@ -88,6 +90,7 @@ struct PageContent: View {
         case .features: FeaturesHubView()
         case .permissions: PermissionsView()
         case .recipes: RecipesView()
+        case .backups: BackupsView(controller: Shared.backups)
         case .about: AboutView()
         case .welcome: WelcomeView()
         case .picklsss: PicklsssView()

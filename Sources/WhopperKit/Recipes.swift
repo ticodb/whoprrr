@@ -393,7 +393,7 @@ public final class RecipeStore: ObservableObject {
     private func applySections(_ r: Recipe) -> [String] {
         var failed: [String] = []
         for (key, data) in r.sections {
-            if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else { failed.append(key) }
+            if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else if !failed.contains("an unavailable section") { failed.append("an unavailable section") }
         }
         return failed
     }
@@ -423,7 +423,7 @@ public final class RecipeStore: ObservableObject {
     @discardableResult
     public func restore(_ sections: [String: Data]) -> [String] {
         var failed: [String] = []
-        for (key, data) in sections { if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else { failed.append(key) } }
+        for (key, data) in sections { if let s = surfaces[key] { if !s.applyRecipeData(data) { failed.append(s.recipeTitle) } } else if !failed.contains("an unavailable section") { failed.append("an unavailable section") } }
         return failed
     }
 

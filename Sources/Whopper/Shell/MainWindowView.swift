@@ -112,7 +112,8 @@ struct MainWindowView: View {
             }
             .padding(.bottom, 14)
             row(.recipes, symbol: "fork.knife", title: "Recipes")
-            row(.picklsss, symbol: "books.vertical", title: "Picklsss", caption: "shared setups").padding(.bottom, 8)
+            row(.picklsss, symbol: "books.vertical", title: "Picklsss", caption: "shared setups")
+            row(.backups, symbol: "archivebox", title: "Backups").padding(.bottom, 8)
             SectionLabel("Features").padding(.leading, 10).padding(.bottom, 2)
             ForEach(features.enabledInOrder) { f in row(.feature(f), symbol: f.symbol, title: f.shortTitle) }
             Spacer(minLength: 12)
