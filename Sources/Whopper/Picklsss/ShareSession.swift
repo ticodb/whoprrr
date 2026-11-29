@@ -103,7 +103,7 @@ final class ShareSession: ObservableObject, Identifiable {
     }
 
     private static let detail: [String: String] = [
-        "audio": "Equalizer, output effects and keep awake. Plugins are named, not included",
+        "audio": "Equalizer, output effects, microphone input and speaker keep-awake. Only plugin names are included",
         "microphone": "Gain, high-pass, gate, compressor and equalizer. Plugins are named, not included",
         "windows": "Layouts and shortcuts",
         "keys": "Key and mouse rules, and key changes",

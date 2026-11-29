@@ -9,6 +9,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - User-started dialogs bring the main window forward. Overview in a menu-bar section opens that section in the main window and returns the drawer to its overview.
 - Single-section shelf cards leave out gear tags. Open the setup to see the models it was made for. The detail and review show what this Mac needs and explain device differences or lines that stay off.
 
+- Microphone input is on the Microphone page when that feature is installed. Audio lists Bluetooth speakers and devices that already have keep-awake on. Copying either setting leaves the other alone.
 - System sounds are no longer a separate fader in the mixer. They follow the system volume.
 - Whoprrr keeps restore points on this Mac after editing visits and before restores and updates. In Backups, see what changed, restore selected settings, undo a restore, or move a backup between Macs.
 - Click anywhere on a disclosure row to open or close it.

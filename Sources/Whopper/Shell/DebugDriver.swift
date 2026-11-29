@@ -69,6 +69,15 @@ enum DebugDriver {
             let reopenFit = panel.frame.size == reader.bounds.size
             emit("drawer fit while hidden: \(hiddenFit), on becoming key: \(reopenFit), frame: \(panel.frame)")
             reader.removeFromSuperview()
+        case "routing-sample":
+            guard env["WHOPPER_NO_START"] == "1" else { return }
+            let bt = AudioDeviceInfo(objectID: 1, uid: "bt", name: "Desk speaker", transport: .bluetooth, inputChannels: 0, outputChannels: 2)
+            let mac = AudioDeviceInfo(objectID: 2, uid: "mac", name: "MacBook Speakers", transport: .builtIn, inputChannels: 0, outputChannels: 2)
+            let usb = AudioDeviceInfo(objectID: 3, uid: "usb", name: "USB audio interface", transport: .usb, inputChannels: 2, outputChannels: 2)
+            let empty = s["empty"] as? Bool ?? false
+            Shared.audio.setPreviewDevices(empty ? [mac, usb] : [bt, mac, usb], defaultInput: usb.uid)
+            Shared.audio.setPinned(usb.uid)
+            Shared.audio.settings.keepAlive = empty ? [:] : [usb.uid: KeepAliveSettings(enabled: true)]
         case "recipe-save-seed":
             Shared.nav.page = .feature(.windows)
             let parts = Set(s["parts"] as? [String] ?? ["windows"])

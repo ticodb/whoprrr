@@ -34,7 +34,8 @@ struct QuickView: View {
             if runtime.contains(.remap) { keysRow }
             if runtime.contains(.clipboard) { clipboardRow }
             if runtime.contains(.windows) { windowsRow }
-            if runtime.contains(.audio) { outputRow; inputRow }
+            if runtime.contains(.audio) { outputRow }
+            if runtime.contains(.audio) || runtime.contains(.microphone) { inputRow }
             if runtime.contains(.microphone) { micRow }
             if runtime.contains(.display) { displayRow }
             footer
@@ -214,7 +215,7 @@ struct QuickView: View {
 
     private var inputRow: some View {
         let name = audio.defaultInputUID.map(audio.name(for:)) ?? "No input"
-        return QuickRow(symbol: "mic", title: name, value: audio.settings.inputPin.enabled ? "Pinned as your input" : "Follows macOS", opens: .feature(.audio)) {
+        return QuickRow(symbol: "mic", title: name, value: audio.settings.inputPin.enabled ? "Pinned as your input" : "Follows macOS", opens: .feature(features.isEnabled(.microphone) ? .microphone : .audio)) {
             Toggle("", isOn: Binding(get: { audio.settings.inputPin.enabled }, set: { audio.settings.inputPin.enabled = $0 })).toggleStyle(.switch).labelsHidden()
         }
     }

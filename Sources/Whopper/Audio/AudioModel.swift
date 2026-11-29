@@ -86,6 +86,14 @@ final class AudioModel: ObservableObject {
             .sorted { ($0.transport == .bluetooth ? 0 : 1, $0.name) < ($1.transport == .bluetooth ? 0 : 1, $1.name) }
     }
 
+    #if DEBUG
+    func setPreviewDevices(_ list: [AudioDeviceInfo], defaultInput: String) {
+        devices = list
+        defaultInputUID = defaultInput
+        settings.knownNames.merge(Dictionary(uniqueKeysWithValues: list.map { ($0.uid, $0.name) })) { _, name in name }
+    }
+    #endif
+
     func startDevices() {
         guard cancelObserve == nil else { return }
         refreshDevices()
@@ -244,7 +252,7 @@ final class AudioModel: ObservableObject {
     /// While the mic engine runs, the system input is Whoprrr Mic (falling back to the physical mic if it stops).
     private func updatePin() {
         guard audioActive || micActive else { pinner.stop(); pinStatus = nil; return }
-        var policy = audioActive ? settings.inputPin : InputPinPolicy()
+        var policy = settings.inputPin
         if micActive, settings.mic.enabled, case .running = micState {
             policy.enabled = true
             policy.preferredUIDs = [WhopperMic.uid] + policy.preferredUIDs
