@@ -33,6 +33,12 @@ void whoprrr_mixer_set_gain(WhoprrrMixer *mixer, uint32_t index, float gain);
 void whoprrr_mixer_fade_out(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_faded_out(const WhoprrrMixer *mixer);
 bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer);
+typedef struct WhoprrrIOHeartbeat WhoprrrIOHeartbeat;
+WhoprrrIOHeartbeat *whoprrr_io_heartbeat_create(void);
+void whoprrr_io_heartbeat_destroy(WhoprrrIOHeartbeat *heartbeat);
+void whoprrr_io_heartbeat_note(WhoprrrIOHeartbeat *heartbeat, uint64_t uptime);
+uint64_t whoprrr_io_heartbeat_last(const WhoprrrIOHeartbeat *heartbeat);
+
 // A standby mixer reads its taps but plays nothing, so a replacement route can be proven before it takes over.
 void whoprrr_mixer_set_standby(WhoprrrMixer *mixer, bool standby);
 bool whoprrr_mixer_is_standby(const WhoprrrMixer *mixer);
@@ -43,8 +49,9 @@ void whoprrr_mixer_suspend(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer);
 // Lifts a suspension; the next rendered cycle fades in from silence.
 void whoprrr_mixer_resume(WhoprrrMixer *mixer);
-void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime);
+void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime, bool active, bool signal);
 uint64_t whoprrr_mixer_first_render(const WhoprrrMixer *mixer);
+uint64_t whoprrr_mixer_last_render(const WhoprrrMixer *mixer, bool active, bool signal);
 uint32_t whoprrr_mixer_sum(WhoprrrMixer *mixer, const AudioBufferList *input,
                            float *left, float *right, uint32_t capacity);
 void whoprrr_mixer_finish(WhoprrrMixer *mixer, float *left, float *right, uint32_t frames);

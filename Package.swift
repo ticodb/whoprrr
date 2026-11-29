@@ -31,7 +31,7 @@ let package = Package(
         .executableTarget(name: "ddcprobe", dependencies: ["DisplayCore"], path: "Sources/ddcprobe"),
         .target(name: "WhopperKit", path: "Sources/WhopperKit"),
         .target(name: "CMixerDSP"),
-        .target(name: "AudioCore", dependencies: ["CMixerDSP"], path: "Sources/AudioCore"),
+        .target(name: "AudioCore", dependencies: ["CMixerDSP", "WhopperKit"], path: "Sources/AudioCore"),
         .target(name: "LogitechCore", path: "Sources/LogitechCore"),
         .executableTarget(name: "logiprobe", dependencies: ["LogitechCore"], path: "Sources/logiprobe"),
         .target(name: "InputCore", dependencies: ["WhopperKit"], path: "Sources/InputCore"),

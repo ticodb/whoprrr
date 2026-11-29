@@ -50,15 +50,15 @@ final class MixerTests: XCTestCase {
     func testGroupsHelpersByTheirOwnerAndKeepsSystemSoundsTogether() throws {
         let groups = groupMixProcesses([
             MixProcess(objectID: 70, pid: 700, bundleID: "org.browser", ancestors: [], isPlaying: false),
-            MixProcess(objectID: 72, pid: 702, bundleID: "org.browser.helper", ancestors: [701, 700], isPlaying: false),
-            MixProcess(objectID: 71, pid: 701, bundleID: "com.apple.WebKit.GPU", ancestors: [700], isPlaying: true),
+            MixProcess(objectID: 72, pid: 702, bundleID: "org.browser.helper", ancestors: [701, 700], isPlaying: false, started: 3),
+            MixProcess(objectID: 71, pid: 701, bundleID: "com.apple.WebKit.GPU", ancestors: [700], isPlaying: true, started: 2),
             MixProcess(objectID: 80, pid: 800, bundleID: "org.unowned.helper", ancestors: [], isPlaying: true, name: "Orphan Helper"),
             MixProcess(objectID: 90, pid: 900, bundleID: "com.apple.alertd", ancestors: [], isPlaying: true),
             MixProcess(objectID: 91, pid: 901, bundleID: nil, ancestors: [], isPlaying: false),
             MixProcess(objectID: 30, pid: 300, bundleID: "gg.tico.whopper", ancestors: [], isPlaying: true),
             MixProcess(objectID: 31, pid: 301, bundleID: nil, ancestors: [300], isPlaying: true),
         ], apps: [
-            MixRunningApp(pid: 700, id: "org.browser", name: "Browser"),
+            MixRunningApp(pid: 700, id: "org.browser", name: "Browser", started: 1),
             MixRunningApp(pid: 750, id: "org.idle", name: "Idle"),
         ], ownPID: 300)
 
@@ -75,12 +75,12 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(groups.count, 3)
     }
 
-    func testASilentRouteIsKeptAndOnlyAPlayingHeldAppCanFailIt() {
-        XCTAssertEqual(MixerReadiness(rendered: true, deadlinePassed: true, adjustedAppPlaying: true), .ready)
-        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: false, adjustedAppPlaying: true), .wait)
+    func testAnIdleRouteIsKeptAndPlaybackExposesAStall() {
+        XCTAssertEqual(MixerReadiness(rendered: true, deadlinePassed: true, anyAppPlaying: true), .ready)
+        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: false, anyAppPlaying: true), .wait)
         // Trial 4 tore the equalizer down here, with nothing playing.
-        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: true, adjustedAppPlaying: false), .idle)
-        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: true, adjustedAppPlaying: true), .failed)
+        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: true, anyAppPlaying: false), .idle)
+        XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: true, anyAppPlaying: true), .failed)
     }
 
     func testALevelSavedForSystemSoundsIsDropped() throws {
@@ -92,13 +92,13 @@ final class MixerTests: XCTestCase {
     func testAudioProcessBundleWinsOverTheLauncherAndKeepsBrowserHelpersTogether() throws {
         let apps = [
             MixRunningApp(pid: 10, id: "net.whatsapp.WhatsApp", name: "WhatsApp"),
-            MixRunningApp(pid: 20, id: "gg.tico.brwsrrr", name: "brwsrrr"),
+            MixRunningApp(pid: 20, id: "gg.tico.brwsrrr", name: "brwsrrr", started: 1),
             MixRunningApp(pid: 30, id: "com.apple.Terminal", name: "Terminal"),
         ]
         let groups = groupMixProcesses([
             MixProcess(objectID: 101, pid: 11, bundleID: "net.whatsapp.WhatsApp", ancestors: [30], isPlaying: false),
-            MixProcess(objectID: 102, pid: 21, bundleID: "com.apple.WebKit.GPU", ancestors: [20], isPlaying: true),
-            MixProcess(objectID: 103, pid: 22, bundleID: "com.apple.WebKit.WebContent", ancestors: [20], isPlaying: false),
+            MixProcess(objectID: 102, pid: 21, bundleID: "com.apple.WebKit.GPU", ancestors: [20], isPlaying: true, started: 2),
+            MixProcess(objectID: 103, pid: 22, bundleID: "com.apple.WebKit.WebContent", ancestors: [20], isPlaying: false, started: 3),
         ], apps: apps, ownPID: 50)
 
         XCTAssertEqual(groups.first { $0.id == "net.whatsapp.WhatsApp" }?.processIDs, [101])
@@ -217,15 +217,14 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(fallback.separate.apps.map(\.id), ["alerts"])
         XCTAssertEqual(fallback.sharedGain, 0.14)
 
-        let route = MixerRoute(uid: "speakers", deviceID: 10, rate: 48000, verified: true, scopedOnly: true, plan: plan)
-        XCTAssertEqual(route.unprotected(plan, routedApps: ["alerts"], fallback: fallback, mix: mix).apps, [])
+        XCTAssertEqual(fallback.separate.unprotected(plan, fallback: fallback, mix: mix).apps, [])
         let changed = MixTapPlan(apps: [
             .init(id: "alerts", processes: [1, 4]), .init(id: "music", processes: [2, 5]),
         ])
-        XCTAssertEqual(route.unprotected(changed, routedApps: ["alerts"], fallback: fallback, mix: mix).apps.map(\.id), ["alerts"])
-        XCTAssertEqual(route.unprotected(changed, routedApps: ["alerts", "music"], fallback: nil, mix: mix).apps, changed.apps)
+        XCTAssertEqual(fallback.separate.unprotected(changed, fallback: fallback, mix: mix).apps.map(\.id), ["alerts"])
+        XCTAssertEqual(plan.unprotected(changed, fallback: nil, mix: mix).apps, changed.apps)
         mix.set("music", volume: 0.12, muted: false, name: "Music")
-        XCTAssertEqual(route.unprotected(changed, routedApps: ["alerts"], fallback: fallback, mix: mix).apps, changed.apps)
+        XCTAssertEqual(fallback.separate.unprotected(changed, fallback: fallback, mix: mix).apps, changed.apps)
     }
 
     func testOnlyAnAppListChangeCanBeHandedOver() {
@@ -259,8 +258,7 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(plan.apps, [.init(id: "browser", processes: []), .init(id: "music", processes: [7])])
 
         // Nothing to protect until it runs, even where no tap could be made for it.
-        let route = MixerRoute(uid: "speakers", deviceID: 1, rate: 48000, verified: true, scopedOnly: true, plan: plan)
-        XCTAssertEqual(route.unprotected(plan.adjusted(by: mix), routedApps: [], fallback: nil, mix: mix).apps, [])
+        XCTAssertEqual(plan.unprotected(plan.adjusted(by: mix), fallback: nil, mix: mix).apps, [])
         let resolved = plan.resolve(own: []) { $0.id == "music" ? $0.id : nil }
         XCTAssertEqual(resolved.ids, ["music"])
         XCTAssertEqual(resolved.failed, [])
@@ -269,38 +267,95 @@ final class MixerTests: XCTestCase {
 
         // Once it runs, a route that has its tap must take the new process before it counts as covered.
         let opened = MixTapPlan(apps: [.init(id: "browser", processes: [9]), .init(id: "music", processes: [7])])
-        XCTAssertEqual(route.unprotected(opened.adjusted(by: mix), routedApps: ["browser", "music"], fallback: nil, mix: mix).apps,
+        XCTAssertEqual(plan.unprotected(opened.adjusted(by: mix), fallback: nil, mix: mix).apps,
                        [.init(id: "browser", processes: [9])])
-        XCTAssertEqual(route.with(plan: opened).unprotected(opened.adjusted(by: mix), routedApps: ["browser", "music"],
-                                                            fallback: nil, mix: mix).apps, [])
+        XCTAssertEqual(opened.unprotected(opened.adjusted(by: mix), fallback: nil, mix: mix).apps, [])
     }
 
-    func testALiveUpdateOnlyLetsGoOfAProcessAnotherTapTakes() {
-        let plan = MixTapPlan(apps: [.init(id: "browser", processes: []), .init(id: "music", processes: [7, 9])])
-        // 9 moves to the other app; 5 merely went unrecognised; 8 has ended.
-        XCTAssertEqual(TapRouting.retargeted([[5, 9], [7]], to: plan, alive: [5, 7, 9]), [[5], [7, 9]])
-        XCTAssertEqual(TapRouting.retargeted([[5], [7, 8]], to: plan, alive: [5, 7, 9]), [[5], [7, 9]])
+    func testProcessMoveUsesAProtectedRebuild() throws {
+        let old = MixTapPlan(apps: [.init(id: "browser", processes: [5, 9]), .init(id: "music", processes: [7])])
+        let desired = MixTapPlan(apps: [.init(id: "music", processes: [7, 9])])
+        let next = try XCTUnwrap(desired.replacing(old, alive: [5, 7, 9]))
+        XCTAssertFalse(next.onlyAddsTaps(to: old), "a move must never edit or swap live taps")
+
+        var mix = MixSettings()
+        mix.set("browser", volume: 0.16, muted: false, name: "Browser")
+        let required = next.protectionWhenReplacing(old, mix: mix)
+        XCTAssertEqual(required, [5, 9], "cover the source before removing its tap, even when the destination is unadjusted")
+        XCTAssertFalse(Set([UInt32(5)]).isSuperset(of: required))
+        XCTAssertTrue(Set([UInt32(5), 9]).isSuperset(of: required))
+
+        let joined = MixTapPlan(apps: old.apps + [.init(id: "tab", processes: [20])])
+        XCTAssertTrue(joined.onlyAddsTaps(to: old))
     }
 
-    func testAProcessKeepsWhatWasLearntAboutItWhenMacOSForgets() {
-        let url = URL(fileURLWithPath: "/Applications/Player.app")
-        let known = MixProcess(objectID: 1, pid: 10, bundleID: "player", ancestors: [3], isPlaying: true, name: "Player", bundleURL: url)
-        let blank = MixProcess(objectID: 1, pid: 10, bundleID: nil, ancestors: [], isPlaying: false).remembering(known)
-        XCTAssertEqual(groupMixProcesses([blank], apps: [], ownPID: 2).map(\.id), ["player"])
-        XCTAssertEqual(blank.ancestors, [3])
-        XCTAssertFalse(blank.isPlaying)
-        let other = MixProcess(objectID: 1, pid: 11, bundleID: nil, ancestors: [], isPlaying: false).remembering(known)
+    func testFailedProcessListReadAbortsAndReplacementCarriesEffectiveMembershipForward() throws {
+        let old = MixTapPlan(apps: [.init(id: "browser", processes: [5, 8]), .init(id: "music", processes: [7])])
+        let requested = MixTapPlan(apps: [.init(id: "music", processes: [7])])
+        XCTAssertNil(requested.replacing(old, alive: nil))
+        let next = try XCTUnwrap(requested.replacing(old, alive: [5, 7]))
+        XCTAssertEqual(next.apps, [.init(id: "browser", processes: [5]), .init(id: "music", processes: [7])])
+        XCTAssertEqual(requested.replacing(next, alive: [5, 7]), next, "the next rebuild must retain 5 too")
+        XCTAssertEqual(requested.replacing(next, alive: [7]), requested)
+    }
+
+    func testRememberedOwnerCannotBeReplacedByAReusedPID() {
+        let owner = MixRunningApp(pid: 3, id: "browser", name: "Browser", started: 1)
+        var known = MixProcess(objectID: 1, pid: 10, bundleID: "browser.helper", ancestors: [3], isPlaying: true, started: 2)
+        known.rememberedOwner = owner.identity
+        let blank = MixProcess(objectID: 1, pid: 10, bundleID: nil, ancestors: [], isPlaying: false, started: 2)
+        let remembered = blank.remembering(known, owners: [owner])
+        XCTAssertEqual(remembered.owner(in: [owner], byPID: [3: owner])?.id, "browser")
+        XCTAssertEqual(remembered.ancestors, [])
+        XCTAssertFalse(remembered.isPlaying)
+
+        let reused = MixRunningApp(pid: 3, id: "other", name: "Other", started: 3)
+        let stale = MixProcess(objectID: 1, pid: 10, bundleID: nil, ancestors: [3], isPlaying: true, started: 2)
+            .remembering(known, owners: [reused])
+        XCTAssertNil(stale.owner(in: [reused], byPID: [3: reused]))
+        XCTAssertTrue(groupMixProcesses([stale], apps: [reused], ownPID: 99).flatMap(\.processIDs).isEmpty)
+
+        let other = MixProcess(objectID: 1, pid: 10, bundleID: nil, ancestors: [], isPlaying: false, started: 4)
+            .remembering(known, owners: [owner])
         XCTAssertNil(other.bundleID)
+        XCTAssertNil(other.rememberedOwner)
     }
 
-    func testHoldEndsOnRenderedIOStopOrFixedDeadline() {
-        let start = DispatchTime(uptimeNanoseconds: 10_000)
-        let window = MixerHoldWindow(started: start)
-        XCTAssertEqual(window.action(now: start, enabled: true, rendering: false), .wait)
-        XCTAssertEqual(window.action(now: start + .milliseconds(20), enabled: true, rendering: true), .release)
-        XCTAssertEqual(window.action(now: start, enabled: false, rendering: false), .release)
-        XCTAssertEqual(window.action(now: window.deadline - .milliseconds(1), enabled: true, rendering: false), .wait)
-        XCTAssertEqual(window.action(now: window.deadline, enabled: true, rendering: false), .expire)
+    func testCancelledBuildCannotStartIO() throws {
+        let token = MixerBuildCancellation()
+        var starts = 0
+        try token.start { starts += 1 }
+        token.cancel()
+        XCTAssertTrue(token.isCancelled)
+        XCTAssertThrowsError(try token.start { starts += 1 }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(starts, 1)
+    }
+
+    func testEmptyTapRetryPreservesEveryLiveTap() throws {
+        let plan = MixTapPlan(apps: [.init(id: "closed", processes: []), .init(id: "music", processes: [7])])
+        var attempts: [MixTapPlan] = []
+        let (built, droppedEmptyTaps) = try plan.buildWithoutEmptyTapsOnFailure { attempt in
+            attempts.append(attempt)
+            if attempt == plan { throw TapChain.BuildError.mixLayout }
+            return attempt
+        }
+        XCTAssertTrue(droppedEmptyTaps)
+        XCTAssertEqual(attempts, [plan, plan.withoutEmptyTaps])
+        XCTAssertEqual(built.apps, [.init(id: "music", processes: [7])])
+        XCTAssertThrowsError(try plan.buildWithoutEmptyTapsOnFailure { _ in throw CancellationError() })
+    }
+
+    func testOnlyFreshActiveIOCanConfirmAHandOver() throws {
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 0, 4, true))
+        defer { whoprrr_mixer_destroy(mixer) }
+        whoprrr_mixer_note_render(mixer, 5, false, true)
+        XCTAssertEqual(whoprrr_mixer_first_render(mixer), 0)
+        XCTAssertEqual(whoprrr_mixer_last_render(mixer, true, true), 0)
+        whoprrr_mixer_note_render(mixer, 10, true, true)
+        XCTAssertEqual(whoprrr_mixer_first_render(mixer), 10)
+        XCTAssertEqual(whoprrr_mixer_last_render(mixer, true, true), 10)
+        XCTAssertTrue(MixerIOHealth.fresh(10, now: 20))
+        XCTAssertFalse(MixerIOHealth.fresh(10, now: 400_000_000))
     }
 
     func testLinearGainRampRetargetsFromTheCurrentSample() {

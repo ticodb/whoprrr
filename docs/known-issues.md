@@ -13,7 +13,8 @@
 - Quit Logi Options+ and Karabiner-Elements when you use the same buttons or keys in Whoprrr.
 
 ## Audio
-- In 0.9.0 beta 12 and earlier, a turned-down app that opens a new audio stream can be heard at its own volume for a fraction of a second. Later builds move the new stream straight into the app's tap; a stream that plays the instant it appears could in principle still be heard before macOS reports it, though tests have not caught it.
+- A new stream can start before macOS tells the mixer about it. A turned-down app may briefly be heard at its own volume in that interval.
+- Moving or removing a process uses a protected rebuild, which can briefly pause audio. If the mixer cannot confirm volume protection, it keeps the old route where possible and reports the failure. Earlier loopback gap measurements predate these fixes.
 - The system equalizer and effects refuse virtual output devices. DRM-protected playback may arrive silent in the process tap.
 - **VST and VST3 plugins are not supported**, only Audio Units. A plugin with no Audio Unit version will not appear.
 - Plugins that only support mono or surround are not supported. About 15% of tested plugins need **Run inside Whoprrr** (the app then shares their risk of crashing).

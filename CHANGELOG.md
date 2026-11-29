@@ -4,11 +4,11 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
-### Changed
-- **Gaps are nearly gone.** When an app or browser tab starts or stops using audio, the equalizer now pauses for well under a tenth of a second instead of up to a second, and often not at all.
-
 ### Fixed
-- **Opening a turned-down app** no longer silences everything for about a second, and the app is held at your level from its first stream.
+- **Mixer volume during route changes.** The mixer keeps a turned-down app covered while rebuilding its route. A compatible app joining can still use a hand-over. Changes to existing taps use a protected rebuild and can pause audio longer.
+- The mixer checks for stalled audio and retries the route.
+
+Earlier loopback gap measurements predate these fixes. Updated hardware timings are pending.
 
 ## 0.9.0 beta 12: quiet stays quiet
 

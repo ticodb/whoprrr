@@ -21,7 +21,11 @@ struct MixerRoute: Equatable {
         return nil
     }
 
-    func with(plan: MixTapPlan) -> Self {
+    func withPlan(_ plan: MixTapPlan) -> Self {
+        Self(uid: uid, deviceID: deviceID, rate: rate, verified: verified, scopedOnly: scopedOnly, plan: plan)
+    }
+
+    func withOutput(uid: String, deviceID: UInt32, rate: Double) -> Self {
         Self(uid: uid, deviceID: deviceID, rate: rate, verified: verified, scopedOnly: scopedOnly, plan: plan)
     }
 
@@ -31,16 +35,36 @@ struct MixerRoute: Equatable {
             && verified == other.verified && scopedOnly == other.scopedOnly && plan != other.plan
     }
 
-    func unprotected(_ adjusted: MixTapPlan, routedApps: [String], fallback: MixerFallback?, mix: MixSettings) -> MixTapPlan {
-        let dedicated = fallback?.separate ?? plan
-        return MixTapPlan(apps: adjusted.apps.filter { app in
-            if app.processes.isEmpty { return false }
-            let routed = dedicated.apps.first { $0.id == app.id }
-            if let routed, routedApps.contains(app.id), Set(routed.processes).isSuperset(of: app.processes) {
-                return false
+}
+
+extension MixTapPlan {
+    func protectionWhenReplacing(_ previous: MixTapPlan, mix: MixSettings) -> Set<UInt32> {
+        Set((adjusted(by: mix).apps + previous.adjusted(by: mix).apps).flatMap(\.processes))
+    }
+
+    func unprotected(_ adjusted: MixTapPlan, fallback: MixerFallback?, mix: MixSettings) -> MixTapPlan {
+        MixTapPlan(apps: adjusted.withoutEmptyTaps.apps.filter { app in
+            let routed = apps.first(where: { $0.id == app.id })?.processes ?? []
+            let missing = Set(app.processes).subtracting(routed)
+            guard !missing.isEmpty else { return false }
+            let gain = mix.apps[app.id]?.gain ?? 1
+            guard let fallback, fallback.sharedGain <= gain else { return true }
+            // The fallback ceiling only applies to the shared stream. A process in another
+            // dedicated stream still needs protection if that stream is louder.
+            return apps.contains { other in
+                other.id != app.id && (mix.apps[other.id]?.gain ?? 1) > gain
+                    && !missing.isDisjoint(with: other.processes)
             }
-            return fallback.map { $0.sharedGain > (mix.apps[app.id]?.gain ?? 1) } ?? true
         })
+    }
+
+    func buildWithoutEmptyTapsOnFailure<T>(_ build: (MixTapPlan) throws -> T) throws -> (T, droppedEmptyTaps: Bool) {
+        do { return (try build(self), false) }
+        catch {
+            let live = withoutEmptyTaps
+            guard live != self, !(error is CancellationError) else { throw error }
+            return (try build(live), true)
+        }
     }
 }
 
@@ -69,25 +93,35 @@ struct MixerFallback: Equatable {
 }
 
 /// Whether a newly built route has proved itself. A tapped route can sit idle, with no IO at all, until something plays,
-/// so silence is only a failure when an app being held down is playing and still nothing comes through.
+/// so silence is only a failure when an app is playing and still nothing comes through.
 enum MixerReadiness: Equatable {
     case ready, wait, idle, failed
 
-    init(rendered: Bool, deadlinePassed: Bool, adjustedAppPlaying: Bool) {
+    init(rendered: Bool, deadlinePassed: Bool, anyAppPlaying: Bool) {
         if rendered { self = .ready }
         else if !deadlinePassed { self = .wait }
-        else { self = adjustedAppPlaying ? .failed : .idle }
+        else { self = anyAppPlaying ? .failed : .idle }
     }
 }
 
-struct MixerHoldWindow {
-    enum Action: Equatable { case wait, release, expire }
+/// A cancelled build may finish allocating taps, but it cannot start reading them.
+final class MixerBuildCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
 
-    let started: DispatchTime
-    var deadline: DispatchTime { started + .milliseconds(1500) }
+    var isCancelled: Bool { lock.withLock { cancelled } }
+    func cancel() { lock.withLock { cancelled = true } }
 
-    func action(now: DispatchTime, enabled: Bool, rendering: Bool) -> Action {
-        if !enabled || rendering { return .release }
-        return now >= deadline ? .expire : .wait
+    func start(_ body: () throws -> Void) throws {
+        try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
+            try body()
+        }
+    }
+}
+
+enum MixerIOHealth {
+    static func fresh(_ timestamp: UInt64, now: UInt64 = DispatchTime.now().uptimeNanoseconds) -> Bool {
+        timestamp != 0 && now >= timestamp && now - timestamp < 350_000_000
     }
 }

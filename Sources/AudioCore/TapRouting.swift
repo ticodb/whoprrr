@@ -25,7 +25,7 @@ struct MixerTrace {
 final class ProcessTap {
     let objectID: AudioObjectID
     let uid: String
-    private let described: AnyObject
+    private var closed = false
 
     @available(macOS 14.2, *)
     init(_ description: CATapDescription, name: String, behavior: CATapMuteBehavior) throws {
@@ -37,21 +37,6 @@ final class ProcessTap {
         guard status == noErr, id != 0 else { throw TapChain.BuildError.tap(status) }
         objectID = id
         uid = HAL.string(id, kAudioTapPropertyUID) ?? description.uuid.uuidString
-        described = description
-    }
-
-    /// Changes which processes a running tap captures (or, for an exclusion tap, leaves out). The tap keeps
-    /// running and keeps its mute behaviour.
-    @available(macOS 14.2, *)
-    func setProcesses(_ processes: [AudioObjectID]) -> Bool {
-        guard let description = described as? CATapDescription else { return false }
-        let previous = description.processes
-        description.processes = processes
-        var address = HAL.address(kAudioTapPropertyDescription)
-        var value = Unmanaged.passUnretained(description)
-        let status = AudioObjectSetPropertyData(objectID, &address, 0, nil, UInt32(MemoryLayout.size(ofValue: value)), &value)
-        if status != noErr { description.processes = previous }
-        return status == noErr
     }
 
     var planar: Bool? {
@@ -63,30 +48,47 @@ final class ProcessTap {
         return format.mBytesPerFrame == (planar ? 4 : 8) ? planar : nil
     }
 
-    deinit {
+    @discardableResult
+    func close() -> Bool {
+        guard !closed else { return true }
         if #available(macOS 14.2, *) {
             let status = AudioHardwareDestroyProcessTap(objectID)
-            if status != noErr {
+            guard status == noErr || HAL.objectIsGone(objectID) else {
                 MixerTrace.logger.error("tap destruction failed status=\(status, privacy: .public)")
+                return false
             }
         }
+        closed = true
+        return true
     }
+
+    deinit { close() }
 }
 
-/// A mute that is in force for as long as this object lives.
-///
-/// Core Audio applies a tap's mute only once a client has read the tap: a `.muted` tap on its own leaves the app
-/// playing at its own volume. So a hold carries a private aggregate whose IO proc reads the tap, writes silence and
-/// keeps nothing, and is not handed out until that proc has run (or the wait gives up).
+/// The hold starts reading immediately. The control queue checks its acknowledgement without waiting for IO.
 final class MuteHold {
     private let tap: ProcessTap
     private var aggregateID = AudioObjectID(0)
     private var procID: AudioDeviceIOProcID?
-    /// False when no IO cycle arrived in time, so the mute may not be in force yet.
-    private(set) var confirmed = false
+    private final class Reader {
+        let heartbeat: OpaquePointer
+
+        init() throws {
+            guard let heartbeat = whoprrr_io_heartbeat_create() else { throw TapChain.BuildError.mixerMemory }
+            self.heartbeat = heartbeat
+        }
+        deinit { whoprrr_io_heartbeat_destroy(heartbeat) }
+    }
+    private let reader: Reader
+
+    var confirmed: Bool {
+        MixerIOHealth.fresh(whoprrr_io_heartbeat_last(reader.heartbeat))
+            && HAL.get(aggregateID, kAudioDevicePropertyDeviceIsRunning, UInt32(0)) == 1
+    }
 
     @available(macOS 14.2, *)
-    init(processes: [AudioObjectID], deviceUID: String, timeout: DispatchTimeInterval = .milliseconds(500)) throws {
+    init(processes: [AudioObjectID], deviceUID: String) throws {
+        reader = try Reader()
         let description = CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
         tap = try ProcessTap(description, name: "Whoprrr mixer transition", behavior: .muted)
         let aggregate: [String: Any] = [
@@ -99,28 +101,49 @@ final class MuteHold {
         ]
         var status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID)
         guard status == noErr, aggregateID != 0 else { throw TapChain.BuildError.aggregate(status) }
-        let firstCycle = DispatchSemaphore(value: 0)
-        var signalled = false // IO thread only
-        status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, nil) { _, _, _, output, _ in
-            for buffer in UnsafeMutableAudioBufferListPointer(output) {
-                if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+        do {
+            guard let planar = tap.planar, HAL.aggregateTapUIDs(aggregateID) == [tap.uid],
+                  let channels = HAL.inputBufferChannels(aggregateID) else { throw TapChain.BuildError.mixLayout }
+            let tapChannels: [UInt32] = planar ? [1, 1] : [2]
+            guard channels.suffix(tapChannels.count).elementsEqual(tapChannels) else { throw TapChain.BuildError.mixLayout }
+            let firstTap = channels.count - tapChannels.count
+            let reader = reader
+            status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, nil) { _, input, _, output, _ in
+                for buffer in UnsafeMutableAudioBufferListPointer(output) {
+                    if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+                }
+                // A valid tap input cycle acknowledges the read, even if the app is currently silent.
+                let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+                if buffers.count == channels.count, buffers[firstTap].mNumberChannels == tapChannels[0],
+                   !planar || buffers[firstTap + 1].mNumberChannels == 1 {
+                    whoprrr_io_heartbeat_note(reader.heartbeat, DispatchTime.now().uptimeNanoseconds)
+                }
             }
-            if !signalled { signalled = true; firstCycle.signal() }
+            guard status == noErr, let procID else { throw TapChain.BuildError.start(status) }
+            status = AudioDeviceStart(aggregateID, procID)
+            guard status == noErr else { throw TapChain.BuildError.start(status) }
+        } catch {
+            stop()
+            throw error
         }
-        guard status == noErr, let procID else { throw TapChain.BuildError.start(status) }
-        status = AudioDeviceStart(aggregateID, procID)
-        guard status == noErr else { throw TapChain.BuildError.start(status) }
-        confirmed = firstCycle.wait(timeout: .now() + timeout) == .success
     }
 
-    deinit {
-        // The aggregate goes first; the tap, and with it the mute, is released after this body.
+    @discardableResult
+    func stop() -> Bool {
         if let procID {
             AudioDeviceStop(aggregateID, procID)
-            AudioDeviceDestroyIOProcID(aggregateID, procID)
+            if AudioDeviceDestroyIOProcID(aggregateID, procID) == noErr { self.procID = nil }
         }
-        if aggregateID != 0 { AudioHardwareDestroyAggregateDevice(aggregateID) }
+        if aggregateID != 0 {
+            let status = AudioHardwareDestroyAggregateDevice(aggregateID)
+            guard status == noErr || HAL.objectIsGone(aggregateID) else { return false }
+            aggregateID = 0
+            procID = nil
+        }
+        return tap.close()
     }
+
+    deinit { stop() }
 }
 
 /// Owns the private taps and their single aggregate device. All HAL calls belong on the control thread.
@@ -129,7 +152,6 @@ final class TapRouting {
     private(set) var aggregateID: AudioObjectID = 0
     private(set) var appIDs: [String] = []
     private var appProcesses: [[AudioObjectID]] = []
-    private var ownProcesses: [AudioObjectID] = []
     private(set) var failedApps: Set<String> = []
     private(set) var streams: [WhoprrrTapStream] = []
     private(set) var inputBufferCount: UInt32 = 0
@@ -179,7 +201,6 @@ final class TapRouting {
                 (global, individual, appIDs, failedApps) = try makeTaps(scoped: false)
             }
             taps = [global] + individual.map { $0.0 }
-            ownProcesses = own
             appProcesses = appIDs.map { id in plan.apps.first { $0.id == id }?.processes ?? [] }
 
             let uids = taps.map(\.uid)
@@ -217,39 +238,8 @@ final class TapRouting {
         }
     }
 
-    /// Whether `plan` names exactly the apps that already have a tap here, so only their process lists differ.
-    func canRetarget(_ plan: MixTapPlan) -> Bool {
-        kind == "this output only" && failedApps.isEmpty && plan.apps.map(\.id) == appIDs
-    }
-
-    /// Whether any process in `plan` is one its app's tap does not capture yet.
-    func gains(_ plan: MixTapPlan) -> Bool {
-        zip(plan.apps, appProcesses).contains { !Set($0.processes).isSubset(of: $1) }
-    }
-
-    /// Moves processes between the running taps without rebuilding them. The app taps change first, so a new
-    /// process is never left without a mute; the shared tap then lets go of it.
-    func retarget(_ plan: MixTapPlan) -> Bool {
-        guard #available(macOS 14.2, *), !closed, canRetarget(plan) else { return false }
-        let alive = MixProcessMonitor.readProcessIDs() ?? []
-        let next = Self.retargeted(appProcesses, to: plan, alive: alive)
-        for (index, processes) in next.enumerated() where processes != appProcesses[index] {
-            guard taps[index + 1].setProcesses(processes) else { return false }
-            appProcesses[index] = processes
-        }
-        guard taps[0].setProcesses(ownProcesses + appProcesses.flatMap { $0 }) else { return false }
-        trace.log("retargeted", reason: "audio processes changed", kind: kind, gapStart: nil)
-        return true
-    }
-
-    /// The process list each app tap should have next. A tap lets go of a live process only when another app's tap
-    /// is taking it: one that merely dropped out of the plan may still be playing, and the shared stream would
-    /// play it at full volume. Ended processes are dropped, because Core Audio refuses a list that names one.
-    static func retargeted(_ current: [[AudioObjectID]], to plan: MixTapPlan, alive: Set<AudioObjectID>) -> [[AudioObjectID]] {
-        let claimed = Set(plan.apps.flatMap(\.processes))
-        return zip(current, plan.apps).map { held, app in
-            Set(app.processes).union(held.filter { alive.contains($0) && !claimed.contains($0) }).sorted()
-        }
+    var effectivePlan: MixTapPlan {
+        MixTapPlan(apps: zip(appIDs, appProcesses).map { .init(id: $0, processes: $1) })
     }
 
     private static func ownProcess() -> [AudioObjectID] {
@@ -261,18 +251,36 @@ final class TapRouting {
         return own == 0 ? [] : [own]
     }
 
-    func close(reason: String, trace: MixerTrace, gapStart: UInt64?) {
-        guard !closed else { return }
+    @discardableResult
+    func close(reason: String, trace: MixerTrace, gapStart: UInt64?) -> Bool {
+        guard !closed else { return true }
+        if aggregateID != 0 {
+            let status = AudioHardwareDestroyAggregateDevice(aggregateID)
+            guard status == noErr || HAL.objectIsGone(aggregateID) else {
+                trace.log("teardown failed", reason: "OSStatus \(status)", kind: kind, gapStart: gapStart)
+                return false
+            }
+            aggregateID = 0
+        }
+        taps.removeAll { $0.close() }
+        guard taps.isEmpty else { return false }
         closed = true
-        if aggregateID != 0 { AudioHardwareDestroyAggregateDevice(aggregateID); aggregateID = 0 }
-        taps.removeAll()
         trace.log("teardown", reason: reason, kind: kind, gapStart: gapStart)
+        return true
     }
 
     deinit { close(reason: "routing disposed", trace: trace, gapStart: gapStart) }
 }
 
 extension HAL {
+    static func objectIsGone(_ id: AudioObjectID) -> Bool {
+        var address = address(kAudioObjectPropertyClass)
+        var value: AudioClassID = 0
+        var size = UInt32(MemoryLayout.size(ofValue: value))
+        let status = AudioObjectGetPropertyData(id, &address, 0, nil, &size, &value)
+        return status == kAudioHardwareBadObjectError || status == kAudioHardwareBadDeviceError
+    }
+
     static func aggregateTapUIDs(_ id: AudioObjectID) -> [String]? {
         var address = address(kAudioAggregateDevicePropertyTapList)
         var list: Unmanaged<CFArray>?

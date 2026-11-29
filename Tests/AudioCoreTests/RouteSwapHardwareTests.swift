@@ -28,14 +28,80 @@ final class RouteSwapHardwareTests: XCTestCase {
     }
 
     private final class Recording: @unchecked Sendable {
+        struct Capture {
+            let samples: [Float]
+            let receivedFrames: Int
+            let elapsed: Double
+        }
+
         private let lock = NSLock()
-        private var samples: [Float]?
-        func add(_ new: [Float]) { lock.lock(); samples?.append(contentsOf: new); lock.unlock() }
-        func start() { lock.lock(); samples = []; samples?.reserveCapacity(48000 * 20); lock.unlock() }
-        func stop() -> [Float] { lock.lock(); defer { samples = nil; lock.unlock() }; return samples ?? [] }
+        private var started: UInt64?
+        private var chunks: [(received: UInt64, sampleTime: Double?, samples: [Float])] = []
+
+        func add(_ samples: [Float], sampleTime: Double?, at received: UInt64) {
+            lock.withLock {
+                guard let started, received >= started else { return }
+                chunks.append((received, sampleTime, samples))
+            }
+        }
+
+        func start() {
+            lock.withLock {
+                chunks.removeAll(keepingCapacity: true)
+                started = DispatchTime.now().uptimeNanoseconds
+            }
+        }
+
+        func stop(rate: Double) -> Capture {
+            let (start, stop, chunks) = lock.withLock {
+                let now = DispatchTime.now().uptimeNanoseconds
+                let start = started ?? now
+                started = nil
+                return (start, now, chunks)
+            }
+            let elapsed = Double(stop - start) / 1e9
+            var samples: [Float] = []
+            var receivedFrames = 0
+            var last: (time: UInt64, sampleTime: Double?, frames: Int)?
+            func appendSilence(_ frames: Int) {
+                if frames > 0 { samples.append(contentsOf: repeatElement(0, count: frames)) }
+            }
+            for chunk in chunks {
+                let frames = chunk.samples.count
+                if let last {
+                    let wallGap = Int(Double(chunk.received - last.time) / 1e9 * rate) - frames
+                    let sampleGap: Int
+                    if let before = last.sampleTime, let after = chunk.sampleTime {
+                        sampleGap = Int(after - before) - last.frames
+                    } else { sampleGap = 0 }
+                    // The device clock can stop along with the callback. Use wall time as a second clock,
+                    // with 4 ms of scheduling tolerance between callbacks.
+                    appendSilence(max(sampleGap, wallGap - Int(rate * 0.004)))
+                } else {
+                    appendSilence(Int(Double(chunk.received - start) / 1e9 * rate) - frames)
+                }
+                samples.append(contentsOf: chunk.samples)
+                receivedFrames += frames
+                last = (chunk.received, chunk.sampleTime, frames)
+            }
+            let end = last?.time ?? start
+            appendSilence(Int(Double(stop - end) / 1e9 * rate))
+            return Capture(samples: samples, receivedFrames: receivedFrames, elapsed: elapsed)
+        }
+    }
+
+    private final class HandOvers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var total: Int { lock.withLock { count } }
+        func add() { lock.withLock { count += 1 } }
     }
 
     private let recording = Recording()
+    private let handOvers = HandOvers()
+    private let playersLock = NSLock()
+    private var players: [String: NSRunningApplication] = [:]
+    private var acceptsPlayers = false
     private var meter: AudioDeviceIOProcID?
     private var device: AudioDeviceInfo!
     private var rate = 48000.0
@@ -48,18 +114,29 @@ final class RouteSwapHardwareTests: XCTestCase {
         rate = HAL.get(device.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 48000
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("whoprrr-route-\(UUID().uuidString)")
         let recording = recording
-        XCTAssertEqual(AudioDeviceCreateIOProcIDWithBlock(&meter, device.objectID, nil) { _, input, _, _, _ in
+        XCTAssertEqual(AudioDeviceCreateIOProcIDWithBlock(&meter, device.objectID, nil) { _, input, inputTime, _, _ in
+            let received = DispatchTime.now().uptimeNanoseconds
+            let timestamp = inputTime.pointee
+            let sampleTime = timestamp.mFlags.contains(.sampleTimeValid) && timestamp.mSampleTime.isFinite
+                ? timestamp.mSampleTime : nil
             guard let b = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input)).first,
                   let data = b.mData else { return }
             let p = data.assumingMemoryBound(to: Float.self), channels = max(Int(b.mNumberChannels), 1)
-            recording.add((0..<Int(b.mDataByteSize) / 4 / channels).map { p[$0 * channels] })
+            recording.add((0..<Int(b.mDataByteSize) / 4 / channels).map { p[$0 * channels] }, sampleTime: sampleTime, at: received)
         }, noErr)
         XCTAssertEqual(AudioDeviceStart(device.objectID, meter), noErr)
+        playersLock.withLock { acceptsPlayers = true }
     }
 
     override func tearDown() {
         engine?.stop(); engine = nil
-        for id in [musicID, tabID, laterID] { quit(id) }
+        let launched = playersLock.withLock {
+            acceptsPlayers = false
+            let launched = Array(players.values)
+            players.removeAll()
+            return launched
+        }
+        for app in launched where !app.isTerminated { app.forceTerminate() }
         if let meter { AudioDeviceStop(device.objectID, meter); AudioDeviceDestroyIOProcID(device.objectID, meter) }
         meter = nil
         if let folder { try? FileManager.default.removeItem(at: folder) }
@@ -76,18 +153,36 @@ final class RouteSwapHardwareTests: XCTestCase {
         try FileManager.default.copyItem(at: tool, to: app.appendingPathComponent("MacOS/tone"))
         try (["CFBundleIdentifier": id, "CFBundleExecutable": "tone", "CFBundlePackageType": "APPL", "LSUIElement": true]
              as NSDictionary).write(to: app.appendingPathComponent("Info.plist"))
-        let open = Process()
-        open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        open.arguments = ["-n", "-g", app.deletingLastPathComponent().path, "--args", "tone", uid, "\(delay)", "60", "\(amplitude)"]
-        try open.run(); open.waitUntilExit()
-        XCTAssertEqual(open.terminationStatus, 0)
+        let opened = expectation(description: "Open the test tone")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = false
+        configuration.arguments = ["tone", uid, "\(delay)", "60", "\(amplitude)"]
+        let key = "\(copy)/\(id)"
+        NSWorkspace.shared.openApplication(at: app.deletingLastPathComponent(), configuration: configuration) { application, error in
+            XCTAssertNil(error)
+            if let application {
+                let accepted = self.playersLock.withLock {
+                    guard self.acceptsPlayers else { return false }
+                    self.players[key] = application
+                    return true
+                }
+                if !accepted && !application.isTerminated { application.forceTerminate() }
+            }
+            opened.fulfill()
+        }
+        wait(for: [opened], timeout: 5)
+        XCTAssertNotNil(playersLock.withLock { players[key] })
     }
 
-    private func quit(_ id: String, copy: String = "") {
-        let pkill = Process()
-        pkill.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-        pkill.arguments = ["-f", "\(copy.isEmpty ? "" : copy + "/")\(id).app/Contents/MacOS/tone"]
-        try? pkill.run(); pkill.waitUntilExit()
+    private func quit(_ id: String, copy: String = "first") {
+        let key = "\(copy)/\(id)"
+        guard let application = playersLock.withLock({ players[key] }) else { XCTFail("Missing launched test tone"); return }
+        if !application.isTerminated { XCTAssertTrue(application.forceTerminate()) }
+        let timeout = Date().addingTimeInterval(1)
+        while !application.isTerminated, Date() < timeout { RunLoop.current.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(application.isTerminated)
+        if application.isTerminated { _ = playersLock.withLock { players.removeValue(forKey: key) } }
     }
 
     private struct Heard: CustomStringConvertible {
@@ -100,12 +195,15 @@ final class RouteSwapHardwareTests: XCTestCase {
     }
 
     /// The tone is a steady 0.016 after the mixer, so a 2 ms window under half of that is a hole in the sound.
-    private func heard(_ samples: [Float], louderThan limit: Float = 0.024) -> Heard {
+    private func heard(_ capture: Recording.Capture, louderThan limit: Float = 0.024) -> Heard {
+        XCTAssertGreaterThan(capture.receivedFrames, 0, "the loopback did not deliver a recording")
+        XCTAssertGreaterThan(Double(capture.receivedFrames) / rate, capture.elapsed / 2, "most of the recording was missing")
+        let samples = capture.samples
         let window = Int(rate * 0.002), floor = 0.1 * gain / 2
         var silent = 0, run = 0, longest = 0, peak: Float = 0
         var holes: [String] = [], loud: [Int] = []
-        for (index, start) in stride(from: 0, to: samples.count - window, by: window).enumerated() {
-            let p = samples[start..<start + window].reduce(Float(0)) { max($0, abs($1)) }
+        for (index, start) in stride(from: 0, to: samples.count, by: window).enumerated() {
+            let p = samples[start..<min(start + window, samples.count)].reduce(Float(0)) { max($0, abs($1)) }
             peak = max(peak, p)
             if p > limit { loud.append(index * 2) }
             if p < floor { silent += 1; run += 1; longest = max(longest, run) }
@@ -124,11 +222,14 @@ final class RouteSwapHardwareTests: XCTestCase {
         mix.set(musicID, volume: Double(gain), muted: false, name: "Music stand-in")
         mix.set(laterID, volume: Double(gain), muted: false, name: "Not running yet")
         engine = OutputEQEngine(system: Loopback(device))
+        let handOvers = handOvers
+        engine?.onHandOver = { handOvers.add() }
         engine?.apply(settings, mix: mix)
         wait(2)
         recording.start(); wait(0.5)
-        let steady = heard(recording.stop())
-        XCTAssertEqual(steady.silentMs, 0, "the mixer must be playing the turned-down tone before measuring: \(steady)")
+        let steady = heard(recording.stop(rate: rate))
+        XCTAssertGreaterThan(steady.peak, 0.012, "the mixer must be playing the turned-down tone before measuring: \(steady)")
+        XCTAssertLessThanOrEqual(steady.longestMs, 30, "\(steady)")
         XCTAssertLessThan(steady.peak, 0.024, "\(steady)")
     }
 
@@ -136,7 +237,7 @@ final class RouteSwapHardwareTests: XCTestCase {
         recording.start(); wait(0.2)
         try act()
         wait(2.8)
-        let result = heard(recording.stop(), louderThan: limit)
+        let result = heard(recording.stop(rate: rate), louderThan: limit)
         print("ROUTE \(what): \(result)")
         return result
     }
@@ -151,7 +252,10 @@ final class RouteSwapHardwareTests: XCTestCase {
             all.append(try change("same app opens \(round)", louderThan: 0.05) { try launch(musicID, amplitude: 0.1, copy: "second", delay: 1) })
             all.append(change("same app closes \(round)", louderThan: 0.05) { quit(musicID, copy: "second") })
         }
-        for h in all { XCTAssertLessThan(h.peak, 0.05, "\(h)") }
+        for h in all {
+            XCTAssertLessThan(h.peak, 0.05, "\(h)")
+            XCTAssertLessThanOrEqual(h.longestMs, 500, "\(h)")
+        }
     }
 
     /// A turned-down app that was not running when the route was built, then opened and playing at once.
@@ -164,20 +268,23 @@ final class RouteSwapHardwareTests: XCTestCase {
         }
         for h in all {
             XCTAssertLessThan(h.peak, 0.05, "\(h)")
-            XCTAssertLessThanOrEqual(h.longestMs, 150, "\(h)")
+            XCTAssertLessThanOrEqual(h.longestMs, 500, "\(h)")
         }
     }
 
     func testAnotherAppJoiningAndLeaving() throws {
         try start()
-        var all: [Heard] = []
         for round in 1...4 {
-            all.append(try change("join \(round)") { try launch(tabID, amplitude: 0) })
-            all.append(change("leave \(round)") { quit(tabID) })
-        }
-        for h in all {
-            XCTAssertLessThan(h.peak, 0.024, "nothing may be louder than the set level, or doubled: \(h)")
-            XCTAssertLessThanOrEqual(h.longestMs, 80, "\(h)")
+            let prior = handOvers.total
+            let joined = try change("join \(round)") { try launch(tabID, amplitude: 0) }
+            XCTAssertEqual(handOvers.total, prior + 1, "the join must exercise the hand-over")
+            XCTAssertLessThan(joined.peak, 0.024, "\(joined)")
+            XCTAssertLessThanOrEqual(joined.longestMs, 150, "\(joined)")
+
+            let left = change("leave \(round)") { quit(tabID) }
+            XCTAssertEqual(handOvers.total, prior + 1, "leaving uses a protected rebuild")
+            XCTAssertLessThan(left.peak, 0.024, "\(left)")
+            XCTAssertLessThanOrEqual(left.longestMs, 500, "\(left)")
         }
     }
 }
