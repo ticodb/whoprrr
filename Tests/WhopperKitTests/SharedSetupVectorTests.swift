@@ -269,12 +269,12 @@ extension SharedSetupVectorTests {
     }
 
     private func rule(_ key: Int, tap: JSONValue? = nil, hold: JSONValue? = nil, layer: JSONValue? = nil,
-                      mods: JSONValue = .array([]), app: JSONValue? = nil, enabled: JSONValue = .bool(true)) -> JSONValue {
+                      mods: JSONValue = .array([]), app: JSONValue? = nil, apps: JSONValue? = nil, enabled: JSONValue = .bool(true)) -> JSONValue {
         .object([
             "trigger": .object(["type": .string("key"), "code": .int(key)]), "enabled": enabled,
             "tap": tap ?? .object(["type": .string("chord"), "key": .int(key), "mods": .array([])]),
             "hold": hold, "layer": layer, "mods": mods, "holdMs": .int(200), "anyExtraMods": .bool(false),
-            "scope": .object(["mode": .string(app == nil ? "everywhere" : "only"), "apps": .array(app.map { [$0] } ?? [])]),
+            "scope": .object(["mode": .string(app == nil && apps == nil ? "everywhere" : "only"), "apps": apps ?? .array(app.map { [$0] } ?? [])]),
         ].compactMapValues { $0 })
     }
 
@@ -283,7 +283,7 @@ extension SharedSetupVectorTests {
         for vector in try keyVectors("shared-key-layer-vectors") {
             let rules = try XCTUnwrap(vector["rules"]?.array).map {
                 rule($0["key"]!.integer!, tap: $0["tap"], hold: $0["hold"], layer: $0["layer"],
-                     mods: $0["mods"] ?? .array([]), app: $0["app"], enabled: $0["enabled"] ?? .bool(true))
+                     mods: $0["mods"] ?? .array([]), app: $0["app"], apps: $0["apps"], enabled: $0["enabled"] ?? .bool(true))
             }
             let result = SharedSetupLimits.check(value: document.with("settings.keys.rules", .array(rules)))
             XCTAssertEqual(result.ok, vector["blocked"]?.bool == false, "\(vector["name"]?.string ?? ""): \(result.limits)")
@@ -344,17 +344,22 @@ extension SharedSetupVectorTests {
                             if interrupt {
                                 output += engine.handle(InputEvent(.down, .key(95), mods: mods, bundle: bundle, time: 1.05)).emits
                             }
+                            let heldLayer = rules.first { $0.trigger == trigger && $0.hold != nil }?.hold
+                            let openedLayer: Bool
+                            if case .layer(let name)? = heldLayer { openedLayer = engine.layers.contains(name) }
+                            else { openedLayer = false }
                             let up = engine.handle(InputEvent(.up, trigger, mods: mods, bundle: bundle, time: 1 + releaseAt))
                             output += up.emits
                             let meaningful = output.contains { emit in
                                 switch emit {
                                 case .key, .media, .mouse: return true
                                 case .modifier(let mods, _): return !mods.isEmpty
-                                case .command(let id): return SharedSetupTable.commands.contains(id)
+                                case .command(let id), .protectedCommand(let id, _): return SharedSetupTable.commands.contains(id)
+                                case .replayKey: return true
                                 default: return false
                                 }
                             }
-                            XCTAssertTrue(!down.swallow || meaningful, "key \(key), hold \(onHold), layer depth \(layerDepth): \(action)")
+                            XCTAssertTrue(!down.swallow || meaningful || openedLayer, "key \(key), hold \(onHold), layer depth \(layerDepth): \(action)")
                         }
                     }
                 }
@@ -362,5 +367,20 @@ extension SharedSetupVectorTests {
         }
         XCTAssertGreaterThan(accepted, 100)
         XCTAssertGreaterThan(refused, 100)
+    }
+}
+
+extension SharedSetupVectorTests {
+    func testSharedRuleProvenanceSurvivesAnOlderAppSavingTheRule() throws {
+        let wire = try XCTUnwrap(SharedVectors.document("single-key-rule")["settings"]?["key-rule"])
+        let stored = SharedSetupFit.itemRule(wire)
+        var knownFields = try XCTUnwrap(stored.object)
+        knownFields["shared"] = nil
+        let oldAppCopy = JSONValue.object(knownFields)
+        let imported = try XCTUnwrap(oldAppCopy.decode(Rule.self))
+        XCTAssertEqual(imported.shared, true)
+        let own = Rule(trigger: .key(36), tap: .nothing)
+        let ownReloaded = try XCTUnwrap(JSONValue.of(own)?.decode(Rule.self))
+        XCTAssertNil(ownReloaded.shared)
     }
 }

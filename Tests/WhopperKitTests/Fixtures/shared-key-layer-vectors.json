@@ -13,5 +13,8 @@
   {"name":"modified app-scoped essential key in a layer holds silently","rules":[{"key":79,"tap":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"},{"key":36,"layer":"nav","app":"com.apple.Safari","mods":["shift"],"hold":{"type":"nothing"}}],"blocked":true},
   {"name":"nested layers with output","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"},{"key":35,"layer":"nav","hold":{"type":"layer","name":"more"}},{"key":36,"layer":"more"}],"blocked":false},
   {"name":"nested layer without output","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"},{"key":35,"layer":"nav","hold":{"type":"layer","name":"more"}}],"blocked":true},
-  {"name":"cycle of silent layers","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav","hold":{"type":"layer","name":"more"}},{"key":35,"layer":"more","hold":{"type":"layer","name":"nav"}}],"blocked":true}
+  {"name":"cycle of silent layers","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav","hold":{"type":"layer","name":"more"}},{"key":35,"layer":"more","hold":{"type":"layer","name":"nav"}}],"blocked":true},
+  {"name":"bindings in two apps together cover the layer","rules":[{"key":79,"hold":{"type":"layer","name":"nav"},"apps":["com.apple.Safari","com.apple.Terminal"]},{"key":34,"layer":"nav","app":"com.apple.Safari"},{"key":35,"layer":"nav","app":"com.apple.Terminal"}],"blocked":false},
+  {"name":"tap Space and hold for navigation","rules":[{"key":49,"hold":{"type":"layer","name":"nav"}},{"key":34,"layer":"nav"}],"blocked":false},
+  {"name":"Left Command cannot match Command as a physical requirement","rules":[{"key":79,"hold":{"type":"layer","name":"nav"}},{"key":55,"layer":"nav","mods":["command"]}],"blocked":true}
 ]

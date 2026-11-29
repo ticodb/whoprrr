@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import WhopperKit
 
 public struct Mods: OptionSet, Codable, Hashable, Sendable {
     public let rawValue: Int
@@ -143,6 +144,7 @@ public struct Scope: Codable, Equatable, Sendable {
 public struct Rule: Codable, Identifiable, Equatable, Sendable {
     public var id = UUID()
     public var name = ""
+    public var shared: Bool?
     public var enabled = true
     public var trigger: Trigger
     /// Modifiers that must be down (exactly, unless `allowExtraModifiers`).
@@ -168,7 +170,7 @@ public struct Rule: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, enabled, trigger, requiredMods, allowExtraModifiers, tap, hold, holdMs, scope, layer, layouts, keyboardTypes
+        case id, name, shared, enabled, trigger, requiredMods, allowExtraModifiers, tap, hold, holdMs, scope, layer, layouts, keyboardTypes
     }
 
     /// Tolerant decoding: settings saved before a field existed must keep loading.
@@ -176,6 +178,8 @@ public struct Rule: Codable, Identifiable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        shared = try c.decodeIfPresent(Bool.self, forKey: .shared)
+        if SharedRuleIdentity.isMarked(id) { shared = true }
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         trigger = try c.decode(Trigger.self, forKey: .trigger)
         requiredMods = try c.decodeIfPresent(Mods.self, forKey: .requiredMods) ?? []

@@ -71,6 +71,18 @@ final class RecipeItemTests: XCTestCase {
     }
 
     @MainActor
+    func testTakingARuleIsRefusedIfAWorkingReturnBecomesSilent() throws {
+        let original = Rule(trigger: .mouse(2), tap: .chord(Chord(0)), hold: .modifiers(.shift))
+        let localDisable = Rule(trigger: .key(36), tap: .nothing)
+        let localReturn = Rule(trigger: .key(36), requiredMods: .shift, tap: .chord(Chord(36)))
+        var input = InputSettings()
+        input.rules = [original, localDisable, localReturn]
+        let item = RecipeItem.rule(Rule(trigger: .mouse(2), tap: .chord(Chord(0))))
+        let data = try XCTUnwrap(RecipeJSON.encode(input))
+        XCTAssertTrue(item.block(in: data, fromShelf: true)?.contains("Return") == true)
+    }
+
+    @MainActor
     func testUnsupportedLogitechButtonCannotReplaceWorkingMouseButton() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -308,6 +308,31 @@ final class TakeSession: ObservableObject, Identifiable {
         }
         let part = pendingPart?.part ?? (selectedRecipe == nil ? nil : section?.part.rawValue)
         let retryStage: Stage = selectedRecipe != nil ? .destination : pendingPart != nil ? .partPicker : .review
+        if setup.parts.contains("keys"), part == nil || part == "keys" {
+            let recipes = controller.recipes
+            let current = recipes.snapshot(["input"])["input"]
+            let before: Data?
+            let after: Data?
+            if let selectedRecipe, let section {
+                before = recipes.activeID == selectedRecipe ? current : recipes.recipe(selectedRecipe)?.sections["input"] ?? current
+                after = section.fit(over: before).recipe.sections["input"]
+            } else {
+                before = current
+                var receiver = env
+                receiver.sections["input"] = current
+                if let pendingPart {
+                    after = SharedSetupFit.take(part: pendingPart.part, of: setup, plan: plan, for: receiver)
+                        .first { $0.key == "input" }?.data
+                } else {
+                    after = SharedSetupFit.fit(setup, plan: plan, for: receiver).recipe.sections["input"]
+                }
+            }
+            if let problem = keySafetyProblem(before: before, after: after) {
+                message = problem
+                stage = retryStage
+                return
+            }
+        }
         var receipt: TakeReceipt?
         if !isFile, let id = card?.id ?? { if case .update(let t, _) = source { return t.picklsssId }; return nil }() {
             let counted = controller.countChoice.counted
@@ -318,7 +343,7 @@ final class TakeSession: ObservableObject, Identifiable {
         }
         if let selectedRecipe, let section {
             guard let name = save(section, in: selectedRecipe) else {
-                message = "Could not save this section to the recipe. Check your settings and try again."
+                if message == nil { message = "Could not save this section to the recipe. Check your settings and try again." }
                 return
             }
             recordSectionTake(receipt)
@@ -354,7 +379,7 @@ final class TakeSession: ObservableObject, Identifiable {
 
     private func commitItem(_ item: RecipeItem, target: RecipeItemStore.Target) async {
         let store = RecipeItemStore(recipes: controller.recipes, saveBar: Shared.saveBar,
-                                    availableLogitechControls: { Shared.input.availableLogitechControls })
+                                    availableLogitechControls: { Shared.input.availableLogitechControls }, actionAvailable: Shared.input.actionAvailability)
         guard Shared.saveBar.flush() else {
             message = "Could not save the current recipe. Try again before adding this item."
             return
@@ -405,10 +430,27 @@ final class TakeSession: ObservableObject, Identifiable {
         stage = .done
     }
 
+    private func keySafetyProblem(before: Data?, after: Data?) -> String? {
+        RecipeItem.keySafetyProblem(before: before, after: after, logitech: Shared.input.availableLogitechControls,
+                                    actionAvailable: Shared.input.actionAvailability)
+    }
+
     private func applyWhole(setup: SharedSetup, plan: FitPlan, receipt: TakeReceipt?, parts: [String], saveOnly: Bool = false) -> Applied? {
         let recipes = controller.recipes
         let madeBy: String = isFile ? (fileMadeBy ?? "a file") : (handle.isEmpty ? nil : handle) ?? "the shelf"
-        var fit = SharedSetupFit.fit(setup, plan: plan, for: env, madeBy: madeBy)
+        let currentInput = recipes.snapshot(["input"])["input"]
+        var receiver = env
+        receiver.sections["input"] = currentInput
+        var fit = SharedSetupFit.fit(setup, plan: plan, for: receiver, madeBy: madeBy)
+        if case .update(let t, _) = source, let id = t.recipeID, let old = recipes.recipe(id),
+           let problem = keySafetyProblem(before: old.sections["input"], after: fit.recipe.sections["input"]) {
+            message = problem
+            return nil
+        }
+        if let problem = keySafetyProblem(before: currentInput, after: fit.recipe.sections["input"]) {
+            message = problem
+            return nil
+        }
         var notes: [String] = []
         if let dp = fit.displayPreset {
             let key = plan.matches.first { ShelfRanking.normalizedRole($0.author.role) == "display" }?.receiver?.key
@@ -513,7 +555,13 @@ final class TakeSession: ObservableObject, Identifiable {
         }
         func replacement(_ current: Data?) -> Data? {
             if let displayCopy { return RecipeJSON.encode(["preset": displayCopy.name]) }
-            return take.fit(over: current).recipe.sections[key]
+            let base = key == "input" ? current ?? store.snapshot([key])[key] : current
+            let next = take.fit(over: base).recipe.sections[key]
+            if key == "input", let reason = keySafetyProblem(before: base, after: next) {
+                message = reason
+                return nil
+            }
+            return next
         }
         let saved: Bool
         if active {
@@ -574,6 +622,13 @@ final class TakeSession: ObservableObject, Identifiable {
     private func takePart(_ part: String, tryNow: Bool, setup: SharedSetup, plan: FitPlan, receipt: TakeReceipt?) async {
         pendingPart = nil
         let presets = SharedSetupFit.take(part: part, of: setup, plan: plan, for: env)
+        let current = controller.recipes.snapshot(["input"])["input"]
+        if let input = presets.first(where: { $0.key == "input" }),
+           let problem = keySafetyProblem(before: current, after: input.data) {
+            presetNote = problem
+            stage = .partPicker
+            return
+        }
         var landed: [String] = []
         let name = handle.isEmpty ? setup.title : "\(setup.title) from \(handle)"
         for tp in presets {

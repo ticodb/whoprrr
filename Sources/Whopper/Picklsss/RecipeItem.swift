@@ -134,6 +134,12 @@ enum RecipeItem {
         }
     }
 
+    func markingSharedRule() -> Self {
+        guard case .rule(var rule) = self else { return self }
+        rule.shared = true
+        return .rule(rule)
+    }
+
     private static func sameRuleSlot(_ lhs: Rule, _ rhs: Rule) -> Bool {
         lhs.trigger == rhs.trigger
             && lhs.requiredMods == rhs.requiredMods
@@ -208,7 +214,9 @@ enum RecipeItem {
         switch self {
         case .rule(var rule):
             guard var settings = RecipeJSON.decode(InputSettings.self, from: data) else { return nil }
-            if freshIDs { rule.id = UUID() }
+            if freshIDs { rule.id = rule.shared == true ? SharedRuleIdentity.mark() : UUID() }
+            let before = settings.rules
+            rule.shared = true
             Self.insert(rule, into: &settings.rules)
             return RecipeJSON.encode(settings)
         case .layout(let layout):
@@ -237,9 +245,10 @@ enum RecipeItem {
         }
     }
 
-    @MainActor func block(in data: Data, fromShelf: Bool, logitech: Set<Int>? = nil) -> String? {
+    @MainActor func block(in data: Data, fromShelf: Bool, logitech: Set<Int>? = nil,
+                          actionAvailable: @escaping RemapEngine.ActionAvailability = { _, _ in true }) -> String? {
         switch self {
-        case .rule(let rule) where fromShelf:
+        case .rule(var rule) where fromShelf:
             if kind == .mouseRule, !rule.layouts.isEmpty || !rule.keyboardTypes.isEmpty {
                 return "This button cannot send the keyboard information the rule needs."
             }
@@ -249,10 +258,13 @@ enum RecipeItem {
             guard rule.enabled, settings.enabled else {
                 return "This rule can’t run while it or key and mouse rules are switched off."
             }
+            let before = settings.rules
+            rule.shared = true
             Self.insert(rule, into: &settings.rules)
             if !RemapEngine.canMatch(rule, among: settings.rules, availableLogitechControls: logitech) {
                 return "This rule won’t run with the recipe’s current rules. Check which rules use the same key or button and whether its layer can be turned on."
             }
+            return Self.keySafetyProblem(before: before, after: settings.rules, logitech: logitech, actionAvailable: actionAvailable)
         case .layout(let layout):
             guard let settings = RecipeJSON.decode(WindowSettings.self, from: data) else { return "These window settings could not be read." }
             if layout.inDrawer, !settings.drawer.contains(layout.action), settings.drawer.count >= WindowSettings.drawerLimit {
@@ -273,6 +285,23 @@ enum RecipeItem {
         return nil
     }
 
+    static func keySafetyProblem(before: Data?, after: Data?, logitech: Set<Int>,
+                                 actionAvailable: @escaping RemapEngine.ActionAvailability) -> String? {
+        guard let after = after.flatMap({ RecipeJSON.decode(InputSettings.self, from: $0) }) else { return nil }
+        let before = before.flatMap { RecipeJSON.decode(InputSettings.self, from: $0) } ?? InputSettings()
+        return keySafetyProblem(before: before.enabled ? before.rules : [], after: after.enabled ? after.rules : [],
+                                logitech: logitech, actionAvailable: actionAvailable)
+    }
+
+    private static func keySafetyProblem(before: [Rule], after: [Rule], logitech: Set<Int>?,
+                                         actionAvailable: @escaping RemapEngine.ActionAvailability) -> String? {
+        switch RemapEngine.compareEssentialKeys(before: before, after: after, logitech: logitech, actionAvailable: actionAvailable) {
+        case .safe: return nil
+        case .lost(let key): return "Using this setup would make \(ItemWords.essentialKey(key)) stop working in some situations."
+        case .unchecked(let key): return "Whoprrr couldn’t check every way to use \(ItemWords.essentialKey(key)) with these rules."
+        }
+    }
+
     func matchesSlot(of other: RecipeItem) -> Bool {
         switch (self, other) {
         case (.rule(let a), .rule(let b)): return Self.sameRuleSlot(a, b)
@@ -286,7 +315,8 @@ enum RecipeItem {
         let value: Data?
         switch self {
         case .rule(var rule):
-            rule.id = UUID()
+            if fromShelf { rule.shared = true }
+            rule.id = rule.shared == true ? SharedRuleIdentity.mark() : UUID()
             value = RecipeJSON.encode(rule)
         case .layout(let layout): value = RecipeJSON.encode(layout)
         case .chain(_, let plugins):
@@ -349,11 +379,12 @@ enum RecipeItem {
     }
 
     @MainActor
-    static func registerStorage(in recipes: RecipeStore, availableLogitechControls: @escaping () -> Set<Int>) {
+    static func registerStorage(in recipes: RecipeStore, availableLogitechControls: @escaping () -> Set<Int>,
+                                actionAvailable: @escaping RemapEngine.ActionAvailability = { _, _ in true }) {
         recipes.installItem = { stored, current in
             let controls = availableLogitechControls()
             guard let item = Self(stored), item.logitechProblem(controls, fromShelf: stored.fromShelf) == nil,
-                  item.block(in: current, fromShelf: stored.fromShelf, logitech: controls) == nil, let original = item.originalSlot(in: current),
+                  item.block(in: current, fromShelf: stored.fromShelf, logitech: controls, actionAvailable: actionAvailable) == nil, let original = item.originalSlot(in: current),
                   let changed = item.inserting(in: current, freshIDs: false),
                   let installed = item.fingerprint(changed), let fingerprint = item.fingerprint(current) else { return nil }
             return (changed, RecipeItemApplication(before: original, installed: installed), fingerprint == installed)
@@ -421,6 +452,15 @@ enum ItemWords {
             return name.components(separatedBy: " (0x")[0]
         case .mouse: return trigger.label
         }
+    }
+
+    static func essentialKey(_ code: Int) -> String {
+        let names = [36: "Return", 76: "keypad Enter", 49: "Space", 53: "Escape", 48: "Tab",
+                     51: "Delete", 117: "Forward Delete", 123: "Left Arrow", 124: "Right Arrow",
+                     125: "Down Arrow", 126: "Up Arrow", 54: "Right Command", 55: "Left Command",
+                     56: "Left Shift", 60: "Right Shift", 58: "Left Option", 61: "Right Option",
+                     59: "Left Control", 62: "Right Control", 63: "Fn", 50: "the grave accent key"]
+        return names[code] ?? key(code)
     }
 
     @MainActor static func app(_ identifier: String) -> String {

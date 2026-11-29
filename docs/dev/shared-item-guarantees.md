@@ -1,0 +1,10 @@
+# Shared items on the receiving Mac
+
+- The remap engine tracks which rules came from a shared setup, including modifiers and layers activated by those rules. If a shared path would consume an essential key without a usable action, the original key passes through. Existing rules without shared provenance keep their local behavior. Emergency off responds once per press.
+- Taking a shared rule compares the current and merged configurations with the same remap engine used for live input. The comparison covers essential keys, the modifiers and held layer buttons named by the rules, and the app scopes they name. It reports the affected key if a working path would stop working. The server checks the shape and obvious unsafe actions, and availability on the receiving Mac is checked locally.
+- Standalone items and their undo records live in a separate file keyed by recipe ID. Backup, restore, copy, and deletion include this data. Put back and Remove restore the previous value only while the item still owns the live value. A rule currently applied by another recipe stays in place. Recipe navigation preserves undo records.
+- Shelf listings and opens share the same eligibility checks. Category queries select eligible rows in that category before applying the listing limit.
+
+The compatibility checks cover the event tap’s match rules, including app scopes, physical keyboard types and modifiers, and combinations of held rules. The take is refused if the check exhausts its work limit. The app checks permissions and available actions before consuming the press. A failure reported after dispatch triggers a replay, which relies on macOS still accepting posted events. macOS and other apps do not acknowledge every synthetic action.
+
+The settings marker is optional. The imported rule ID also carries its provenance, which survives an older app saving the rule. The runtime protection itself requires this version. Standalone items and their application records survive an older app saving `recipes.json`.

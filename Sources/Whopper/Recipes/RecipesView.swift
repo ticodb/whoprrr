@@ -245,6 +245,12 @@ struct RecipesView: View {
         guard let out = SharedSetupFit.switchOn(l.id, in: r, for: env) else {
             recipes.notice = "“\(l.title)” cannot be switched on yet: \(l.reason)"; return
         }
+        if let problem = RecipeItem.keySafetyProblem(before: r.sections["input"], after: out.recipe.sections["input"],
+                                                     logitech: Shared.input.availableLogitechControls,
+                                                     actionAvailable: Shared.input.actionAvailability) {
+            recipes.notice = problem
+            return
+        }
         guard recipes.replaceTaken(out.recipe) else {
             recipes.notice = "Could not save the recipe."
             return

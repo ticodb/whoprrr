@@ -557,7 +557,7 @@ private enum Merger {
         default: trig = .object(["key": .object(["_0": t["code"] ?? .int(0)])])
         }
         var o: [String: J] = [
-            "id": .string(id.uuidString), "name": .string(""), "enabled": r["enabled"] ?? .bool(true), "trigger": trig,
+            "id": .string(SharedRuleIdentity.mark(id).uuidString), "name": .string(""), "shared": .bool(true), "enabled": r["enabled"] ?? .bool(true), "trigger": trig,
             "requiredMods": .int(InputMods.bits((r["mods"]?.array ?? []).compactMap(\.string))), "allowExtraModifiers": r["anyExtraMods"] ?? .bool(false),
             "tap": output(r["tap"] ?? .null), "holdMs": r["holdMs"] ?? .int(200),
             "scope": .object(["mode": r["scope"]?["mode"] ?? .string("everywhere"), "bundleIDs": r["scope"]?["apps"] ?? .array([])]),

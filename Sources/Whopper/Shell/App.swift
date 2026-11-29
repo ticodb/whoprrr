@@ -157,7 +157,7 @@ enum Shared {
     /// Makes every settings surface available to recipes, and switches recipes automatically when the connected gear changes.
     static func startRecipes() {
         for s in [audio as RecipeSurface, windows, clipboard, input, featuresSurface, displaySurface] { recipes.register(s) }
-        RecipeItem.registerStorage(in: recipes, availableLogitechControls: { input.availableLogitechControls })
+        RecipeItem.registerStorage(in: recipes, availableLogitechControls: { input.availableLogitechControls }, actionAvailable: input.actionAvailability)
         watchSettingsForSaveBar()
         if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" {
             typingLanguage.start()
@@ -203,6 +203,11 @@ enum Shared {
             + SystemActions.all.map { a in (a.id, a.title, { a.run(input) }) }
             + CommonActions.all.map { a in (a.id, a.title, { a.run(input) }) }
             + WindowAction.allCases.map { a in ("window.\(a.rawValue)", "Window: \(a.title)", { windows.run(a) }) }
+        input.runProtectedWindow = { id in
+            guard let action = WindowAction(rawValue: String(id.dropFirst("window.".count))) else { return false }
+            if action == .nextDisplay || action == .previousDisplay, NSScreen.screens.count < 2 { return false }
+            return windows.manager.perform(action) == .done
+        }
         // Without a valid pass nothing runs in the background; features come back the moment one arrives, with no restart.
         let license = LicenseController.shared
         let setup = SetupController.shared
@@ -211,6 +216,7 @@ enum Shared {
             audio.setActive(audio: runtime.contains(.audio), mic: runtime.contains(.microphone))
             windows.setActive(runtime.contains(.windows))
             clipboard.setActive(runtime.contains(.clipboard))
+            input.setActionFeatures(windows: windows.active, clipboard: clipboard.active)
             input.setActive(runtime.contains(.remap))
         }.store(in: &bag)
     }

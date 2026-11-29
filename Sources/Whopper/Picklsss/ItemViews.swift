@@ -79,7 +79,7 @@ struct ItemDestination: View {
 
     private var target: RecipeItemStore.Target? {
         destination.wrappedValue.flatMap {
-            RecipeItemStore(recipes: recipes, saveBar: Shared.saveBar, availableLogitechControls: { input.availableLogitechControls })
+            RecipeItemStore(recipes: recipes, saveBar: Shared.saveBar, availableLogitechControls: { input.availableLogitechControls }, actionAvailable: input.actionAvailability)
                 .target(for: item, in: $0, fromShelf: fromShelf)
         }
     }

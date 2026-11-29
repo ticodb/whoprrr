@@ -630,8 +630,11 @@ private struct Checker {
         if trigKind == "key", trigCode == T.emergencyKey, T.emergencyMods.allSatisfy(mods.contains) {
             add(tp, "keys-emergency-off", "\(what) uses ⌃⌥⇧⌘⎋, which is Emergency off. Emergency off can never be remapped or switched off.", tampered: true)
         } else if validActions, r["enabled"]?.bool == true, trigKind == "key", T.protectedKeys.contains(trigCode),
-           !Self.actions(r).allSatisfy(Self.emitsOutput) {
+           (!Self.emitsOutput(r["tap"] ?? .null) || r["hold"].map { !Self.emitsOutput($0) && $0["type"]?.string != "layer" } == true) {
             add(tp, "keys-protected-key", "\(what) makes an essential key do nothing. Its tap and hold must each send a key or run a known action.")
+        }
+        if r["enabled"]?.bool == true, trigKind == "key", let own = Self.triggerModifier[trigCode], mods.contains(own) {
+            add(tp, "keys-unreachable-trigger", "\(what) requires the key’s own modifier. The Mac leaves that modifier out when it reads this key.")
         }
         if trigKind == "mouse", trigCode == T.primaryMouseButton {
             add(tp, "keys-primary-click", "\(what) takes over the main mouse click. A shared setup cannot do that, or nobody could click it back.")
@@ -652,71 +655,81 @@ private struct Checker {
         [rule["tap"] ?? .null] + (rule["hold"].map { [$0] } ?? [])
     }
 
-    private static func coversApps(_ binding: [String: JSONValue], of activator: [String: JSONValue]) -> Bool {
-        let b = binding["scope"], a = activator["scope"]
-        let bound = Set(b?["apps"]?.array?.compactMap(\.string) ?? [])
-        let active = Set(a?["apps"]?.array?.compactMap(\.string) ?? [])
-        switch (b?["mode"]?.string, a?["mode"]?.string) {
-        case ("everywhere", _): return true
-        case ("only", "only"): return !active.isEmpty && bound.isSuperset(of: active)
-        case ("except", "only"): return !active.isEmpty && bound.isDisjoint(with: active)
-        case ("except", "except"): return active.isSuperset(of: bound)
-        case ("except", "everywhere"): return bound.isEmpty
-        default: return false
-        }
-    }
+    private static let triggerModifier = [
+        54: "command", 55: "command", 56: "shift", 60: "shift", 58: "option",
+        61: "option", 59: "control", 62: "control", 63: "fn",
+    ]
 
     private mutating func checkLayerOutputs(_ values: [JSONValue], _ path: String, single: Bool = false) {
         let enabled = values.enumerated().compactMap { index, value -> (Int, [String: JSONValue])? in
             guard value["enabled"]?.bool == true, let rule = value.object else { return nil }
             return (index, rule)
         }
-        let bindings = Dictionary(grouping: enabled.compactMap { _, rule in
-            rule["layer"]?.string.map { ($0, rule) }
-        }, by: { $0.0 }).mapValues { $0.map(\.1) }
-
-        func opensWorkingLayer(_ target: String, for rule: [String: JSONValue], safe: Set<String>) -> Bool {
-            guard safe.contains(target), let rules = bindings[target] else { return false }
-            return rules.contains { binding in
-                let trigger = binding["trigger"]
-                let keyboard = trigger?["type"]?.string == "key"
-                if keyboard, trigger?["code"]?.integer == 57 { return false }  // Caps Lock never reaches the remap engine.
-                if trigger?["type"]?.string == "mouse", (trigger?["button"]?.integer ?? 0) < 2 { return false }
-                return trigger != rule["trigger"] && Self.coversApps(binding, of: rule)
-                    && Self.actions(binding).allSatisfy(Self.emitsOutput)
-                    && binding["mods"]?.array?.contains(.string("fn")) == false
-                    && (keyboard || (binding["layouts"]?.array?.isEmpty != false && binding["keyboardTypes"]?.array?.isEmpty != false))
+        func apps(_ rule: [String: JSONValue]) -> [String] {
+            rule["scope"]?["apps"]?.array?.compactMap(\.string) ?? []
+        }
+        func allows(_ rule: [String: JSONValue], app: String?) -> Bool {
+            let named = app.map(apps(rule).contains) ?? false
+            switch rule["scope"]?["mode"]?.string {
+            case "only": return named
+            case "except": return !named
+            default: return true
             }
         }
-        func safeTransition(_ action: JSONValue, index: Int, rule: [String: JSONValue], safe: Set<String>) -> Bool {
-            guard let target = action["name"]?.string, action["type"]?.string == "layer",
-                  index == 1 || rule["hold"] == nil else { return false }
-            return opensWorkingLayer(target, for: rule, safe: safe)
+        func receives(_ rule: [String: JSONValue]) -> Bool {
+            let trigger = rule["trigger"]
+            let mods = rule["mods"]?.array?.compactMap(\.string) ?? []
+            guard !mods.contains("fn") else { return false }
+            if trigger?["type"]?.string == "key" {
+                guard let key = trigger?["code"]?.integer, key != 57 else { return false }
+                return Self.triggerModifier[key].map { !mods.contains($0) } ?? true
+            }
+            if trigger?["type"]?.string == "mouse", (trigger?["button"]?.integer ?? 0) < 2 { return false }
+            return rule["layouts"]?.array?.isEmpty != false && rule["keyboardTypes"]?.array?.isEmpty != false
         }
 
-        // Prove the bindings from the bottom up. A cycle cannot serve as its own proof of output.
-        var safe: Set<String> = []
-        while true {
-            let proven = bindings.filter { name, rules in
-                !safe.contains(name) && rules.allSatisfy { rule in
-                    Self.actions(rule).enumerated().allSatisfy { index, action in
-                        Self.emitsOutput(action) || safeTransition(action, index: index, rule: rule, safe: safe)
+        // All named apps plus one representative for every other app.
+        let appScopes = [nil] + Set(enabled.flatMap { apps($0.1) }).sorted().map(Optional.some)
+        var blocked: [Int: Set<Int>] = [:]
+        for app in appScopes {
+            let scoped = enabled.filter { allows($0.1, app: app) }
+            let bindings = Dictionary(grouping: scoped.compactMap { _, rule in
+                rule["layer"]?.string.map { ($0, rule) }
+            }, by: { $0.0 }).mapValues { $0.map(\.1) }
+            var safe: Set<String> = []
+            func transition(_ action: JSONValue, _ index: Int, _ rule: [String: JSONValue]) -> Bool {
+                guard action["type"]?.string == "layer", let name = action["name"]?.string,
+                      safe.contains(name), index == 1 || rule["hold"] == nil else { return false }
+                return bindings[name]?.contains { binding in
+                    binding["trigger"] != rule["trigger"] && receives(binding) && Self.actions(binding).allSatisfy(Self.emitsOutput)
+                } == true
+            }
+            // A cycle cannot serve as its own proof of usable output.
+            while true {
+                let proven = bindings.filter { name, rules in
+                    !safe.contains(name) && rules.allSatisfy { rule in
+                        Self.actions(rule).enumerated().allSatisfy { index, action in
+                            Self.emitsOutput(action) || transition(action, index, rule)
+                        }
                     }
-                }
-            }.keys
-            if proven.isEmpty { break }
-            safe.formUnion(proven)
-        }
+                }.keys
+                if proven.isEmpty { break }
+                safe.formUnion(proven)
+            }
 
-        for (i, rule) in enabled {
-            if rule["trigger"]?["type"]?.string == "key", let key = rule["trigger"]?["code"]?.integer,
-               T.protectedKeys.contains(key) { continue }
-            for (index, action) in Self.actions(rule).enumerated() where action["type"]?.string == "layer" {
-                if !safeTransition(action, index: index, rule: rule, safe: safe) {
-                    let rp = single ? path : idx(path, i)
-                    add(join(rp, index == 0 ? "tap" : "hold"), "keys-protected-key",
-                        "Rule \(i + 1) switches to a layer without working actions for its keys and buttons.")
+            for (i, rule) in scoped {
+                for (index, action) in Self.actions(rule).enumerated() where action["type"]?.string == "layer" {
+                    let essentialTap = index == 0 && rule["trigger"]?["type"]?.string == "key"
+                        && rule["trigger"]?["code"]?.integer.map(T.protectedKeys.contains) == true
+                    if !essentialTap && !transition(action, index, rule) { blocked[i, default: []].insert(index) }
                 }
+            }
+        }
+        for (i, indexes) in blocked.sorted(by: { $0.key < $1.key }) {
+            let rulePath = single ? path : idx(path, i)
+            for index in indexes.sorted() {
+                add(join(rulePath, index == 0 ? "tap" : "hold"), "keys-protected-key",
+                    "Rule \(i + 1) switches to a layer without working actions for its keys and buttons.")
             }
         }
     }

@@ -11,7 +11,8 @@ final class InputController: ObservableObject {
     enum Status: Equatable { case off, running, needsAccessibility, needsInputMonitoring, failed, paused }
 
     private let store = JSONStore<InputSettings>(name: "input")
-    private let engine = RemapEngine()
+    private let availability = InputActionAvailability()
+    private lazy var engine = RemapEngine(actionAvailable: { [availability] in availability.canRun($0, $1) })
     private let poster = EventPoster()
     private lazy var runner = EventTapRunner(engine: engine, poster: poster)
     private var pollTimer: Timer?
@@ -26,7 +27,9 @@ final class InputController: ObservableObject {
         }
     }
     @Published private(set) var status: Status = .off
-    @Published private(set) var logiDevices: [LogiDevice] = []
+    @Published private(set) var logiDevices: [LogiDevice] = [] {
+        didSet { availability.updateControls(availableLogitechControls) }
+    }
     private let hub = LogitechHub()
     var availableLogitechControls: Set<Int> {
         guard hub.isRunning else { return [] }
@@ -45,7 +48,16 @@ final class InputController: ObservableObject {
         var warnings: [String] = []
         var error: String?
     }
-    var commands: [(id: String, title: String, run: () -> Void)] = []
+    var commands: [(id: String, title: String, run: () -> Void)] = [] {
+        didSet { availability.updateCommands(Set(commands.map(\.id))) }
+    }
+    var runProtectedWindow: ((String) -> Bool)?
+    var actionAvailability: RemapEngine.ActionAvailability {
+        { [availability] in availability.canRun($0, $1) }
+    }
+    func setActionFeatures(windows: Bool, clipboard: Bool) {
+        availability.updateFeatures(windows: windows, clipboard: clipboard)
+    }
 
     init() {
         var loaded = store.load(default: InputSettings())
@@ -54,6 +66,12 @@ final class InputController: ObservableObject {
         settings = loaded
         if loaded != before { store.save(loaded) }
         poster.onCommand = { [weak self] id in DispatchQueue.main.async { self?.runCommand(id) } }
+        poster.onProtectedCommand = { [weak self] id, original in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if !self.runProtectedCommand(id, original: original) { self.poster.replayPress(original) }
+            }
+        }
         hub.onDevices = { [weak self] d in DispatchQueue.main.async { self?.logiDevices = d } }
         hub.onButton = { [weak self] _, cid, down in DispatchQueue.main.async { self?.feedLogi(cid, down: down) } }
         engine.onPanicChange = { [weak self] p in DispatchQueue.main.async { self?.status = p ? .paused : .running } }
@@ -71,6 +89,13 @@ final class InputController: ObservableObject {
     func setPaused(_ on: Bool) { poster.post(engine.setPaused(on)) }
 
     func runCommand(_ id: String) { commands.first { $0.id == id }?.run() }
+
+    private func runProtectedCommand(_ id: String, original: InputEvent) -> Bool {
+        guard availability.canRun(.command(id), original) else { return false }
+        if id.hasPrefix("window.") { return runProtectedWindow?(id) == true }
+        runCommand(id)
+        return true
+    }
 
     /// Presses and releases a key combo (used by system actions whose only trigger is a keyboard shortcut).
     func tapChord(_ code: Int, _ mods: Mods) {
@@ -146,6 +171,7 @@ final class InputController: ObservableObject {
 
     private func stopAll(keepActive: Bool = false) {
         runner.stop(); hub.stop(); HIDUtil.shared.restore(); stopPolling()
+        availability.updateControls([])
         status = .off
     }
 
@@ -239,6 +265,52 @@ final class InputController: ObservableObject {
     func delete(_ id: UUID) { settings.rules.removeAll { $0.id == id } }
     func save(_ rule: Rule) {
         if let i = settings.rules.firstIndex(where: { $0.id == rule.id }) { settings.rules[i] = rule } else { settings.rules.append(rule) }
+    }
+}
+
+/// The event tap reads this without waiting for work on the main thread.
+private final class InputActionAvailability: @unchecked Sendable {
+    private let lock = NSLock()
+    private var commands: Set<String> = []
+    private var controls: Set<Int> = []
+    private var windows = false
+    private var clipboard = false
+
+    func updateCommands(_ ids: Set<String>) {
+        lock.withLock { commands = ids }
+    }
+
+    func updateControls(_ ids: Set<Int>) {
+        lock.withLock { controls = ids }
+    }
+
+    func updateFeatures(windows: Bool, clipboard: Bool) {
+        lock.withLock {
+            self.windows = windows
+            self.clipboard = clipboard
+        }
+    }
+
+    func canRun(_ output: Output, _ event: InputEvent) -> Bool {
+        if case .logi(let control) = event.trigger, !lock.withLock({ controls.contains(control) }) { return false }
+        switch output {
+        case .command(let id):
+            let known = lock.withLock {
+                commands.contains(id) && (!id.hasPrefix("window.") || windows) && (id != "clipboard.open" || clipboard)
+            }
+            guard known else { return false }
+            if id.hasPrefix("window.") { return AXIsProcessTrusted() }
+            return id == "clipboard.open" || CGPreflightPostEventAccess()
+        case .openApp(let id):
+            return NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil
+        case .openURL(let text):
+            guard let url = URL(string: text), url.scheme != nil else { return false }
+            return NSWorkspace.shared.urlForApplication(toOpen: url) != nil
+        case .shell:
+            return false
+        default:
+            return CGPreflightPostEventAccess()
+        }
     }
 }
 
