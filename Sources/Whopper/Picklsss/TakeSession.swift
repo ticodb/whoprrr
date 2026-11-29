@@ -217,6 +217,7 @@ final class TakeSession: ObservableObject, Identifiable {
     /// Applying is the first action that changes the Mac. Without the extra the lock card shows; with it, the first take asks
     /// whether to count what the person keeps.
     func requestApply() {
+        Shared.showWindow(page: .picklsss)
         pendingPart = nil
         destination = nil
         if singleSection != nil { stage = .destination; message = nil }
@@ -225,12 +226,18 @@ final class TakeSession: ObservableObject, Identifiable {
 
     func requestSection(in recipe: UUID) {
         guard canSaveSection, controller.recipes.recipe(recipe) != nil else { return }
+        Shared.showWindow(page: .picklsss)
         destination = recipe
         pendingPart = nil
         gate()
     }
 
-    func requestPart(_ part: String, tryNow: Bool) { destination = nil; pendingPart = (part, tryNow); gate() }
+    func requestPart(_ part: String, tryNow: Bool) {
+        Shared.showWindow(page: .picklsss)
+        destination = nil
+        pendingPart = (part, tryNow)
+        gate()
+    }
 
     private func gate() {
         message = nil

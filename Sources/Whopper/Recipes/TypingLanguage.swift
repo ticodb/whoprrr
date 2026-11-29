@@ -123,7 +123,6 @@ struct RecipeTypingLanguageRow: View {
     @EnvironmentObject private var recipes: RecipeStore
     @ObservedObject private var language = Shared.typingLanguage
     let recipe: Recipe
-    @State private var problem = false
 
     var body: some View {
         let source = language.sources.first { $0.id == recipe.inputSourceID }
@@ -140,7 +139,7 @@ struct RecipeTypingLanguageRow: View {
             }.font(Brand.caption)
             Spacer()
             if let source, !source.enabled, source.canEnable {
-                Button("Turn it on") { problem = !language.enable(source.id) }.buttonStyle(.brandQuiet)
+                Button("Turn it on") { if !language.enable(source.id) { Shared.confirm("Could not turn on this input source") } }.buttonStyle(.brandQuiet)
             }
             Picker("Typing language for \(recipe.name)", selection: Binding(get: { recipe.inputSourceID }, set: select)) {
                 Text("Don’t change").tag(String?.none)
@@ -150,9 +149,6 @@ struct RecipeTypingLanguageRow: View {
                 ForEach(language.enabled) { item in Text(item.name).tag(Optional(item.id)) }
             }
             .labelsHidden().fixedSize()
-        }
-        .alert("Could not turn on this input source", isPresented: $problem) {
-            Button("OK", role: .cancel) {}
         }
     }
 

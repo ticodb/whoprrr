@@ -141,7 +141,6 @@ struct PicklsssView: View {
 
 struct MineView: View {
     @ObservedObject private var c = PicklsssController.shared
-    @State private var downFor: ShelfCard?
     @State private var failure: String?
 
     var body: some View {
@@ -179,7 +178,6 @@ struct MineView: View {
             if let failure { Text(failure).font(Brand.caption).foregroundStyle(Brand.accentText) }
         }
         .task { await c.refreshMine() }
-        .sheet(item: $downFor) { k in TakeDownSheet(card: k) { Task { await c.refreshMine() } } }
     }
 
     private var burger: some View {
@@ -204,10 +202,10 @@ struct MineView: View {
             if newer { Text("Your copy is newer than the shared one. Saving a recipe never shares it; this is a separate step.").font(Brand.caption).foregroundStyle(Brand.accentText) }
             HStack(spacing: 8) {
                 if newer, let rec, let rid = rec.recipeID, let recipe = c.recipes.recipe(rid), st == .public {
-                    Button("Share the update") { c.sharing = ShareSession(controller: c, recipe: recipe, mode: .update(rec)) }.buttonStyle(.brand)
+                    Button("Share the update") { c.presentShare(ShareSession(controller: c, recipe: recipe, mode: .update(rec))) }.buttonStyle(.brand)
                 }
                 if st == .held || st == .checking || st == .refused { Button("See the private preview") { Task { await c.openOwn(k) } }.buttonStyle(.brandQuiet) }
-                if st != .removed { Button("Take it down") { downFor = k }.buttonStyle(.brandQuiet) }
+                if st != .removed { Button("Take it down") { Shared.presentSheet { TakeDownSheet(card: k) { Task { await c.refreshMine() } } } }.buttonStyle(.brandQuiet) }
             }
         }
     }

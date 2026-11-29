@@ -233,7 +233,7 @@ private struct SectionDestinationStep: View {
             PanelHeader("Add to which recipe?", symbol: "square.and.arrow.down", subtitle: s.title)
             if choices.isEmpty {
                 Text("Make a recipe, then return here to add this section.").font(Brand.subheadline)
-                Button("Make a recipe") { nav.newRecipeRequested = true; Shared.openSection(.recipes) }.buttonStyle(.brand)
+                Button("Make a recipe") { Shared.newRecipe() }.buttonStyle(.brand)
             } else {
                 Picker("Recipe", selection: $selected) {
                     ForEach(choices) { recipe in Text(recipe.name).tag(Optional(recipe.id)) }

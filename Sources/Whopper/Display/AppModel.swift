@@ -224,7 +224,7 @@ final class AppModel: ObservableObject {
         alert.informativeText = Catalog.spec(for: c)?.note ?? "This can blank the screen."
         alert.addButton(withTitle: "Switch")
         alert.addButton(withTitle: "Cancel")
-        NSApp.activate(ignoringOtherApps: true)
+        Shared.showWindow()
         return alert.runModal() == .alertFirstButtonReturn
     }
 
@@ -474,7 +474,7 @@ final class AppModel: ObservableObject {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = redacted ? "display-diagnostics-redacted.json" : "display-diagnostics.json"
         panel.allowedContentTypes = [.json]
-        NSApp.activate(ignoringOtherApps: true)
+        Shared.showWindow()
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             let data = try DiagnosticsExporter.export(displays: displays, events: controller.log.events, redact: redacted)

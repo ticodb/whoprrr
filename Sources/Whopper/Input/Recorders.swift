@@ -170,6 +170,7 @@ struct OutputEditor: View {
     }
 
     static func chooseApp() -> String? {
+        Shared.showWindow()
         let p = NSOpenPanel(); p.allowedContentTypes = [.application]; p.directoryURL = URL(fileURLWithPath: "/Applications")
         guard p.runModal() == .OK, let u = p.url else { return nil }
         return Bundle(url: u)?.bundleIdentifier

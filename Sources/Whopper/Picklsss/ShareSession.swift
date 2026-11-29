@@ -73,7 +73,7 @@ final class ShareSession: ObservableObject, Identifiable {
             }
         }
         let recipe = sectionRecipe(section, live: live, gear: Gear.current())
-        controller.sharing = ShareSession(controller: controller, recipe: recipe, mode: mode, onlyPart: section, displaySource: source)
+        controller.presentShare(ShareSession(controller: controller, recipe: recipe, mode: mode, onlyPart: section, displaySource: source))
     }
 
     var needsHandle: Bool { mode == .share && controller.handle == nil }
@@ -266,6 +266,7 @@ final class ShareSession: ObservableObject, Identifiable {
     /// "Save a copy somewhere else…": the person picks the place. The first file stays where it is.
     func saveCopyElsewhere() {
         guard let from = savedFile, let data = try? Data(contentsOf: from) else { return }
+        Shared.showWindow()
         let panel = NSSavePanel()
         panel.nameFieldStringValue = from.lastPathComponent
         panel.allowedContentTypes = []

@@ -40,6 +40,11 @@ final class PicklsssController: ObservableObject {
 
     // What is open
     @Published var take: TakeSession?
+    func presentShare(_ session: ShareSession) {
+        Shared.showWindow()
+        sharing = session
+    }
+
     @Published var sharing: ShareSession? {
         didSet { if sharing == nil { presentNextMilestone() } }
     }

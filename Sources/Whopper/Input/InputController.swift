@@ -204,6 +204,7 @@ final class InputController: ObservableObject {
     func importKarabiner(from url: URL? = nil) {
         var file = url
         if file == nil {
+            Shared.showWindow()
             let panel = NSOpenPanel()
             panel.allowedContentTypes = [.json]; panel.showsHiddenFiles = true
             panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/karabiner")

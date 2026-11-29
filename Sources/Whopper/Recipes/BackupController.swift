@@ -177,6 +177,7 @@ final class BackupController: ObservableObject {
     private var keyID: String? { LicenseController.shared.currentPass?.kid }
 
     func prepareExport() {
+        Shared.showWindow(page: .backups)
         guard let keyID else { problem = .message("Activate Whoprrr to make a backup with your key."); return }
         do {
             let backup = try capture(keyID)
@@ -186,6 +187,7 @@ final class BackupController: ObservableObject {
     }
 
     func save(_ item: Review) {
+        Shared.showWindow(page: .backups)
         let panel = NSSavePanel()
         panel.allowedContentTypes = [Self.fileType]
         panel.nameFieldStringValue = item.fileName
@@ -202,6 +204,7 @@ final class BackupController: ObservableObject {
     }
 
     func chooseFile() {
+        Shared.showWindow(page: .backups)
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [Self.fileType]
         panel.allowsMultipleSelection = false

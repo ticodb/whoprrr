@@ -59,8 +59,13 @@ extension AppPage {
 /// Which page the main window shows. Shared so the menu-bar panel can open the window on a given page.
 @MainActor
 final class WindowNav: ObservableObject {
-    /// Set by the menu-bar panel to open the window straight into the new-recipe sheet.
-    @Published var newRecipeRequested = false
+    struct UserSheet: Identifiable {
+        let id = UUID()
+        let content: AnyView
+    }
+
+    @Published var userSheet: UserSheet?
+    @Published var selectedRecipe: UUID?
     /// Questions that belong to the main window wait until it is on screen.
     @Published var windowOpen = false
     @Published var drawerOpen = false
@@ -72,7 +77,9 @@ final class WindowNav: ObservableObject {
     }
 
     func returnToOverview() { drawerPage = nil }
-    @Published var page: AppPage = AppPage(name: ProcessInfo.processInfo.environment["WHOPPER_PAGE"] ?? "") ?? .feature(.display)
+    @Published var page: AppPage = AppPage(name: ProcessInfo.processInfo.environment["WHOPPER_PAGE"] ?? "") ?? .feature(.display) {
+        didSet { if oldValue == .recipes, page != .recipes { selectedRecipe = nil } }
+    }
 }
 
 /// The content of one page. Each feature supplies its own panel.
