@@ -14,6 +14,7 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 - The menu-bar window shrinks back after a section, and section pages use its full width.
 - The added-pickle animation stays long enough to see. Button labels no longer end in an ellipsis.
 - Recipes save the sections you edit two seconds after you stop. Press ⌘S to save now. Use the mark in the title bar or menu-bar drawer to put back a section, add a part, retry a failed save, or make a new recipe.
+- The recipe mark explains what already saved. Keep changes accepts those edits and clears their count.
 - Each recipe keeps one earlier version from before the first save of your editing visit.
 - Copy from replaces preset menus. Use another recipe, a copy you saved, or a built-in curve. Copied settings save to the current recipe and can be put back.
 - An automatic gear switch asks before it replaces a change in a part you have yet to add to the current recipe.

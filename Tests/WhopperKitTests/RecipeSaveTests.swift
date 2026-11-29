@@ -108,6 +108,28 @@ final class AutosaveTests: RecipeHarnessCase {
         XCTAssertEqual(h.store.active?.previous?.sections, third?.sections)
     }
 
+    func testKeepChangesAdvancesOnlyTheSavedCheckpoint() {
+        let h = harness()
+        let desk = makeDesk(h, includes: ["audio"])
+        edit(h, audio: "bass")
+        XCTAssertFalse(h.bar.hasSavedChanges)
+        h.windows.value = "tiled"
+        h.bar.settingsDidChange()
+        h.sched.advance(2)
+        XCTAssertTrue(h.bar.hasSavedChanges)
+        XCTAssertTrue(h.bar.keepChanges())
+        XCTAssertEqual(h.bar.changedSections, ["windows"])
+        XCTAssertFalse(h.bar.hasSavedChanges)
+        XCTAssertNil(h.store.active?.sections["windows"])
+        edit(h, audio: "flat")
+        h.bar.putBack("audio")
+        XCTAssertEqual(h.audio.value, "bass")
+        XCTAssertEqual(h.store.active?.previous?.sections, desk.sections)
+        XCTAssertTrue(h.bar.keepPart("windows"))
+        XCTAssertTrue(h.bar.keepChanges())
+        XCTAssertTrue(h.bar.changedSections.isEmpty)
+    }
+
     func testAbsentPartStaysLiveUntilExplicitlyAdded() {
         let h = harness()
         let desk = makeDesk(h, includes: ["audio"])

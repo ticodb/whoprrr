@@ -145,8 +145,14 @@ private struct RecipeChangesPopover: View {
                 }
             }
             if let active = recipes.active, !bar.changedSections.isEmpty {
-                Text("Changed since you opened the window")
-                    .font(Brand.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 3) {
+                    if bar.hasSavedChanges {
+                        Text("Saved to \(active.name)")
+                            .font(Brand.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                    }
+                    Text("Changed since you opened the window")
+                        .font(Brand.caption).foregroundStyle(.secondary)
+                }
                 ViewThatFits(in: .vertical) {
                     rows(active)
                     ScrollView { rows(active) }.frame(height: 300)
@@ -166,6 +172,9 @@ private struct RecipeChangesPopover: View {
                         .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } else {
+                    if bar.hasSavedChanges {
+                        Button("Keep changes") { if bar.keepChanges() { dismiss() } }.buttonStyle(.brand)
+                    }
                     Button("Make this a new recipe") { name = recipes.suggestedCopyName(of: active.id) }.buttonStyle(.brandPlain)
                 }
             }
@@ -191,7 +200,7 @@ private struct RecipeChangesPopover: View {
                     }
                     HStack(spacing: 8) {
                         if unadded || fromLaunch {
-                            Button(unadded ? "Add \(part) to \(active.name)" : "Keep in recipe") { bar.keepPart(key) }.buttonStyle(.brand)
+                            Button(unadded ? "Add \(part) to \(active.name)" : "Keep in recipe") { bar.keepPart(key) }.buttonStyle(.brandQuiet)
                         }
                         Button("Put back") { bar.putBack(section.id) }.buttonStyle(.brandQuiet)
                             .accessibilityLabel("Put back \(section.title)")
