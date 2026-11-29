@@ -231,13 +231,25 @@ final class TapRouting {
     /// process is never left without a mute; the shared tap then lets go of it.
     func retarget(_ plan: MixTapPlan) -> Bool {
         guard #available(macOS 14.2, *), !closed, canRetarget(plan) else { return false }
-        for (index, app) in plan.apps.enumerated() where app.processes != appProcesses[index] {
-            guard taps[index + 1].setProcesses(app.processes) else { return false }
-            appProcesses[index] = app.processes
+        let alive = MixProcessMonitor.readProcessIDs() ?? []
+        let next = Self.retargeted(appProcesses, to: plan, alive: alive)
+        for (index, processes) in next.enumerated() where processes != appProcesses[index] {
+            guard taps[index + 1].setProcesses(processes) else { return false }
+            appProcesses[index] = processes
         }
         guard taps[0].setProcesses(ownProcesses + appProcesses.flatMap { $0 }) else { return false }
         trace.log("retargeted", reason: "audio processes changed", kind: kind, gapStart: nil)
         return true
+    }
+
+    /// The process list each app tap should have next. A tap lets go of a live process only when another app's tap
+    /// is taking it: one that merely dropped out of the plan may still be playing, and the shared stream would
+    /// play it at full volume. Ended processes are dropped, because Core Audio refuses a list that names one.
+    static func retargeted(_ current: [[AudioObjectID]], to plan: MixTapPlan, alive: Set<AudioObjectID>) -> [[AudioObjectID]] {
+        let claimed = Set(plan.apps.flatMap(\.processes))
+        return zip(current, plan.apps).map { held, app in
+            Set(app.processes).union(held.filter { alive.contains($0) && !claimed.contains($0) }).sorted()
+        }
     }
 
     private static func ownProcess() -> [AudioObjectID] {

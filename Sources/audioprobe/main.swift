@@ -1,5 +1,6 @@
 import Foundation
 setvbuf(stdout, nil, _IONBF, 0)
+import AppKit
 import AudioCore
 import CoreAudio
 
@@ -62,6 +63,12 @@ case "tone":
     }
     guard let proc else { exit(1) }
     print("ready")
+    // Inside a test bundle, check in like any app, so macOS can say whose audio this is.
+    if Bundle.main.bundleIdentifier != nil {
+        NSApplication.shared.setActivationPolicy(.accessory)
+        NSApplication.shared.finishLaunching()
+    }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.05))
     Thread.sleep(forTimeInterval: delay)
     AudioDeviceStart(dev.objectID, proc)
     Thread.sleep(forTimeInterval: seconds)

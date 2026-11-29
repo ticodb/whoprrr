@@ -33,6 +33,15 @@ struct MixProcess {
     var name: String? = nil
     var bundleURL: URL? = nil
 
+    /// macOS can briefly fail to describe a running process. What was learnt about it earlier still holds:
+    /// losing it would drop the process from its app and play it in the shared stream at full volume.
+    func remembering(_ earlier: MixProcess?) -> MixProcess {
+        guard let earlier, earlier.pid == pid else { return self }
+        return MixProcess(objectID: objectID, pid: pid, bundleID: bundleID ?? earlier.bundleID,
+                          ancestors: ancestors + earlier.ancestors.filter { !ancestors.contains($0) },
+                          isPlaying: isPlaying, name: name ?? earlier.name, bundleURL: bundleURL ?? earlier.bundleURL)
+    }
+
     var unownedApp: (id: String, name: String, url: URL?)? {
         guard let bundleID, !bundleID.isEmpty else { return nil }
         if let bundleURL, bundleURL.pathExtension == "app", !bundleURL.path.hasPrefix("/System/Library/") {
@@ -134,6 +143,7 @@ final class MixProcessMonitor: @unchecked Sendable {
     private var applications: [NSObjectProtocol] = []
     private var last: [MixApp]?
     private var playback = MixPlaybackHistory()
+    private var described: [AudioObjectID: MixProcess] = [:]
     private var listening = true
     private var poller: DispatchSourceTimer?
     private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
@@ -186,7 +196,9 @@ final class MixProcessMonitor: @unchecked Sendable {
             let app = NSRunningApplication(processIdentifier: pid)
             return MixProcess(objectID: id, pid: pid, bundleID: bundleID ?? app?.bundleIdentifier,
                               ancestors: parents, isPlaying: playing, name: app?.localizedName, bundleURL: app?.bundleURL)
+                .remembering(described[id])
         }
+        described = Dictionary(processes.map { ($0.objectID, $0) }, uniquingKeysWith: { first, _ in first })
         let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: getpid()))
         if current != last { last = current; changed(current) }
     }
@@ -203,7 +215,7 @@ final class MixProcessMonitor: @unchecked Sendable {
         applications.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
 
-    private static func readProcessIDs() -> Set<AudioObjectID>? {
+    static func readProcessIDs() -> Set<AudioObjectID>? {
         var address = HAL.address(kAudioHardwarePropertyProcessObjectList)
         let stride = MemoryLayout<AudioObjectID>.stride
         var size: UInt32 = 0

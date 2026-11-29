@@ -275,6 +275,24 @@ final class MixerTests: XCTestCase {
                                                             fallback: nil, mix: mix).apps, [])
     }
 
+    func testALiveUpdateOnlyLetsGoOfAProcessAnotherTapTakes() {
+        let plan = MixTapPlan(apps: [.init(id: "browser", processes: []), .init(id: "music", processes: [7, 9])])
+        // 9 moves to the other app; 5 merely went unrecognised; 8 has ended.
+        XCTAssertEqual(TapRouting.retargeted([[5, 9], [7]], to: plan, alive: [5, 7, 9]), [[5], [7, 9]])
+        XCTAssertEqual(TapRouting.retargeted([[5], [7, 8]], to: plan, alive: [5, 7, 9]), [[5], [7, 9]])
+    }
+
+    func testAProcessKeepsWhatWasLearntAboutItWhenMacOSForgets() {
+        let url = URL(fileURLWithPath: "/Applications/Player.app")
+        let known = MixProcess(objectID: 1, pid: 10, bundleID: "player", ancestors: [3], isPlaying: true, name: "Player", bundleURL: url)
+        let blank = MixProcess(objectID: 1, pid: 10, bundleID: nil, ancestors: [], isPlaying: false).remembering(known)
+        XCTAssertEqual(groupMixProcesses([blank], apps: [], ownPID: 2).map(\.id), ["player"])
+        XCTAssertEqual(blank.ancestors, [3])
+        XCTAssertFalse(blank.isPlaying)
+        let other = MixProcess(objectID: 1, pid: 11, bundleID: nil, ancestors: [], isPlaying: false).remembering(known)
+        XCTAssertNil(other.bundleID)
+    }
+
     func testHoldEndsOnRenderedIOStopOrFixedDeadline() {
         let start = DispatchTime(uptimeNanoseconds: 10_000)
         let window = MixerHoldWindow(started: start)
