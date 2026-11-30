@@ -10,6 +10,7 @@ final class ClipboardController: ObservableObject {
     private var watcher: PasteboardWatcher?
     private var hotkeyToken: UInt32?
     private var panel: PickerPanel?
+    private var pasteTarget: NSRunningApplication?
     private(set) var active = false
 
     private var reloadingBackup = false
@@ -68,6 +69,8 @@ final class ClipboardController: ObservableObject {
     func togglePicker() {
         guard let store else { return }
         if let p = panel, p.isVisible { p.close(); return }
+        let front = NSWorkspace.shared.frontmostApplication
+        pasteTarget = front.flatMap { $0.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : $0 }
         let p = PickerPanel(store: store, controller: self)
         panel = p
         p.present()
@@ -81,10 +84,22 @@ final class ClipboardController: ObservableObject {
         let count = Paster.write(payload, imagesDir: store.imagesDir, plain: plain || settings.plainTextByDefault && payload.kind == .text)
         watcher?.ignore(changeCount: count)
         store.markUsed(item.id)
+        let target = pasteTarget
+        pasteTarget = nil
+        lastNotice = nil
         panel?.close()
         guard settings.autoPaste else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-            if case .copiedOnly(let why) = Paster.postPaste() { self?.lastNotice = why }
+            guard let self, self.active, self.settings.autoPaste else { return }
+            guard NSPasteboard.general.changeCount == count else { return }
+            guard let target, !target.isTerminated,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
+                self.lastNotice = "Copied to the clipboard. The destination changed, so nothing was pasted."
+                return
+            }
+            if case .copiedOnly(let why) = Paster.postPaste(to: target.processIdentifier) {
+                self.lastNotice = "Copied to the clipboard. " + why
+            }
         }
     }
 

@@ -5,6 +5,30 @@ import WhopperKit
 
 final class MixerRecipeTests: XCTestCase {
     @MainActor
+    func testMixerWritesSettleAndCannotOverwriteRestoredAudioSettings() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = JSONStore<AudioSettings>(url: dir.appendingPathComponent("audio.json"))
+        let audio = AudioModel(store: store)
+        let app = "com.example.music"
+
+        audio.settings.mix.set(app, volume: 0.7, muted: false, name: "Music")
+        audio.settings.mix.set(app, volume: 0.2, muted: true, name: "Music")
+        XCTAssertNil(store.load(default: AudioSettings()).mix.apps[app])
+        audio.flushMixerSettings()
+        XCTAssertEqual(store.load(default: AudioSettings()).mix.apps[app]?.volume, 0.2)
+
+        audio.settings.mix.set(app, volume: 0.8, muted: false, name: "Music")
+        var restored = AudioSettings()
+        restored.mix.set(app, volume: 0.3, muted: true, name: "Music")
+        XCTAssertTrue(store.save(restored))
+        audio.reloadAfterBackup(preservePermission: false)
+        try await Task.sleep(for: .milliseconds(360))
+        XCTAssertEqual(store.load(default: AudioSettings()), restored)
+        XCTAssertEqual(audio.settings, restored)
+    }
+
+    @MainActor
     func testAudioRecipeCapturesAppliesAndMarksChangesToTheMix() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

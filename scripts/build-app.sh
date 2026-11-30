@@ -11,6 +11,19 @@ cd "$(dirname "$0")/.."
 LOCAL_IDENTITY="Whopper Local Signing"
 VERSION="$(cat VERSION)"
 LABEL="${RELEASE_LABEL-beta 13}"
+CONFIG=release
+APP_NAME=Whoprrr
+BUNDLE_ID=gg.tico.whopper
+QA=false
+MIXER=true
+if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then
+  CONFIG=debug
+  APP_NAME="Whoprrr Beta QA"
+  BUNDLE_ID=gg.tico.whopper.qa.beta
+  LABEL="1.0 beta QA"
+  QA=true
+fi
+if [[ "${WHOPRRR_EQ_ONLY:-0}" == 1 ]]; then MIXER=false; fi
 BUILD="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN="${SIGN_IDENTITY-}"
 # Sparkle (automatic updates). The public EdDSA key is safe to commit; the private key lives only in the
@@ -21,9 +34,9 @@ if [[ -z "$SIGN" ]]; then
   if security find-identity -p codesigning 2>/dev/null | grep -q "$LOCAL_IDENTITY"; then SIGN="$LOCAL_IDENTITY"; else SIGN="-"; fi
 fi
 
-swift build -c release --product Whopper
-BIN="$(swift build -c release --show-bin-path)/Whopper"
-APP="build/Whoprrr.app"
+swift build -c "$CONFIG" --product Whopper
+BIN="$(swift build -c "$CONFIG" --show-bin-path)/Whopper"
+APP="build/$APP_NAME.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Whoprrr"
 # Sparkle.framework from the SwiftPM artifact, embedded with symlinks intact; the binary finds it via an rpath.
@@ -38,15 +51,17 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>gg.tico.whopper</string>
-  <key>CFBundleName</key><string>Whoprrr</string>
-  <key>CFBundleDisplayName</key><string>Whoprrr</string>
+  <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
+  <key>CFBundleName</key><string>${APP_NAME}</string>
+  <key>CFBundleDisplayName</key><string>${APP_NAME}</string>
   <key>CFBundleExecutable</key><string>Whoprrr</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${BUILD}</string>
   <key>WhoprrrReleaseLabel</key><string>${LABEL}</string>
+  <key>WhoprrrQA</key><${QA}/>
+  <key>WhoprrrMixerEnabled</key><${MIXER}/>
   <key>LSMinimumSystemVersion</key><string>14.2</string>
   <key>LSUIElement</key><true/>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
@@ -91,6 +106,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>SUScheduledCheckInterval</key><integer>86400</integer>
 </dict></plist>
 PLIST
+
+if [[ "$QA" == true ]]; then
+  # A side-by-side QA app must not claim production files, links, or updates.
+  for key in CFBundleURLTypes CFBundleDocumentTypes UTExportedTypeDeclarations SUFeedURL SUPublicEDKey SUEnableAutomaticChecks SUScheduledCheckInterval; do
+    /usr/libexec/PlistBuddy -c "Delete :$key" "$APP/Contents/Info.plist"
+  done
+fi
 
 # Virtual microphone driver, embedded so the app can install it on request.
 ./Driver/build-driver.sh >/dev/null

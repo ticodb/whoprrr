@@ -99,14 +99,14 @@ public enum Paster {
         return pb.changeCount
     }
 
-    /// Sends Cmd-V to whatever app is in front. Needs Accessibility; without it the item stays on the pasteboard.
-    public static func postPaste() -> Result {
-        guard AXIsProcessTrusted() else { return .copiedOnly(reason: "Grant Accessibility to paste automatically") }
+    /// Sends Cmd-V to the verified target. Needs Accessibility; without it the item stays on the pasteboard.
+    public static func postPaste(to pid: pid_t) -> Result {
+        guard AXIsProcessTrusted() else { return .copiedOnly(reason: "Grant Accessibility to paste automatically.") }
         let src = CGEventSource(stateID: .combinedSessionState)
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: src, virtualKey: 9, keyDown: down)   // V
             e?.flags = .maskCommand
-            e?.post(tap: .cghidEventTap)
+            e?.postToPid(pid)
         }
         return .pasted
     }

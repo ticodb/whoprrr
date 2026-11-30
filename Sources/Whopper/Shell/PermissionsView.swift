@@ -52,7 +52,8 @@ struct PermissionsView: View {
             VStack(alignment: .trailing, spacing: 2) {
                 if failed != nil { StatusChip(text: TasteResult.notWorking.title, tone: .bad) }
                 else if !parked.isEmpty { StatusChip(text: TasteResult.parked.title, tone: .warn) }
-                else if checked && (status == .granted || status == .unknown) { StatusChip(text: TasteResult.works.title, tone: .good) }
+                else if checked && (status == .granted || status == .unknown) { StatusChip(text: "Checked", tone: .good) }
+                else if status == .granted && !users.isEmpty { StatusChip(text: "Allowed", tone: .neutral) }
                 if !users.isEmpty, p != .camera {
                     let resuming = setup.permissionFlow?.permission == p && setup.permissionFlow?.stage != .ready
                     let repair = status == .granted || failed != nil || !parked.isEmpty
@@ -62,6 +63,7 @@ struct PermissionsView: View {
                         else { setup.guideGrant(p) }
                         refreshSoon()
                     }.buttonStyle(.brand).disabled(setup.working)
+                        .accessibilityLabel((resuming ? "Resume " : repair ? "Repair " : "Set up ") + p.title)
                 }
 
             }

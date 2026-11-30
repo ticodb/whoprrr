@@ -103,6 +103,7 @@ struct SetupView: View {
             }
             HStack {
                 Button(setup.working ? "Looking…" : "Scan my setup") { Task { await setup.scanGear() } }.buttonStyle(.brand)
+                Button("Start with Windows") { setup.startWithWindows() }.buttonStyle(.brandQuiet)
                 Button("Set up by hand") { setup.setUpByHand() }.buttonStyle(.brandPlain)
             }.disabled(setup.working)
         }
@@ -226,11 +227,14 @@ struct SetupView: View {
     }
 
     @ViewBuilder private var orderUp: some View {
-        PanelHeader("Order up", symbol: "fork.knife", subtitle: "\(setup.progress.recipeName ?? "Your recipe") is on, and Whoprrr lives in the menu bar")
+        PanelHeader("Your setup is ready", symbol: "fork.knife", subtitle: setup.progress.recipeName.map { "\($0) is active. Find Whoprrr in the menu bar." } ?? "Find your enabled features in the menu bar.")
         BrandCard {
             ForEach(Feature.allCases.filter(setup.activeTargets.contains)) { feature in
                 let paused = setup.progress.parked[feature] != nil
-                setupRow(feature.shortTitle, detail: nil, chip: paused ? "Paused" : "On", tone: paused ? .warn : .good)
+                let checked = setup.progress.findings[feature]?.result == .works
+                setupRow(feature.shortTitle, detail: paused ? "Resume setup for this feature from the menu bar." : nil,
+                         chip: paused ? "Needs setup" : checked ? "Checked" : "Enabled",
+                         tone: paused ? .warn : checked ? .good : .neutral)
             }
         }
         if !setup.parkedFeatures.isEmpty {

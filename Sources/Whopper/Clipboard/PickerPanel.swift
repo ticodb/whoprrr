@@ -50,45 +50,67 @@ final class PickerPanel: NSPanel {
 final class PickerModel: ObservableObject {
     private let store: ClipStore
     private unowned let controller: ClipboardController
-    @Published var query = "" { didSet { if query != oldValue { reload() } } }
+    @Published var query = "" { didSet { if query != oldValue { reload(debounce: true) } } }
     @Published var filter: ClipListFilter = .all { didSet { if filter != oldValue { reload() } } }
     @Published private(set) var items: [ClipItem] = []
+    @Published private(set) var isSearching = false
+    private var search: Task<Void, Never>?
     @Published var selected: Int64?
 
     init(store: ClipStore, controller: ClipboardController) { self.store = store; self.controller = controller }
 
-    func reload() {
-        items = store.list(filter: filter, query: query, limit: 300)
-        if let s = selected, items.contains(where: { $0.id == s }) { return }
-        selected = items.first?.id
+    func reload(debounce: Bool = false, selectionIndex: Int? = nil) {
+        search?.cancel()
+        isSearching = true
+        let (store, filter, query) = (self.store, self.filter, self.query)
+        search = Task { [weak self] in
+            if debounce {
+                do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
+            }
+            let results = await Task.detached(priority: .userInitiated) {
+                store.list(filter: filter, query: query, limit: 300)
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            self.items = results
+            self.isSearching = false
+            if let selectionIndex {
+                self.selected = results.isEmpty ? nil : results[min(selectionIndex, results.count - 1)].id
+            } else if !results.contains(where: { $0.id == self.selected }) {
+                self.selected = results.first?.id
+            }
+        }
     }
 
-    var selectedItem: ClipItem? { items.first { $0.id == selected } }
+    var selectedItem: ClipItem? { isSearching ? nil : items.first { $0.id == selected } }
 
     func move(_ delta: Int) {
-        guard !items.isEmpty else { return }
+        guard !isSearching, !items.isEmpty else { return }
         let i = items.firstIndex { $0.id == selected } ?? 0
         selected = items[min(max(i + delta, 0), items.count - 1)].id
     }
 
-    func choose(_ item: ClipItem, plain: Bool = false) { controller.choose(item, plain: plain) }
+    func choose(_ item: ClipItem, plain: Bool = false) {
+        guard !isSearching else { return }
+        controller.choose(item, plain: plain)
+    }
 
     func togglePin(_ item: ClipItem) { store.setPinned(item.id, !item.pinned); reload() }
     func delete(_ item: ClipItem) {
         let i = items.firstIndex { $0.id == item.id } ?? 0
-        store.delete(item.id); reload()
-        if !items.isEmpty { selected = items[min(i, items.count - 1)].id }
+        store.delete(item.id)
+        reload(selectionIndex: i)
     }
 
     /// Returns true when the key was consumed.
     func handle(_ e: NSEvent) -> Bool {
         let cmd = e.modifierFlags.contains(.command), shift = e.modifierFlags.contains(.shift)
+        let option = e.modifierFlags.contains(.option)
         switch e.keyCode {
         case 126: move(-1); return true                                    // up
         case 125: move(1); return true                                     // down
         case 36, 76: if let s = selectedItem { choose(s, plain: shift) }; return true   // return
         case 53: NSApp.keyWindow?.close(); return true                     // esc
-        case 48: cycleFilter(shift ? -1 : 1); return true                  // tab
+        case 48 where option: cycleFilter(shift ? -1 : 1); return true     // option-tab
         case 51 where cmd: if let s = selectedItem { delete(s) }; return true   // cmd-delete
         default: break
         }

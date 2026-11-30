@@ -17,16 +17,10 @@ struct CookinLabel: View {
     }
 }
 
-/// A small pulse (still, when the Mac is set to reduce motion).
 struct CookinIndicator: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var on = false
     var body: some View {
         Circle().fill(Brand.violetBright).frame(width: 9, height: 9)
-            .opacity(on ? 1 : 0.4).scaleEffect(on ? 1 : 0.75)
-            .onAppear {
-                if reduceMotion { on = true } else { withAnimation(.easeInOut(duration: 0.6).repeatForever(autoreverses: true)) { on = true } }
-            }
+            .accessibilityHidden(true)
     }
 }
 
@@ -182,7 +176,9 @@ struct RecipeChangesPopover: View {
                         Text("Saved to \(active.name)")
                             .font(Brand.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
                     }
-                    Text("Changed since you opened the window")
+                    Text(bar.editedSections.contains { active.sections[$0.recipePart] == nil }
+                         ? "Some edits are live outside this recipe. Review where each change is kept."
+                         : "Changes to \(active.name)")
                         .font(Brand.caption).foregroundStyle(.secondary)
                 }
                 rows(active)

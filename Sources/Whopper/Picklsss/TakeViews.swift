@@ -170,7 +170,7 @@ private struct ReviewStep: View {
                 Text(s.replacesYourChanges ? "It replaces your copy, including your changes. Yours is kept as the earlier version." : "It replaces your copy. Yours is kept as the earlier version.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                PanelHeader("What will change", symbol: "list.bullet.rectangle", subtitle: "Switch off anything you do not want. Nothing changes yet")
+                PanelHeader("What will change", symbol: "list.bullet.rectangle", subtitle: "Review the parts you want to add to your recipes")
             }
             if let plan = s.plan { GroupedLines(s: s, plan: plan, editable: true) }
             if s.showLock { LockCard(headline: s.isFile ? "Taking a setup from someone else" : "Taking a picklsss", detail: s.isFile ? "Shared setups, fitted to your gear." : "Each one is fitted to your gear before it touches your Mac.", onUnlocked: { s.unlocked() }) }

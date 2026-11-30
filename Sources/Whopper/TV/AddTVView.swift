@@ -267,7 +267,7 @@ struct AddTVView: View {
             VStack(alignment: .leading, spacing: 12) {
                 title
                 BrandCard {
-                    Text("Allow USB debugging?").font(Brand.headline)
+                    Text("Allow on your TV").font(Brand.headline)
                     Text("On the TV, select Always allow from this computer, then choose Allow.").font(Brand.body)
                     StatusChip(text: "Waiting for the TV", tone: .warn)
                     if time.date.timeIntervalSince(began) >= 30 {

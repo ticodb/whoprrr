@@ -159,17 +159,41 @@ final class AudioModel: ObservableObject {
         applySettings()
     }
 
+    private var pendingMixSave: Task<Void, Never>?
+    @Published private(set) var mixSaveFailed = false
+
     private func settingsChanged(from oldValue: AudioSettings) {
-        if !reloadingBackup { store.save(settings) }
         var previous = oldValue
         previous.mix = settings.mix
-        if previous == settings {
+        let mixOnly = previous == settings
+        if !reloadingBackup {
+            pendingMixSave?.cancel()
+            pendingMixSave = nil
+            if mixOnly {
+                pendingMixSave = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                    self?.flushMixerSettings()
+                }
+            } else {
+                mixSaveFailed = !store.save(settings)
+            }
+        }
+        if mixOnly {
             if audioActive, !testingEQ, !settings.mix.matchesLevels(of: oldValue.mix) {
                 applyEQ(settings.eq, mix: settings.mix)
             }
         } else {
             applySettings()
         }
+    }
+
+    @discardableResult
+    func flushMixerSettings() -> Bool {
+        guard pendingMixSave != nil || mixSaveFailed else { return true }
+        pendingMixSave?.cancel()
+        pendingMixSave = nil
+        mixSaveFailed = !store.save(settings)
+        return !mixSaveFailed
     }
 
     private func applySettings() {
@@ -225,7 +249,8 @@ final class AudioModel: ObservableObject {
         if s.enabled { watchForAudioGrant() } else { stopWatchingForAudioGrant() }
         eqRunning = true
         let engine = eqEngine
-        engineControl.async { engine.apply(s, mix: mix) }
+        let enabledMix = AppInfo.mixerEnabled ? mix : MixSettings()
+        engineControl.async { engine.apply(s, mix: enabledMix) }
     }
 
     func stopEQ() {
@@ -282,6 +307,9 @@ final class AudioModel: ObservableObject {
 
     /// The output device whose EQ is being edited: the chosen target, else the current default output.
     func reloadAfterBackup(preservePermission: Bool) {
+        pendingMixSave?.cancel()
+        pendingMixSave = nil
+        mixSaveFailed = false
         reloadingBackup = true
         defer { reloadingBackup = false }
         var restored = store.load(default: AudioSettings())

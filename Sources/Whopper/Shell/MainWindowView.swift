@@ -34,7 +34,9 @@ struct MainWindowView: View {
     private var app: some View {
         HStack(spacing: 0) {
             if !inDrawer {
-                sidebar.frame(width: 232)
+                ScrollView { sidebar }
+                    .frame(width: 232)
+                    .background(Color.primary.opacity(0.035))
                 Divider()
             }
             VStack(spacing: 0) {
@@ -127,7 +129,6 @@ struct MainWindowView: View {
         }
         .padding(16)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(Color.primary.opacity(0.035))
     }
 
     @ViewBuilder private var overallStatus: some View {

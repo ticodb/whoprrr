@@ -1,4 +1,5 @@
 import SwiftUI
+import WhopperKit
 import AppKit
 
 /// Version, how to report a problem, the privacy promise and who made what Whoprrr stands on.
@@ -40,9 +41,12 @@ struct AboutView: View {
                         }
                         Button("Install Whoprrr \(newer)") { updates.checkForUpdates() }.buttonStyle(.brand).disabled(!updates.canCheck)
                     } else {
-                        HStack(spacing: 8) {
-                            StatusChip(text: "Up to date", tone: .good)
-                            Text("\(AppInfo.shortVersionLine) is the latest version Whoprrr knows of.").font(Brand.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        switch updates.status {
+                        case .unknown: Text("Check whether a newer version is available.").font(Brand.callout)
+                        case .checking: Text("Checking for updates…").font(Brand.callout)
+                        case .upToDate: StatusChip(text: "Up to date", tone: .good)
+                        case .failed: StatusChip(text: "Couldn’t check for updates", tone: .warn)
+                        case .available: Text("An update is available.").font(Brand.callout)
                         }
                         Button("Check now") { updates.checkForUpdates() }.buttonStyle(.brandQuiet).disabled(!updates.canCheck)
                     }
@@ -55,7 +59,7 @@ struct AboutView: View {
                     .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Report a problem") { DiagnosticsReport.copy(); copied = true; NSWorkspace.shared.open(AppInfo.issuesURL) }.buttonStyle(.brand)
-                    Button(copied ? "Copied" : "Copy diagnostics") { DiagnosticsReport.copy(); copied = true }.buttonStyle(.brandQuiet)
+                    Button(copied ? "Copied" : "Copy redacted diagnostics") { DiagnosticsReport.copy(); copied = true }.buttonStyle(.brandQuiet)
                     Button("Open data folder") { NSWorkspace.shared.open(Self.dataFolder) }.buttonStyle(.brandQuiet)
                 }
                 Text("“Report a problem” copies a short diagnostics summary (versions, permission states, counts: no device names, clipboard contents or rules) and opens the issue form. Paste it in.")
@@ -102,7 +106,7 @@ struct AboutView: View {
     }
 
     static var dataFolder: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Whopper", isDirectory: true)
+        JSONStore<Bool>.directory()
     }
 }
 

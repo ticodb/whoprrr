@@ -177,7 +177,7 @@ struct QuickView: View {
         return BrandCard {
             HStack { Text("Window").font(Brand.display(15, .semibold)); Spacer()
                 Button { Shared.openSection(.feature(.windows)) } label: { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)) }
-                    .buttonStyle(.plain).foregroundStyle(Brand.accentText).help("Open Windows settings") }
+                    .buttonStyle(.plain).foregroundStyle(Brand.accentText).accessibilityLabel("Open Windows settings").help("Open Windows settings") }
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: 6) {
                     ForEach(Array(row.enumerated()), id: \.element) { i, a in
@@ -186,6 +186,7 @@ struct QuickView: View {
                                 .background(Brand.tile, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                                 .foregroundStyle(Color.white)
                         }.buttonStyle(.plain)
+                            .accessibilityLabel("Run \(a.title) on the previous app")
                             .hoverTip(windows.shortcut(a).map { "\(a.title)  \($0.display)" } ?? a.title,
                                       anchor: i < 2 ? .topLeading : (i >= row.count - 2 && row.count > 4 ? .topTrailing : .top))
                     }
@@ -201,7 +202,7 @@ struct QuickView: View {
     private var outputRow: some View {
         let name = audio.defaultOutputUID.map(audio.name(for:)) ?? "No output"
         return QuickRow(symbol: "speaker.wave.2", title: name, value: eqValue, opens: .feature(.audio)) {
-            Toggle("", isOn: Binding(get: { audio.settings.eq.enabled }, set: { audio.settings.eq.enabled = $0 })).toggleStyle(.switch).labelsHidden()
+            Toggle("Equalizer", isOn: Binding(get: { audio.settings.eq.enabled }, set: { audio.settings.eq.enabled = $0 })).toggleStyle(.switch).labelsHidden()
         }
     }
     private var eqValue: String {
@@ -216,13 +217,13 @@ struct QuickView: View {
     private var inputRow: some View {
         let name = audio.defaultInputUID.map(audio.name(for:)) ?? "No input"
         return QuickRow(symbol: "mic", title: name, value: audio.settings.inputPin.enabled ? "Pinned as your input" : "Follows macOS", opens: .feature(features.isEnabled(.microphone) ? .microphone : .audio)) {
-            Toggle("", isOn: Binding(get: { audio.settings.inputPin.enabled }, set: { audio.settings.inputPin.enabled = $0 })).toggleStyle(.switch).labelsHidden()
+            Toggle("Always use this input", isOn: Binding(get: { audio.settings.inputPin.enabled }, set: { audio.settings.inputPin.enabled = $0 })).toggleStyle(.switch).labelsHidden()
         }
     }
 
     private var micRow: some View {
         QuickRow(symbol: "waveform", title: "Whoprrr Mic", value: micValue, opens: .feature(.microphone)) {
-            Toggle("", isOn: Binding(get: { audio.settings.mic.enabled }, set: { audio.enableMic($0) })).toggleStyle(.switch).labelsHidden()
+            Toggle("Process microphone through Whoprrr Mic", isOn: Binding(get: { audio.settings.mic.enabled }, set: { audio.enableMic($0) })).toggleStyle(.switch).labelsHidden()
         }
     }
     private var micValue: String {

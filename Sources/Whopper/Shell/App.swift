@@ -21,7 +21,6 @@ enum Shared {
     static let presets = PresetLibrary(recipes: recipes)
     private static let featuresSurface = FeaturesSurface(features)
     private static let displaySurface = DisplaySurface(model)
-    private static var gearTimer: Timer?
     private static var lastGear: [String] = []
     private static var window: NSWindow?
     private static let windowDelegate = MainWindowDelegate()
@@ -166,17 +165,25 @@ enum Shared {
         }
         saveBar.start(sections: SaveBarSurfaces.sections)
         PicklsssController.shared.start()
-        gearTimer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in
-            MainActor.assumeIsolated {
-                guard LicenseController.shared.isLicensed, SetupController.shared.canAutoSwitch else { return }
-                let now = Gear.current()
-                let ids = now.map(\.id).sorted()
-                guard ids != lastGear else { return }
-                lastGear = ids
-                // Ask only if the new recipe would replace an edited part the current recipe does not hold.
-                recipes.considerAutoSwitch(connected: now)
+        let setup = SetupController.shared
+        let hardware = Publishers.Merge3(audio.$devices.map { _ in () },
+                                         model.registry.$displays.map { _ in () },
+                                         input.$logiDevices.map { _ in () })
+        let readiness = setup.objectWillChange
+            .merge(with: LicenseController.shared.$state.map { _ in () })
+        hardware.merge(with: readiness)
+            .debounce(for: .milliseconds(1100), scheduler: DispatchQueue.main)
+            .sink {
+                MainActor.assumeIsolated {
+                    guard LicenseController.shared.isLicensed, setup.canAutoSwitch else { return }
+                    let connected = Gear.current()
+                    let ids = connected.map(\.id).sorted()
+                    guard ids != lastGear else { return }
+                    lastGear = ids
+                    recipes.considerAutoSwitch(connected: connected)
+                }
             }
-        }
+            .store(in: &bag)
     }
 
     /// Coalesces synchronous changes and reads the resulting settings after their publishers finish.
@@ -272,6 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         guard !backupRecoveryFailed else { return }
         let didStart = ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1"
+        Shared.audio.flushMixerSettings()
         if didStart { Shared.audio.stopEQ() }
         Shared.saveBar.noteLeaving()
         Shared.backups.endEditingVisit()
@@ -375,8 +383,9 @@ struct QuickRoot: View {
             } else if nav.drawerPage != nil {
                 VStack(spacing: 0) {
                     HStack {
-                        Button { Shared.showWindow(page: nav.page) } label: { Label("Overview", systemImage: "chevron.left") }
+                        Button { nav.returnToOverview() } label: { Label("Back to drawer", systemImage: "chevron.left") }
                             .buttonStyle(.brandPlain)
+                            .keyboardShortcut(.cancelAction)
                         Spacer()
                         Menu("Sections") {
                             Button("Recipes") { Shared.openSection(.recipes) }
@@ -387,6 +396,8 @@ struct QuickRoot: View {
                             Button("Permissions") { Shared.openSection(.permissions) }
                             Button("About") { Shared.openSection(.about) }
                         }.menuStyle(.borderlessButton).fixedSize()
+                        Button("Open in main window") { Shared.showWindow(page: nav.drawerPage) }
+                            .buttonStyle(.brandQuiet).fixedSize()
                         RecipeSaveMark()
                     }
                     .padding(.horizontal, 20).padding(.vertical, 12)
@@ -416,6 +427,16 @@ struct QuickRoot: View {
 
 @main
 struct WhopperApp: App {
+    init() {
+        if AppInfo.isQA {
+            let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            let directory = support.appendingPathComponent("Whopper Beta QA", isDirectory: true)
+            setenv("WHOPPER_DATA_DIR", directory.path, 0)
+            // QA starts in review mode. Real system features require a deliberate launch with WHOPPER_NO_START=0.
+            setenv("WHOPPER_NO_START", "1", 0)
+        }
+    }
+
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     var body: some Scene {

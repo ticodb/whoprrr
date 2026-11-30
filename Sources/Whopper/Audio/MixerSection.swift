@@ -35,30 +35,48 @@ struct MixerSection: View {
             SectionLabel("Mixer")
             SectionControls("audio.mix")
             content
+            if model.mixSaveFailed {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Audio settings couldn’t be saved.").foregroundStyle(.orange)
+                    Button("Retry save") { model.flushMixerSettings() }.buttonStyle(.brandQuiet)
+                }.font(Brand.caption)
+            }
         }
+    }
+
+    private var captureIsActive: Bool {
+        if model.settings.eq.enabled, case .running(_, true) = model.eqState { return true }
+        return false
     }
 
     @ViewBuilder private var content: some View {
         if !model.settings.eq.enabled {
-            message("The mixer needs the equalizer switched on.")
-        } else if case .running(_, true) = model.eqState {
-            let rows = self.rows
-            if rows.isEmpty {
-                message("Nothing is making sound. Apps appear here when they play.")
-            } else {
-                BrandCard {
-                    VStack(spacing: 0) {
-                        ForEach(rows) { row in
-                            if row.id != rows.first?.id { Divider() }
-                            channel(row)
-                        }
-                    }
+            message("Equalizer is off. Changes here are saved for the next time it runs.")
+        } else if case .running = model.eqState, !captureIsActive {
+            message("Waiting for an audio signal. Saved levels are applied when capture is verified.")
+        } else if !captureIsActive {
+            message("Capture is unavailable. Apps may play at their macOS levels. Your mixer settings are kept.")
+        }
+        let channels = rows
+        let running = channels.filter { $0.app != nil }
+        let offline = channels.filter { $0.app == nil }
+        if channels.isEmpty, captureIsActive {
+            message("Apps appear here after they play sound.")
+        }
+        if !running.isEmpty { channelList(running) }
+        if !offline.isEmpty {
+            DisclosureRow("Saved apps not running") { channelList(offline) }
+        }
+    }
+
+    private func channelList(_ rows: [Row]) -> some View {
+        BrandCard {
+            VStack(spacing: 0) {
+                ForEach(rows) { row in
+                    if row.id != rows.first?.id { Divider() }
+                    channel(row)
                 }
             }
-        } else if case .running = model.eqState {
-            message("The mixer is waiting for the equalizer to hear sound.")
-        } else {
-            message("The mixer needs the equalizer to be running.")
         }
     }
 
@@ -82,7 +100,7 @@ struct MixerSection: View {
                     Text(row.name).font(Brand.caption.weight(.semibold))
                         .foregroundStyle(row.app == nil || muted ? .secondary : .primary).lineLimit(1)
                         .help(row.name)
-                    Text(row.status).font(Brand.caption2).foregroundStyle(.secondary)
+                    Text(row.app != nil && !captureIsActive ? "Saved level" : row.status).font(Brand.caption2).foregroundStyle(.secondary)
                 }.frame(minWidth: 104, idealWidth: 144, maxWidth: 144, alignment: .leading)
 
                 Slider(value: volume, in: 0...1, step: 0.01)
@@ -122,7 +140,7 @@ struct MixerSection: View {
                 }.frame(width: 22)
             }
             if model.mixFailures.contains(row.id), adjusted != nil {
-                Text("Could not apply this app’s volume setting. Audio may play at the macOS volume.")
+                Text("Saved level could not be applied. This app may play at its macOS volume.")
                     .font(Brand.caption2).foregroundStyle(.secondary).padding(.leading, 36)
             }
         }.padding(.vertical, 5)

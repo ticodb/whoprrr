@@ -68,13 +68,14 @@ struct WindowPanel: View {
         HStack(spacing: 6) {
             let on = m.inDrawer(a)
             Button { m.setInDrawer(a, !on) } label: { Image(systemName: on ? "star.fill" : "star").foregroundStyle(on ? Brand.accentText : Color.secondary) }
-                .buttonStyle(.plain).disabled(!on && m.drawerFull).hoverTip(on ? "Remove from the menu-bar drawer" : "Show in the menu-bar drawer")
+                .buttonStyle(.plain).disabled(!on && m.drawerFull)
+                .accessibilityLabel(on ? "Remove \(a.title) from the drawer" : "Add \(a.title) to the drawer").hoverTip(on ? "Remove from the menu-bar drawer" : "Show in the menu-bar drawer")
             Button { m.run(a) } label: { Text(a.title).frame(maxWidth: .infinity, alignment: .leading) }
-                .buttonStyle(.plain).help("Run on the front window")
+                .buttonStyle(.plain).accessibilityLabel("Run \(a.title)").help("Run on the front window")
             status(a)
             ShortcutRecorder(shortcut: m.shortcut(a)) { m.setShortcut(a, $0) }.frame(width: 104, height: 22)
             Button { m.reset(a) } label: { Image(systemName: "arrow.counterclockwise") }
-                .buttonStyle(.plain).opacity(m.isCustomised(a) ? 1 : 0.2).disabled(!m.isCustomised(a)).help("Reset to default")
+                .buttonStyle(.plain).opacity(m.isCustomised(a) ? 1 : 0.2).disabled(!m.isCustomised(a)).accessibilityLabel("Reset shortcut for \(a.title)").help("Reset to default")
         }
         .font(Brand.callout)
     }

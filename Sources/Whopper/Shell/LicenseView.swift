@@ -34,7 +34,7 @@ struct LicenseView: View {
                 Button("Open my order page", action: openOrderPage).buttonStyle(.brand)
                 Button("Type my key instead") { enteringKey = true }.buttonStyle(.brandPlain)
             }.disabled(license.busy)
-            Text("One key works on 3 Macs. Activation needs the internet once.")
+            Text("One key works on 3 Macs. An internet connection is needed to activate and renew.")
                 .font(Brand.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
     }
@@ -59,7 +59,7 @@ struct LicenseView: View {
                     .disabled(license.busy || key.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button("Open my order page", action: openOrderPage).buttonStyle(.brandPlain)
             }
-            Text("One key works on 3 Macs. Activation needs the internet once; after that Whoprrr works offline.")
+            Text("One key works on 3 Macs. You can work offline while this Mac’s activation is valid. Whoprrr needs a connection to renew it.")
                 .font(Brand.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { focused = true }

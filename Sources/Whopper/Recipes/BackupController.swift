@@ -151,7 +151,8 @@ final class BackupController: ObservableObject {
     }
 
     private func localBackup() throws -> WhopperBackup {
-        try Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
+        guard Shared.audio.flushMixerSettings() else { throw RestoreFailure.pendingEdits }
+        return try Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
     }
 
     static func finishPendingPoints() { pointQueue.sync {} }
@@ -371,6 +372,7 @@ final class BackupController: ObservableObject {
 
     private func capture(_ keyID: String) throws -> WhopperBackup {
         Shared.audio.syncPluginStates()
+        guard Shared.audio.flushMixerSettings() else { throw RestoreFailure.pendingEdits }
         Shared.saveBar.settingsDidChange()
         return try Self.files.capture(keyID: keyID, appVersion: AppInfo.version)
     }

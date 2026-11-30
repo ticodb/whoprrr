@@ -22,7 +22,7 @@ struct FeaturesHubView: View {
                         }
                         Spacer()
                         if f.isBuilt {
-                            Toggle("", isOn: Binding(get: { features.isEnabled(f) }, set: { features.setEnabled(f, $0) }))
+                            Toggle(f.title, isOn: Binding(get: { features.isEnabled(f) }, set: { features.setEnabled(f, $0) }))
                                 .toggleStyle(.switch).labelsHidden().controlSize(.regular)
                         } else {
                             StatusChip(text: "Planned")

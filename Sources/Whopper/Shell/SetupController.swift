@@ -202,6 +202,14 @@ final class SetupController: ObservableObject {
         refreshGrants()
     }
 
+    func startWithWindows() {
+        guard progress.step == .gear, !working else { return }
+        Shared.features.setEnabled([.windows])
+        progress.selected = [.windows]
+        progress.step = .permissions
+        refreshGrants()
+    }
+
     func setUpByHand() {
         Shared.features.setEnabled([])
         finishSetup(page: .features)

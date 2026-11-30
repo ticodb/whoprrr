@@ -11,7 +11,14 @@ struct AudioPanel: View {
             PanelHeader("Audio", symbol: "slider.vertical.3", subtitle: "Equalizer, effects, routing") {
                 ShareSectionButton(section: .audio)
             }
-            MixerSection()
+            if AppInfo.mixerEnabled {
+                MixerSection()
+            } else {
+                BrandCard {
+                    Label("This build includes the equalizer. Per-app mixer settings are kept for a later build.", systemImage: "info.circle")
+                        .font(Brand.caption).foregroundStyle(.secondary)
+                }
+            }
             eqSection
             if m.settings.eq.enabled {
                 Divider()
@@ -160,7 +167,7 @@ struct EQBandsView: View {
                     VStack(spacing: 2) {
                         Text(String(format: "%+.0f", profile.bands[i].gainDB)).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary)
                         VSlider(value: Binding(get: { profile.bands[i].gainDB }, set: { profile.bands[i].gainDB = $0 }), range: -12...12)
-                        Text(label(profile.bands[i].freq)).font(.system(size: 9)).foregroundStyle(.secondary)
+                        Text(label(profile.bands[i].freq)).font(Brand.caption2).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity)
                 }
             }

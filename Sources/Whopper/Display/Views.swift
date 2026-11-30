@@ -10,8 +10,9 @@ struct DisplayPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
+            Text(m.status).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             SectionControls("display", share: .display)
-            Picker("", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
+            Picker("Display section", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden()
             Group {
                 switch tab {
@@ -21,11 +22,6 @@ struct DisplayPanel: View {
                 case .learn: LearnTab()
                 case .diagnostics: DiagnosticsTab()
                 }
-            }
-            Divider()
-            HStack(alignment: .top) {
-                Text(m.status).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Spacer()
             }
         }
     }

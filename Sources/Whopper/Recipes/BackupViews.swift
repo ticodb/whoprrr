@@ -34,7 +34,8 @@ struct BackupReviewSheet: View {
                         } else {
                             Text("The current recipes, saved copies and app settings on this Mac.")
                         }
-                        Text("Whoprrr keeps a copy before restoring.")
+                        Text("Clipboard history, your license, and macOS permissions are left as they are.")
+                        Text("Whoprrr keeps your current settings under Restore Points so you can put them back.")
                     }
                     .font(Brand.caption).foregroundStyle(.secondary)
                 } else {

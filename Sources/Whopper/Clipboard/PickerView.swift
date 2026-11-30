@@ -11,12 +11,16 @@ struct PickerView: View {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search clipboard", text: $model.query).textFieldStyle(.plain).font(Brand.title3).focused($focused)
-                Picker("", selection: $model.filter) { ForEach(ClipListFilter.allCases) { Text($0.rawValue).tag($0) } }
+                Picker("Clipboard filter", selection: $model.filter) { ForEach(ClipListFilter.allCases) { Text($0.rawValue).tag($0) } }
                     .pickerStyle(.segmented).labelsHidden().frame(width: 270)
             }
             .padding(12)
             Divider()
-            if model.items.isEmpty {
+            if model.isSearching {
+                Spacer()
+                ProgressView("Finding clips…").controlSize(.small)
+                Spacer()
+            } else if model.items.isEmpty {
                 Spacer()
                 Text(model.query.isEmpty ? "Nothing copied yet" : "No matches").foregroundStyle(.secondary)
                 Spacer()
@@ -38,7 +42,7 @@ struct PickerView: View {
             }
             Divider()
             HStack(spacing: 14) {
-                hint("↩", "paste"); hint("⇧↩", "plain text"); hint("⌘P", "pin"); hint("⌘⌫", "delete"); hint("⇥", "filter"); hint("⌘1–9", "quick")
+                hint("↩", "paste"); hint("⇧↩", "plain text"); hint("⌘P", "pin"); hint("⌘⌫", "delete"); hint("⌥⇥", "filter"); hint("⌘1–9", "quick")
                 Spacer()
             }
             .font(Brand.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 7)

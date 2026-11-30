@@ -13,7 +13,7 @@ struct InputPanel: View {
     var body: some View {
         Group {
             if isMainWindow, let r = c.ruleToEdit {
-                RuleEditor(rule: r, onSave: { c.save($0); c.ruleToEdit = nil }, onCancel: { c.ruleToEdit = nil })
+                RuleEditor(rule: r, existing: c.settings.rules, onSave: { c.save($0); c.ruleToEdit = nil }, onCancel: { c.ruleToEdit = nil })
             } else { list }
         }
         .onDisappear {
@@ -29,7 +29,7 @@ struct InputPanel: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Keys and mouse", symbol: "keyboard", subtitle: "Remap, transform, layer") {
-                Toggle("", isOn: Binding(get: { c.settings.enabled }, set: { c.settings.enabled = $0 })).toggleStyle(.switch).labelsHidden().controlSize(.regular)
+                Toggle("Remap keys and mouse", isOn: Binding(get: { c.settings.enabled }, set: { c.settings.enabled = $0 })).toggleStyle(.switch).labelsHidden().controlSize(.regular)
             }
             SectionControls("input", share: .keys)
             statusBanner
@@ -321,6 +321,7 @@ struct KeyboardsSeen: View {
 
 struct RuleEditor: View {
     @State var rule: Rule
+    let existing: [Rule]
     var onSave: (Rule) -> Void
     var onCancel: () -> Void
     @State private var dual: Bool
@@ -328,7 +329,8 @@ struct RuleEditor: View {
     @State private var learningKeyboard = false
     @State private var kbMonitor: Any?
 
-    init(rule: Rule, onSave: @escaping (Rule) -> Void, onCancel: @escaping () -> Void) {
+    init(rule: Rule, existing: [Rule], onSave: @escaping (Rule) -> Void, onCancel: @escaping () -> Void) {
+        self.existing = existing
         _rule = State(initialValue: rule); self.onSave = onSave; self.onCancel = onCancel
         _dual = State(initialValue: rule.hold != nil); _holdOut = State(initialValue: rule.hold ?? .modifiers(.control))
     }
@@ -344,6 +346,10 @@ struct RuleEditor: View {
                 if case .mouse(let b) = rule.trigger, b < 2 { Text("Left and right click cannot be remapped.").font(Brand.caption2).foregroundStyle(.red) }
                 if case .logi = rule.trigger { Text("A Logitech button: Whoprrr takes it over only while this rule is on.").font(Brand.caption2).foregroundStyle(.secondary) }
                 Toggle("Also when extra modifiers are held", isOn: $rule.allowExtraModifiers).font(Brand.caption)
+                if let conflict {
+                    Text("Same trigger and scope as \(conflict.name.isEmpty ? "another enabled rule" : "“\(conflict.name)”"). The first matching rule runs.")
+                        .font(Brand.caption).foregroundStyle(.orange)
+                }
             }
 
             BrandCard {
@@ -384,7 +390,7 @@ struct RuleEditor: View {
 
             BrandCard {
                 SectionLabel("Where")
-                Picker("", selection: $rule.scope.mode) {
+                Picker("Apps for this rule", selection: $rule.scope.mode) {
                     Text("Everywhere").tag(Scope.Mode.everywhere); Text("Only in…").tag(Scope.Mode.only); Text("Everywhere except…").tag(Scope.Mode.except)
                 }.pickerStyle(.segmented).labelsHidden()
                 if rule.scope.mode != .everywhere {
@@ -407,12 +413,22 @@ struct RuleEditor: View {
         .onDisappear(perform: stopLearning)
     }
 
+    private var conflict: Rule? {
+        guard rule.enabled else { return nil }
+        return existing.first { other in
+            other.id != rule.id && other.enabled && other.trigger == rule.trigger
+                && other.requiredMods == rule.requiredMods && other.scope.mode == rule.scope.mode
+                && Set(other.scope.bundleIDs) == Set(rule.scope.bundleIDs) && other.layer == rule.layer
+                && Set(other.layouts) == Set(rule.layouts) && Set(other.keyboardTypes) == Set(rule.keyboardTypes)
+        }
+    }
+
     private func noteKeyboard(_ type: Int) { /* offered through "Learn a specific keyboard" so a plain key press never changes the filter */ }
 
     private func startLearning() {
         learningKeyboard = true
         kbMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { e in
-            if let t = e.cgEvent?.getIntegerValueField(.keyboardEventKeyboardType), !rule.keyboardTypes.contains(Int(t)) { rule.keyboardTypes.append(Int(t)) }
+            if e.keyCode != 53, let t = e.cgEvent?.getIntegerValueField(.keyboardEventKeyboardType), !rule.keyboardTypes.contains(Int(t)) { rule.keyboardTypes.append(Int(t)) }
             stopLearning(); return nil
         }
     }

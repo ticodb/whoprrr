@@ -16,6 +16,13 @@ enum DiagnosticsReport {
         let checker = LivePermissionChecker()
         let perms = Permission.allCases.map { "\($0.title): \(label(checker.status($0)))" }
         let a = Shared.audio
+        let audioState: String
+        switch a.eqState {
+        case .off: audioState = "off"
+        case .running(_, let muted): audioState = muted ? "capturing" : "waiting for signal"
+        case .unavailable: audioState = "unavailable"
+        case .failed: audioState = "failed"
+        }
         let features = Shared.features.enabledInOrder.map(\.rawValue).joined(separator: ", ")
         let transports = Dictionary(grouping: a.devices.filter { !$0.isWhopperInternal }, by: { $0.transport.rawValue }).mapValues(\.count)
             .sorted { $0.key < $1.key }.map { "\($0.key)×\($0.value)" }.joined(separator: " ")
@@ -28,7 +35,7 @@ enum DiagnosticsReport {
         External displays: \(Shared.model.displays.filter { !$0.isBuiltIn }.count)
         Logitech devices: \(Shared.input.logiDevices.count)
         Key rules: \(Shared.input.settings.rules.count) · remap status: \(Shared.input.status)
-        System sound chain: \(a.eqState) · plugins mic/output: \(a.settings.mic.plugins.count)/\(a.settings.eq.plugins.count)
+        System sound chain: \(audioState) · plugins mic/output: \(a.settings.mic.plugins.count)/\(a.settings.eq.plugins.count)
         Recipes: \(Shared.recipes.recipes.count)
         """
     }

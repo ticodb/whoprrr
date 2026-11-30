@@ -100,7 +100,7 @@ struct PluginRackView: View {
         let status = m.pluginStatus[slot.id]
         return BrandCard {
             HStack(spacing: 10) {
-                Toggle("", isOn: Binding(get: { slot.enabled }, set: { v in m.updatePlugin(slot.id, in: target) { $0.enabled = v } }))
+                Toggle("Enable \(slot.name)", isOn: Binding(get: { slot.enabled }, set: { v in m.updatePlugin(slot.id, in: target) { $0.enabled = v } }))
                     .toggleStyle(.switch).labelsHidden().controlSize(.small)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(slot.name).font(Brand.display(15, .semibold)).lineLimit(1)
@@ -116,14 +116,14 @@ struct PluginRackView: View {
                 }
                 Spacer(minLength: 4)
                 Button { m.openPluginEditor(slot.id, in: target) } label: { Image(systemName: "slider.horizontal.3") }
-                    .buttonStyle(.plain).help("Open the plugin’s window").disabled(status != .ready)
-                Button { m.movePlugin(slot.id, in: target, by: -1) } label: { Image(systemName: "chevron.up") }.buttonStyle(.plain).disabled(index == 0)
-                Button { m.movePlugin(slot.id, in: target, by: 1) } label: { Image(systemName: "chevron.down") }.buttonStyle(.plain).disabled(index == count - 1)
+                    .buttonStyle(.plain).accessibilityLabel("Open \(slot.name) controls").help("Open the plugin’s window").disabled(status != .ready)
+                Button { m.movePlugin(slot.id, in: target, by: -1) } label: { Image(systemName: "chevron.up") }.buttonStyle(.plain).accessibilityLabel("Move \(slot.name) up").disabled(index == 0)
+                Button { m.movePlugin(slot.id, in: target, by: 1) } label: { Image(systemName: "chevron.down") }.buttonStyle(.plain).accessibilityLabel("Move \(slot.name) down").disabled(index == count - 1)
                 Menu {
                     Toggle("Run inside Whoprrr", isOn: Binding(get: { slot.inProcess }, set: { v in m.updatePlugin(slot.id, in: target) { $0.inProcess = v } }))
                     Divider()
                     Button("Remove", role: .destructive) { m.removePlugin(slot.id, from: target) }
-                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize()
+                } label: { Image(systemName: "ellipsis.circle") }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("\(slot.name) options")
             }
             if case .failed(let why)? = status {
                 Text(why).font(Brand.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

@@ -16,11 +16,13 @@ struct MicPanel: View {
                 .disabled(!m.micLoaded)
             engineStatus
             if m.settings.mic.enabled {
-                Picker("Source", selection: Binding(get: { m.settings.mic.sourceUID ?? "" }, set: { m.settings.mic.sourceUID = $0.isEmpty ? nil : $0 })) {
+                Picker("Microphone source", selection: Binding(get: { m.settings.mic.sourceUID ?? "" }, set: { m.settings.mic.sourceUID = $0.isEmpty ? nil : $0 })) {
                     Text("Choose…").tag("")
                     ForEach(m.inputDevices) { Text($0.name).tag($0.uid) }
                 }
                 meter
+                Label("Choose Whoprrr Mic in your call or recording app to use the processed input.", systemImage: "arrow.turn.down.right")
+                    .font(Brand.caption).foregroundStyle(.secondary)
                 slider("Gain", Binding(get: { m.settings.mic.gainDB }, set: { m.settings.mic.gainDB = $0 }), -12...24, "dB")
                 HStack {
                     Toggle("Cut rumble below", isOn: Binding(get: { m.settings.mic.highPassEnabled }, set: { m.settings.mic.highPassEnabled = $0 }))
@@ -37,8 +39,6 @@ struct MicPanel: View {
                         EQBandsView(profile: Binding(get: { m.settings.mic.eq }, set: { var n = $0; n.enabled = m.settings.mic.eq.enabled; m.settings.mic.eq = n }))
                     }
                 }
-                Text("While this is on, Whoprrr keeps “Whoprrr Mic” as the system input, so every app gets the processed sound. Apps that ask which mic to use: pick Whoprrr Mic. If the engine stops, the input falls back to the real mic.")
-                    .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
