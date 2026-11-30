@@ -101,7 +101,9 @@ private struct GrantGuideView: View {
                 showFinder: { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) },
                 playChime: setup.runAssistantAudioCheck, finish: setup.finishPermissionAssistant,
                 later: { setup.suspendPermissionAssistant() },
-                repair: { setup.retry(flow.permission, reset: true) }, restart: setup.restartForPermission, sizeDidChange: resize)
+                repair: { setup.retry(flow.permission, reset: true) }, restart: setup.restartForPermission,
+                recheck: { setup.pollPermissionAssistant(manualRecheck: true) },
+                appName: AppInfo.isQA ? "Whoprrr Beta QA" : AppInfo.name, sizeDidChange: resize)
         }
     }
 }
@@ -123,6 +125,8 @@ struct PermissionAssistantCard: View {
     var later: () -> Void = {}
     var repair: () -> Void = {}
     var restart: () -> Void = {}
+    var recheck: () -> Void = {}
+    var appName = "Whoprrr"
     var sizeDidChange: () -> Void = {}
     @State private var help = false
 
@@ -181,22 +185,24 @@ struct PermissionAssistantCard: View {
             if audioCheckRunning {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Listening for the test chime").font(Brand.caption).foregroundStyle(.secondary) }
                 Button("Play chime again", action: playChime).buttonStyle(.brandQuiet)
-            } else if isAudio, flow.stage == .checkAudio || state == .unknown {
+            } else if isAudio, flow.stage == .checkAudio || state == .unknown || state == .notDetermined {
                 StatusChip(text: state == .granted ? "Permission allowed" : "Ready to check audio", tone: state == .granted ? .good : .neutral)
                 Button("Play test chime", action: playChime).buttonStyle(.brand)
             } else {
                 StatusChip(text: needsRestart ? "Waiting for the restart" : "Waiting for your choice", tone: .warn)
             }
             if needsRestart {
-                Button("Restart Whoprrr", action: restart).buttonStyle(.brand)
+                Button("Restart \(appName)", action: restart).buttonStyle(.brand)
             } else if grant != .micDriver {
                 Button("Open \(grant.title) in System Settings", action: openSettings).buttonStyle(AssistantLinkStyle()).font(Brand.caption)
             }
             if grant == .accessibility || grant == .inputMonitoring {
-                DisclosureRow("Whoprrr isn’t listed?", isExpanded: $help) {
+                if !needsRestart { Button("Check access again", action: recheck).buttonStyle(.brandQuiet) }
+                DisclosureRow("App missing or switch already on?", isExpanded: $help) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Click + below the list in System Settings, choose this copy of Whoprrr, then click Add. If an old entry won’t work, remove it with − first.")
-                        Button("Show app in Finder", action: showFinder).buttonStyle(AssistantLinkStyle())
+                        Text("If macOS still reports no access, remove the old \(appName) entry with −, then add the exact copy shown in Finder with +. Turn its switch on.")
+                        Button("Show \(appName) in Finder", action: showFinder).buttonStyle(AssistantLinkStyle())
+                        if !needsRestart { Button("Quit and reopen \(appName)", action: restart).buttonStyle(AssistantLinkStyle()) }
                         if canRepair { Button("Try repairing this permission", action: repair).buttonStyle(AssistantLinkStyle()) }
                     }.font(Brand.caption).foregroundStyle(.secondary).padding(.top, 8)
                 }.font(Brand.caption).padding(.top, 10)
@@ -255,8 +261,8 @@ struct PermissionAssistantCard: View {
         case .waiting:
             if needsRestart { return "Choose Quit & Reopen if macOS asks, or restart here. Whoprrr will come back to this guide." }
             switch grant {
-            case .accessibility: return "Turn on this copy of Whoprrr in Accessibility. macOS may ask for Touch ID or your Mac password."
-            case .inputMonitoring: return "Turn on this copy of Whoprrr in Input Monitoring. If macOS asks, choose Quit & Reopen. We’ll pick up right here."
+            case .accessibility: return "Turn on \(appName) in Accessibility. macOS may ask for Touch ID or your Mac password."
+            case .inputMonitoring: return "Turn on \(appName) in Input Monitoring. If macOS asks, choose Quit & Reopen. We’ll pick up right here."
             case .systemAudio: return state == .denied ? "The equalizer and mixer need access to process audio from other apps. Your settings are kept." : "Choose Allow when macOS asks. Then we’ll check the audio path with a short chime."
             case .paste: return "Choose Always Allow for Whoprrr. If the prompt didn’t appear, open the switch in System Settings."
             case .micDriver: return "Use your Mac password to install Whoprrr Mic. If it doesn’t appear, restart your Mac and resume here."

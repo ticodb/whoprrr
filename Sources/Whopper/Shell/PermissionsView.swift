@@ -6,7 +6,6 @@ import WhopperKit
 struct PermissionsView: View {
     @EnvironmentObject var features: FeatureStore
     @ObservedObject private var setup = SetupController.shared
-    private let checker: PermissionChecking = SetupPermissionChecker()
     @State private var statuses: [Permission: PermissionStatus] = [:]
 
     var body: some View {
@@ -15,8 +14,11 @@ struct PermissionsView: View {
             ForEach(listedPermissions) { p in
                 BrandCard { row(p) }
             }
-            Button("Run optional checks") { setup.showTaste() }.buttonStyle(.brandPlain)
-                .disabled(setup.checking || setup.working)
+            HStack {
+                Button("Check permissions again", action: refresh).buttonStyle(.brandQuiet)
+                Button("Run optional checks") { setup.showTaste() }.buttonStyle(.brandPlain)
+                    .disabled(setup.checking || setup.working)
+            }
             Text("Whoprrr asks only for what your installed features need. Each grant or repair starts with an explanation, then one step at a time.")
                 .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -89,6 +91,7 @@ struct PermissionsView: View {
     private func refreshSoon() { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { refresh() } }
 
     private func refresh() {
-        statuses = Dictionary(uniqueKeysWithValues: Permission.allCases.map { ($0, checker.status($0)) })
+        setup.refreshGrants()
+        statuses = setup.states
     }
 }

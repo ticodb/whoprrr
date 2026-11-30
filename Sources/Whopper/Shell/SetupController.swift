@@ -341,7 +341,7 @@ final class SetupController: ObservableObject {
 
     func playChime() { runAssistantAudioCheck() }
 
-    func pollPermissionAssistant() {
+    func pollPermissionAssistant(manualRecheck: Bool = false) {
         guard var flow = permissionFlow, !flow.suspended,
               flow.stage == .waiting || flow.stage == .checkAudio else { return }
         let grant = flow.permission
@@ -355,13 +355,28 @@ final class SetupController: ObservableObject {
                 return
             }
         } else {
+            let granted = isGranted(grant)
+            // A manual switch can be toggled off and on between polls. An explicit
+            // check accepts the current macOS result without requiring us to see it off.
             if waitingForSwitchOff == grant {
-                guard states[grant] != .granted else { return }
-                waitingForSwitchOff = nil
+                if states[grant] != .granted || (manualRecheck && granted) {
+                    waitingForSwitchOff = nil
+                } else {
+                    return
+                }
             }
-            guard isGranted(grant) else { return }
+            guard granted else {
+                if manualRecheck {
+                    note = needsPermissionRestart
+                        ? "macOS reports access is on. Restart this app to finish."
+                        : "macOS still hasn’t granted access to this copy. If its switch is already on, remove that entry and add the app shown in Finder."
+                }
+                return
+            }
         }
+        note = nil
         if progress.askingAgain == grant { progress.askingAgain = nil }
+        progress.resetAttempts.removeValue(forKey: grant)
         progress.renewedGrants.insert(grant)
         flow.finish()
         progress.permissionFlow = flow
@@ -392,7 +407,8 @@ final class SetupController: ObservableObject {
     }
 
     func restartForPermission() {
-        guard needsPermissionRestart, !working else { return }
+        guard !working, !audioCheckRunning, let flow = permissionFlow, flow.stage == .waiting,
+              flow.permission == .accessibility || flow.permission == .inputMonitoring else { return }
         Shared.saveBar.noteLeaving()
         // Ask Launch Services to reopen this same bundle after the process exits. The app
         // path is a positional argument, never shell source; no permission request is replayed.
