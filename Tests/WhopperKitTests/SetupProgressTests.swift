@@ -76,6 +76,37 @@ final class SetupProgressTests: XCTestCase {
         XCTAssertNil(progress.currentGrant(order: order, requirements: needs, targets: targets, isGranted: granted.contains))
     }
 
+    func testCompletedAudioCheckAdvancesRenewalWhenPreflightIsInconclusive() throws {
+        var progress = SetupProgress(step: .complete)
+        progress.renewal = [.audio, .remap]
+        progress.renewalStarted = true
+        progress.parked[.audio] = TasteFinding(.parked, grants: [.systemAudio], detail: "Waiting.")
+        progress.parked[.remap] = TasteFinding(.parked, grants: [.inputMonitoring], detail: "Waiting.")
+        let needs: [Feature: Set<Permission>] = [.audio: [.systemAudio], .remap: [.inputMonitoring]]
+
+        XCTAssertFalse(progress.hasGrant(.systemAudio, reported: .notDetermined))
+        var completed = PermissionFlow(.systemAudio)
+        completed.begin()
+        completed.wait()
+        completed.finish()
+        progress.permissionFlow = completed
+        progress.grantedByTest = [.systemAudio]
+        progress.renewedGrants = [.systemAudio]
+
+        // Resume from the same on-disk state as a guide that displayed “ready”.
+        progress = try JSONDecoder().decode(SetupProgress.self, from: JSONEncoder().encode(progress))
+        XCTAssertEqual(progress.permissionFlow?.stage, .ready)
+        XCTAssertTrue(progress.hasGrant(.systemAudio, reported: .unknown))
+        XCTAssertFalse(progress.hasGrant(.systemAudio, reported: .denied))
+        let snapshot = progress
+        let available: (Permission) -> Bool = { snapshot.hasGrant($0, reported: .notDetermined) }
+        XCTAssertEqual(progress.resumeRenewedFeatures(requirements: needs, isGranted: available), [.audio])
+        XCTAssertNil(progress.parked[.audio])
+        XCTAssertEqual(progress.renewal, [.remap])
+        XCTAssertEqual(progress.currentGrant(order: [.systemAudio, .inputMonitoring], requirements: needs,
+                                             targets: progress.renewal, isGranted: available), .inputMonitoring)
+    }
+
     func testStaleGrantIsAskedAgainUntilRenewed() {
         var progress = SetupProgress(step: .complete)
         progress.parked[.windows] = TasteFinding(.notWorking, grants: [.accessibility], detail: "")

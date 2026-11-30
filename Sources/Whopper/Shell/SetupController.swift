@@ -83,7 +83,8 @@ final class SetupController: ObservableObject {
 
     func isGranted(_ grant: Permission) -> Bool {
         if grant == .inputMonitoring && inputRestartRequested { return false }
-        return states[grant] == .granted || (states[grant] == .unknown && progress.grantedByTest.contains(grant))
+        guard let status = states[grant] else { return false }
+        return progress.hasGrant(grant, reported: status)
     }
 
     var parkedFeatures: [Feature] {
@@ -440,14 +441,8 @@ final class SetupController: ObservableObject {
     private func reconcileRenewedFeatures() {
         guard progress.step == .complete, progress.renewalStarted else { return }
         let needs = requirements(for: progress.renewal)
-        let snapshot = states
-        let proven = progress.grantedByTest
-        let waitingForRestart = inputRestartRequested
         var next = progress
-        let resumed = next.resumeRenewedFeatures(requirements: needs) { grant in
-            if grant == .inputMonitoring && waitingForRestart { return false }
-            return snapshot[grant] == .granted || (snapshot[grant] == .unknown && proven.contains(grant))
-        }
+        let resumed = next.resumeRenewedFeatures(requirements: needs, isGranted: isGranted)
         if !resumed.isEmpty || next.renewalStarted != progress.renewalStarted { progress = next }
         if next.renewal.isEmpty, !tasteStarted { renewalVisible = false }
     }

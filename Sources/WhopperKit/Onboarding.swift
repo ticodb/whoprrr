@@ -146,6 +146,14 @@ public struct SetupProgress: Codable, Sendable {
             && targets.contains { parked[$0]?.result == .notWorking && parked[$0]?.grants.contains(grant) == true }
     }
 
+    /// For System Audio Recording the private preflight may be inconclusive even
+    /// after a live test captured audio. A definite denial still takes precedence.
+    public func hasGrant(_ permission: Permission, reported status: PermissionStatus) -> Bool {
+        if status == .granted { return true }
+        guard grantedByTest.contains(permission) else { return false }
+        return status == .unknown || (permission == .systemAudio && status == .notDetermined)
+    }
+
     /// The next grant to ask for: one being asked again, else the first in order that is off (or stale) and whose
     /// features are not waiting on a skipped grant.
     public func currentGrant(order: [Permission], requirements: [Feature: Set<Permission>], targets: Set<Feature>,
