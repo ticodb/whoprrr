@@ -79,7 +79,7 @@ final class LicenseController: ObservableObject {
         let env = ProcessInfo.processInfo.environment
         if let s = env["WHOPRRR_SERVER"], let u = URL(string: s) { server = u }
         if let k = env["WHOPRRR_PASS_KEY"], !k.isEmpty { spki = k }
-        let developmentLaunch = AppInfo.isQA || env["WHOPPER_DEMO"] == "1"
+        let developmentLaunch = env["WHOPPER_DEMO"] == "1"
             || env["WHOPPER_NO_START"] == "1" || env["WHOPPER_RENDER_ICON"] != nil
         skip = env["WHOPPER_LICENSE"] == "skip" || (env["WHOPPER_LICENSE"] == nil && developmentLaunch)
         #endif

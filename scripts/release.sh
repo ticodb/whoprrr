@@ -7,15 +7,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export SIGN_IDENTITY="${SIGN_IDENTITY--}"
 VERSION="$(cat VERSION)"
-LABEL="${RELEASE_LABEL-beta 13}"
+LABEL="${RELEASE_LABEL-beta 14}"
 TAG="${VERSION}${LABEL:+-${LABEL// /}}"
 ./scripts/build-app.sh
+APP="${WHOPRRR_BUILD_DIR:-build}/Whoprrr.app"
 
 rm -rf dist; mkdir -p dist
-ditto -c -k --keepParent build/Whoprrr.app "dist/Whoprrr-${TAG}.zip"
+ditto -c -k --keepParent "$APP" "dist/Whoprrr-${TAG}.zip"
 
 STAGE="$(mktemp -d)"
-cp -R build/Whoprrr.app "$STAGE/"
+cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 cp docs/install.md "$STAGE/READ ME FIRST.md"
 hdiutil create -quiet -volname "Whoprrr ${TAG}" -srcfolder "$STAGE" -ov -format UDZO "dist/Whoprrr-${TAG}.dmg"

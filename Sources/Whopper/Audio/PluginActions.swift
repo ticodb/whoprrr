@@ -29,6 +29,18 @@ extension AudioModel {
         rack(t).openEditor(id) { [weak self] in Task { @MainActor in self?.syncPluginStates() } }
     }
 
+    func pluginControls(_ id: UUID, in target: PluginTarget) async -> PluginControls? {
+        await rack(target).controls(for: id)
+    }
+
+    func setPluginParameter(_ address: UInt64, value: Float, slot id: UUID, in target: PluginTarget) {
+        rack(target).setParameter(address, value: value, in: id)
+    }
+
+    func setPluginPreset(_ number: Int, slot id: UUID, in target: PluginTarget) {
+        rack(target).setFactoryPreset(number, in: id)
+    }
+
     /// Copies each loaded plugin's current state into its slot, so saving settings, a preset or a recipe keeps what you tweaked.
     func syncPluginStates() {
         for t in [PluginTarget.mic, .output] {

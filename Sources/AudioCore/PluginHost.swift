@@ -77,6 +77,30 @@ public enum PluginStatus: Equatable, Sendable {
     case loading, ready, failed(String)
 }
 
+public struct PluginParameter: Identifiable, Sendable {
+    public let id: UInt64
+    public let name: String
+    public let range: ClosedRange<Float>
+    public let value: Float
+    public let valueText: String
+    public let kind: Kind
+
+    public enum Kind: Sendable {
+        case toggle, choices([String]), slider(logarithmic: Bool)
+    }
+}
+
+public struct PluginControls: Sendable {
+    public struct Preset: Identifiable, Sendable {
+        public let id: Int
+        public let name: String
+    }
+
+    public let parameters: [PluginParameter]
+    public let presets: [Preset]
+    public let selectedPreset: Int?
+}
+
 /// A live plugin instance: an Audio Unit node, ready to be wired into the rack's engine.
 final class HostedPlugin {
     let slot: PluginSlot
@@ -266,6 +290,49 @@ public final class PluginRack: @unchecked Sendable {
 
     private func restore(_ data: Data, into au: AUAudioUnit) {
         if let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] { au.fullState = plist }
+    }
+
+    public func controls(for id: UUID) async -> PluginControls? {
+        await withCheckedContinuation { continuation in
+            queue.async { [self] in
+                guard let au = hosted[id]?.au else { continuation.resume(returning: nil); return }
+                let parameters = (au.parameterTree?.allParameters ?? []).compactMap { parameter -> PluginParameter? in
+                    let flags = parameter.flags
+                    let low = parameter.minValue, high = parameter.maxValue, value = parameter.value
+                    guard flags.contains(.flag_IsWritable), flags.contains(.flag_IsReadable),
+                          low.isFinite, high.isFinite, value.isFinite, low < high else { return nil }
+                    let kind: PluginParameter.Kind
+                    if parameter.unit == .boolean {
+                        kind = .toggle
+                    } else if parameter.unit == .indexed, let names = parameter.valueStrings,
+                              (2...64).contains(names.count), high - low == Float(names.count - 1) {
+                        kind = .choices(names)
+                    } else {
+                        kind = .slider(logarithmic: low > 0 && flags.contains(.flag_DisplayLogarithmic))
+                    }
+                    return PluginParameter(id: parameter.address, name: parameter.displayName, range: low...high,
+                                           value: value, valueText: parameter.string(fromValue: nil), kind: kind)
+                }
+                continuation.resume(returning: PluginControls(parameters: parameters,
+                    presets: (au.factoryPresets ?? []).map { .init(id: $0.number, name: $0.name) },
+                    selectedPreset: au.currentPreset?.number))
+            }
+        }
+    }
+
+    public func setParameter(_ address: UInt64, value: Float, in id: UUID) {
+        queue.async { [self] in
+            guard value.isFinite, let parameter = hosted[id]?.au.parameterTree?.parameter(withAddress: address),
+                  parameter.flags.contains(.flag_IsWritable), parameter.minValue <= parameter.maxValue else { return }
+            parameter.setValue(min(max(value, parameter.minValue), parameter.maxValue), originator: nil)
+        }
+    }
+
+    public func setFactoryPreset(_ number: Int, in id: UUID) {
+        queue.async { [self] in
+            guard let au = hosted[id]?.au, let preset = au.factoryPresets?.first(where: { $0.number == number }) else { return }
+            au.currentPreset = preset
+        }
     }
 
     // MARK: Editor windows

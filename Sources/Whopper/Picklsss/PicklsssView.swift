@@ -6,6 +6,8 @@ import WhopperKit
 struct PicklsssView: View {
     @ObservedObject private var c = PicklsssController.shared
     @EnvironmentObject var nav: WindowNav
+    @AppStorage("whoprrr.picklsssCabinet") private var showsCabinet = true
+    @State private var device: CabinetDevice?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -24,13 +26,18 @@ struct PicklsssView: View {
             await c.refreshNotices()
             if c.route == .shelf, c.take == nil { await c.loadShelf() }
         }
-        .onChange(of: c.tab) { _, _ in Task { await c.loadShelf() } }
+        .onChange(of: c.tab) { _, _ in device = nil; Task { await c.loadShelf() } }
+        .onChange(of: c.kind) { _, _ in device = nil }
+        .onChange(of: c.search) { _, _ in device = nil }
     }
 
     private var header: some View {
         PanelHeader("Picklsss", symbol: "books.vertical", subtitle: "Setups other people shared, fitted to your gear") {
             if c.route == .mine { Button("Back to the shelf") { c.route = .shelf; Task { await c.loadShelf() } }.buttonStyle(.brandQuiet) }
-            else { Button("My shared setups") { c.route = .mine; Task { await c.refreshMine() } }.buttonStyle(.brandQuiet) }
+            else {
+                Button("Open setup file") { c.chooseSetupFile() }.buttonStyle(.brandQuiet)
+                Button("My shared setups") { c.route = .mine; Task { await c.refreshMine() } }.buttonStyle(.brandQuiet)
+            }
         }
     }
 
@@ -68,12 +75,22 @@ struct PicklsssView: View {
             BrandCard { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking at the shelf…").font(Brand.subheadline).foregroundStyle(.secondary) } }
         } else {
             let r = c.ranked
-            if r.fitting.isEmpty && r.others.isEmpty && c.loadedOnce { emptyShelf }
-            ForEach(r.fitting) { card($0, dim: false) }
-            if !r.others.isEmpty {
-                SectionLabel("Made for other gear").padding(.top, 6)
-                Text("These fit nothing you have connected right now. They are still here to look at.").font(Brand.caption2).foregroundStyle(.secondary)
-                ForEach(r.others) { card($0, dim: true) }
+            let all = r.fitting + r.others
+            if all.isEmpty && c.loadedOnce {
+                emptyShelf
+            } else if !all.isEmpty {
+                Picker("Shelf layout", selection: $showsCabinet) {
+                    Text("By device").tag(true)
+                    Text("All setups").tag(false)
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 270)
+                if showsCabinet { cabinet(all) }
+                else {
+                    ForEach(r.fitting) { card($0, dim: false) }
+                    if !r.others.isEmpty {
+                        SectionLabel("Made for other gear").padding(.top, 6)
+                        ForEach(r.others) { card($0, dim: true) }
+                    }
+                }
             }
             if c.nextCursor != nil {
                 Button(c.loading ? "Loading" : "Show more") { Task { await c.loadMore() } }.buttonStyle(.brandQuiet).disabled(c.loading)
@@ -81,6 +98,43 @@ struct PicklsssView: View {
         }
         Text("Looking is free. Taking a picklsss puts someone else’s setup on your Mac, fitted to your gear; you review every change before anything happens, and one button puts everything back.")
             .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private func cabinet(_ cards: [ShelfRanking.Ranked]) -> some View {
+        let listed = cards.flatMap { setup in
+            let models = setup.card.displayGear.map(CabinetDevice.init).filter { !$0.model.isEmpty }
+            return Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }).values.map {
+                (device: $0, setup: setup)
+            }
+        }
+        let byDevice = Dictionary(grouping: listed, by: \.device.id)
+        let connected = Set(c.gear.map { CabinetDevice(SharedGear($0)).id })
+        let devices = byDevice.values.compactMap { $0.first?.device }.sorted { a, b in
+            let connectedA = connected.contains(a.id)
+            let connectedB = connected.contains(b.id)
+            if connectedA != connectedB { return connectedA }
+            let order = a.model.localizedStandardCompare(b.model)
+            return order == .orderedSame ? a.role < b.role : order == .orderedAscending
+        }
+        if let device {
+            Button { self.device = nil } label: { Label("All devices", systemImage: "chevron.left") }.buttonStyle(.brandQuiet)
+            SectionLabel(device.model)
+            Text("These setups list this device. Open one to see what fits your Mac.")
+                .font(Brand.caption).foregroundStyle(.secondary)
+            ForEach(byDevice[device.id, default: []].map(\.setup)) { card($0, dim: false) }
+        } else if devices.isEmpty {
+            Text("These setups are available without a device listing.").font(Brand.caption).foregroundStyle(.secondary)
+            ForEach(cards) { card($0, dim: false) }
+        } else {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: 10)], spacing: 10) {
+                ForEach(devices) { gear in
+                    let count = byDevice[gear.id, default: []].count
+                    CabinetTile(title: gear.model, detail: count == 1 ? "1 listed setup" : "\(count) listed setups",
+                                symbols: [CabinetDevice.symbol(for: gear.role)]) { device = gear }
+                        .accessibilityHint("Show setups that list this device")
+                }
+            }
+        }
     }
 
     private var kindPicker: some View {

@@ -78,6 +78,29 @@ enum DebugDriver {
             Shared.audio.setPreviewDevices(empty ? [mac, usb] : [bt, mac, usb], defaultInput: usb.uid)
             Shared.audio.setPinned(usb.uid)
             Shared.audio.settings.keepAlive = empty ? [:] : [usb.uid: KeepAliveSettings(enabled: true)]
+        case "preset-replace-sample":
+            guard env["WHOPPER_NO_START"] == "1" else { return }
+            let reuse = SectionReuse("audio.outputfx")
+            for name in ["Desk effects", "TV effects"] {
+                guard reuse.saveCopy(named: name, notes: "", in: Shared.presets) else { emit("could not seed \(name)"); return }
+            }
+            Shared.audio.settings.eq.enabled = true
+            Shared.audio.settings.eq.dynamics.compressor.enabled.toggle()
+            Shared.presentSheet(page: .feature(.audio)) { ReplaceSectionCopy(reuse: reuse) }
+            emit("preset replacement sheet opened with two saved copies")
+        case "effects-controls-sample":
+            guard env["WHOPPER_NO_START"] == "1",
+                  let info = PluginCatalog.effects().first(where: {
+                      $0.isApple && $0.name.localizedCaseInsensitiveContains("lowpass")
+                  }) else { return }
+            let slot = info.makeSlot()
+            Shared.audio.settings.eq.enabled = true
+            Shared.audio.settings.eq.plugins = [slot]
+            try? await Task.sleep(for: .milliseconds(150))
+            Shared.audio.eqEngine.rack.apply(slots: [slot], sampleRate: 48000)
+            Shared.showWindow(page: .feature(.audio))
+            _ = await waitUntil { Shared.audio.pluginStatus[slot.id] == .ready }
+            emit("Audio Unit fixture ready: \(Shared.audio.pluginStatus[slot.id] == .ready)")
         case "recipe-save-seed":
             Shared.nav.page = .feature(.windows)
             let parts = Set(s["parts"] as? [String] ?? ["windows"])

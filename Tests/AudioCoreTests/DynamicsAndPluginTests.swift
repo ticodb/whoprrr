@@ -64,6 +64,40 @@ final class DynamicsTests: XCTestCase {
 }
 
 final class PluginHostTests: XCTestCase {
+    func testWhoprrrControlsEditAndRestoreARealAudioUnitParameter() async throws {
+        guard let info = PluginCatalog.effects().first(where: {
+            $0.isApple && $0.name.localizedCaseInsensitiveContains("lowpass")
+        }) else { throw XCTSkip("Apple AULowpass is unavailable") }
+
+        func load(_ rack: PluginRack, _ slot: PluginSlot) async throws -> PluginControls {
+            rack.apply(slots: [slot], sampleRate: 48000)
+            for _ in 0..<100 {
+                if rack.status[slot.id] == .ready, let controls = await rack.controls(for: slot.id) {
+                    return controls
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            throw XCTSkip("Could not host AULowpass in this environment")
+        }
+
+        let rack = PluginRack()
+        var slot = info.makeSlot()
+        defer { rack.clear() }
+        let controls = try await load(rack, slot)
+        let cutoff = try XCTUnwrap(controls.parameters.first { $0.name.localizedCaseInsensitiveContains("cutoff") })
+        let next = cutoff.value < 4000 ? Float(5000) : Float(2000)
+        XCTAssertTrue(cutoff.range.contains(next))
+        rack.setParameter(cutoff.id, value: next, in: slot.id)
+        let edited = await rack.controls(for: slot.id)
+        XCTAssertEqual(try XCTUnwrap(edited?.parameters.first { $0.id == cutoff.id }).value, next, accuracy: 0.1)
+
+        slot.state = try XCTUnwrap(rack.captureStates()[slot.id])
+        let restored = PluginRack()
+        defer { restored.clear() }
+        let reloaded = try await load(restored, slot)
+        XCTAssertEqual(try XCTUnwrap(reloaded.parameters.first { $0.id == cutoff.id }).value, next, accuracy: 0.1)
+    }
+
     /// Hosts a real Apple limiter/compressor Audio Unit and checks it processes audio through the rack.
     func testRackRunsARealAudioUnit() throws {
         let catalog = PluginCatalog.effects()

@@ -108,7 +108,17 @@ final class MuteHold {
 }
 
 /// Owns the private taps and their single aggregate device. All HAL calls belong on the control thread.
-final class TapRouting {
+protocol EQRouting: AnyObject {
+    var aggregateID: AudioObjectID { get }
+    var appIDs: [String] { get }
+    var failedApps: Set<String> { get }
+    var streams: [WhoprrrTapStream] { get }
+    var inputBufferCount: UInt32 { get }
+    var kind: String { get }
+    func close(reason: String, trace: MixerTrace, gapStart: UInt64?)
+}
+
+final class TapRouting: EQRouting {
     private var taps: [ProcessTap] = []
     private(set) var aggregateID: AudioObjectID = 0
     private(set) var appIDs: [String] = []
@@ -227,7 +237,11 @@ extension HAL {
     }
 
     static func inputBufferChannels(_ id: AudioObjectID) -> [UInt32]? {
-        var address = address(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput)
+        bufferChannels(id, scope: kAudioObjectPropertyScopeInput)
+    }
+
+    static func bufferChannels(_ id: AudioObjectID, scope: AudioObjectPropertyScope) -> [UInt32]? {
+        var address = address(kAudioDevicePropertyStreamConfiguration, scope)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr else { return nil }
         if size == 0 { return [] }

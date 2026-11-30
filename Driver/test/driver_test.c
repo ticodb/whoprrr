@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <mach/mach_time.h>
 #include <unistd.h>
 
 static int failures = 0;
@@ -36,8 +37,94 @@ static OSStatus get(AudioObjectID o, AudioObjectPropertySelector sel, AudioObjec
 
 static int cfEq(CFStringRef s, const char* c) { CFStringRef t = CFStringCreateWithCString(NULL, c, kCFStringEncodingUTF8); int r = CFEqual(s, t); CFRelease(t); return r; }
 
+static OSStatus setGain(AudioObjectID device, Float32 gain) {
+    const void* key = CFSTR("test.whoprrr.player");
+    CFNumberRef level = CFNumberCreate(NULL, kCFNumberFloat32Type, &gain);
+    const void* value = level;
+    CFPropertyListRef table = CFDictionaryCreate(NULL, &key, &value, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    AudioObjectPropertyAddress address = { 'wsgn', kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    OSStatus status = I->SetPropertyData(drv, device, 0, &address, 0, NULL, sizeof table, &table);
+    CFRelease(table);
+    CFRelease(level);
+    return status;
+}
+
+static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID output) {
+    AudioServerPlugInCustomPropertyInfo custom;
+    OSStatus status = get(device, kAudioObjectPropertyCustomPropertyInfoList, kAudioObjectPropertyScopeGlobal,
+                          0, NULL, &custom, sizeof custom, NULL);
+    CHECK(status == noErr && custom.mSelector == 'wsgn' &&
+          custom.mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
+          "registers the gain table for HAL property-list transport");
+    CHECK(setGain(device, 0.25) == noErr, "saved gains can be armed before any player joins");
+    CHECK(setGain(device, 2) != noErr, "rejects out-of-range settings");
+
+    AudioServerPlugInClientInfo app = { .mClientID = 10, .mBundleID = CFSTR("test.whoprrr.player") };
+    AudioServerPlugInClientInfo other = { .mClientID = 11 };
+    I->AddDeviceClient(drv, device, &app);
+    I->AddDeviceClient(drv, device, &other);
+    AudioServerPlugInIOCycleInfo cycle = {0};
+    cycle.mInputTime.mSampleTime = cycle.mOutputTime.mSampleTime = 32000;
+    Float32 first[] = {0.8f, -0.8f};
+    Float32 second[] = {0.4f, -0.4f};
+    I->DoIOOperation(drv, device, output, app.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, first, NULL);
+    I->DoIOOperation(drv, device, output, other.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
+    CHECK(first[0] == 0.2f && first[1] == -0.2f, "saved attenuation applies to the first stereo sample");
+    CHECK(second[0] == 0.4f && second[1] == -0.4f, "unidentified app audio keeps its level");
+    CHECK(setGain(device, 0) == noErr, "running clients can be adjusted");
+    I->DoIOOperation(drv, device, output, app.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, first, NULL);
+    CHECK(first[0] == 0 && first[1] == 0, "mute does not affect the other client");
+    I->RemoveDeviceClient(drv, device, &app);
+    AudioServerPlugInClientInfo replacement = { .mClientID = 10 };
+    I->AddDeviceClient(drv, device, &replacement);
+    I->DoIOOperation(drv, device, output, replacement.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
+    CHECK(second[0] == 0.4f && second[1] == -0.4f, "a reused HAL client ID does not inherit gain");
+    I->RemoveDeviceClient(drv, device, &replacement);
+    I->RemoveDeviceClient(drv, device, &other);
+
+    I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 1, &cycle, second, NULL);
+    cycle.mInputTime.mSampleTime += 16384;
+    I->DoIOOperation(drv, device, input, 1, kAudioServerPlugInIOOperationReadInput, 1, &cycle, first, NULL);
+    CHECK(first[0] == 0 && first[1] == 0, "input will not replay a buffer after the ring laps");
+}
+
+static void benchmarkLoopback(AudioObjectID device, AudioObjectID input, AudioObjectID output, Boolean sound) {
+    enum { frames = 256, rounds = 200000 };
+    Float32 playback[frames * 2], capture[frames * 2];
+    for (size_t i = 0; i < frames * 2; i++) playback[i] = 0.25f;
+    AudioServerPlugInClientInfo app = { .mClientID = 12, .mBundleID = CFSTR("test.whoprrr.player") };
+    I->AddDeviceClient(drv, device, &app);
+    if (sound) setGain(device, 0.5f);
+    AudioServerPlugInIOCycleInfo cycle = {0};
+    mach_timebase_info_data_t timebase;
+    mach_timebase_info(&timebase);
+    // Warm the code and data before measuring. Copy the source for both variants.
+    for (int run = -1; run < 5; run++) {
+        UInt64 start = mach_absolute_time();
+        for (int i = 0; i < rounds; i++) {
+            Float32 buffer[frames * 2];
+            memcpy(buffer, playback, sizeof buffer);
+            cycle.mInputTime.mSampleTime = cycle.mOutputTime.mSampleTime = i * frames;
+            if (sound) I->DoIOOperation(drv, device, output, app.mClientID, kAudioServerPlugInIOOperationProcessOutput,
+                                        frames, &cycle, buffer, NULL);
+            I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, frames, &cycle, buffer, NULL);
+            I->DoIOOperation(drv, device, input, 1, kAudioServerPlugInIOOperationReadInput, frames, &cycle, capture, NULL);
+        }
+        double micros = (double)(mach_absolute_time() - start) * timebase.numer / timebase.denom / 1000.0 / rounds;
+        if (run >= 0) printf("bench run %d: %.3f µs per 256 stereo frames\n", run + 1, micros);
+    }
+    CHECK(capture[0] == (sound ? 0.125f : 0.25f), "benchmark captured the expected signal");
+    I->RemoveDeviceClient(drv, device, &app);
+}
+
 int main(int argc, char** argv) {
-    if (argc < 2) { printf("usage: driver_test <path to .driver>\n"); return 2; }
+    if (argc < 2) { printf("usage: driver_test <path to .driver> [--sound] [--bench]\n"); return 2; }
+    Boolean sound = false, bench = false;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--sound") == 0) sound = true;
+        if (strcmp(argv[i], "--bench") == 0) bench = true;
+    }
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*)argv[1], strlen(argv[1]), true);
     CFPlugInRef plugin = CFPlugInCreate(NULL, url);
     CHECK(plugin != NULL, "bundle loads as a CFPlugIn");
@@ -55,23 +142,25 @@ int main(int argc, char** argv) {
     CHECK(st == 0 && n == sizeof(AudioObjectID), "plug-in lists exactly one device");
     AudioObjectID dev = ids[0];
 
-    CFStringRef uid = CFSTR("WhopperMicDevice_UID"); AudioObjectID found = 0;
+    const char* expectedUID = sound ? "gg.tico.whopper.sound" : "WhopperMicDevice_UID";
+    CFStringRef uid = sound ? CFSTR("gg.tico.whopper.sound") : CFSTR("WhopperMicDevice_UID");
+    AudioObjectID found = 0;
     st = get(kAudioObjectPlugInObject, kAudioPlugInPropertyTranslateUIDToDevice, kAudioObjectPropertyScopeGlobal, sizeof(uid), &uid, &found, sizeof found, NULL);
     CHECK(st == 0 && found == dev, "UID translates to the device");
 
     CFStringRef s = NULL;
     st = get(dev, kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, 0, NULL, &s, sizeof s, NULL);
-    CHECK(st == 0 && s && cfEq(s, "Whoprrr Mic"), "device is named Whoprrr Mic");
+    CHECK(st == 0 && s && cfEq(s, sound ? "Whoprrr Sound" : "Whoprrr Mic"), "device has its expected display name");
     st = get(dev, kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal, 0, NULL, &s, sizeof s, NULL);
-    CHECK(st == 0 && s && cfEq(s, "WhopperMicDevice_UID"), "device UID is stable");
+    CHECK(st == 0 && s && cfEq(s, expectedUID), "device UID is stable");
     UInt32 v = 0;
     get(dev, kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, 0, NULL, &v, sizeof v, NULL);
     CHECK(v == kAudioDeviceTransportTypeVirtual, "transport type is virtual");
 
     get(dev, kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeInput, 0, NULL, &v, sizeof v, NULL);
-    CHECK(v == 1, "can be the default input");
+    CHECK(v == (sound ? 0 : 1), "default input eligibility");
     get(dev, kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeOutput, 0, NULL, &v, sizeof v, NULL);
-    CHECK(v == 0, "is never offered as the default output");
+    CHECK(v == (sound ? 1 : 0), "default output eligibility");
 
     AudioObjectID in[2] = {0}, out[2] = {0};
     get(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, 0, NULL, in, sizeof in, &n);
@@ -108,7 +197,7 @@ int main(int argc, char** argv) {
     I->WillDoIOOperation(drv, dev, 1, kAudioServerPlugInIOOperationReadInput, &will, &inplace);
     CHECK(will, "does ReadInput");
     I->WillDoIOOperation(drv, dev, 1, kAudioServerPlugInIOOperationProcessOutput, &will, &inplace);
-    CHECK(!will, "ignores other operations");
+    CHECK(will == sound, "only the Sound variant processes per-client output");
 
     enum { N = 512 };
     Float32 outBuf[N * 2], inBuf[N * 2];
@@ -127,6 +216,9 @@ int main(int argc, char** argv) {
     I->DoIOOperation(drv, dev, out[0], 1, kAudioServerPlugInIOOperationWriteMix, N, &info, outBuf, NULL);
     I->DoIOOperation(drv, dev, in[0], 1, kAudioServerPlugInIOOperationReadInput, N, &info, inBuf, NULL);
     CHECK(memcmp(outBuf, inBuf, sizeof outBuf) == 0, "loopback survives the ring wrap-around");
+
+    if (sound) testSound(dev, in[0], out[0]);
+    if (bench) benchmarkLoopback(dev, in[0], out[0], sound);
 
     // Sample rate change.
     Float64 want = 96000.0;

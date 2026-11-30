@@ -9,6 +9,7 @@ struct RecipesView: View {
     @EnvironmentObject var recipes: RecipeStore
     @EnvironmentObject var nav: WindowNav
     @State private var othersExpanded = false
+    @AppStorage("whoprrr.recipeCabinet") private var showsCabinet = true
     @State private var scannedGear: [DeviceSignature] = []
     var previewGear: [DeviceSignature]? = nil
     private var connected: [DeviceSignature] { previewGear ?? scannedGear }
@@ -22,6 +23,8 @@ struct RecipesView: View {
                 Button { nav.selectedRecipe = nil } label: { Label("Recipes", systemImage: "chevron.left") }
                     .buttonStyle(.brandQuiet)
                 PanelHeader(recipe.name, symbol: recipe.symbol) {
+                    Button(recipe.id == recipes.activeID ? "Reapply" : "Apply") { recipes.apply(recipe.id) }
+                        .buttonStyle(.brand)
                     Button("Edit") { Shared.presentSheet { RenameRecipeSheet(recipe: recipe) } }.buttonStyle(.brandQuiet)
                     Button("Delete", role: .destructive) { confirmDelete(recipe) }.buttonStyle(.brandQuiet)
                 }
@@ -72,7 +75,34 @@ struct RecipesView: View {
     }
 
     @ViewBuilder private var recipeList: some View {
-        if recipes.recipes.isEmpty { emptyState }
+        if recipes.recipes.isEmpty {
+            emptyState
+        } else {
+            Picker("Recipe layout", selection: $showsCabinet) {
+                Text("Cabinet").tag(true)
+                Text("List").tag(false)
+            }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 230)
+            if showsCabinet { recipeCabinet }
+            else { recipeRows }
+        }
+    }
+
+    private var recipeCabinet: some View {
+        let sorted = [recipes.active].compactMap { $0 } + RecipeWording.otherRecipes(recipes.recipes, activeID: recipes.activeID)
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 156), spacing: 10)], spacing: 10) {
+            ForEach(sorted) { recipe in
+                let symbols = recipe.devices.map { CabinetDevice.symbol(for: $0.role.rawValue) }
+                let gear = recipe.devices.prefix(2).map(\.name).joined(separator: " · ")
+                let detail = recipe.id == recipes.activeID ? "In use" : gear.isEmpty ? "Any gear" : gear
+                CabinetTile(title: recipe.name, detail: detail, symbols: symbols.isEmpty ? [recipe.symbol] : symbols) {
+                    nav.selectedRecipe = recipe.id
+                }
+                .accessibilityHint("Open recipe details")
+            }
+        }
+    }
+
+    @ViewBuilder private var recipeRows: some View {
         if let active = recipes.active { row(active, active: true) }
         let others = RecipeWording.otherRecipes(recipes.recipes, activeID: recipes.activeID)
         if !others.isEmpty {

@@ -9,22 +9,23 @@ struct PluginRackView: View {
     @State private var loading = false
     @State private var choosing = false
     @State private var search = ""
+    @State private var expanded: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                SectionLabel("Effect plugins")
+                SectionLabel("Audio Unit effects")
                 Spacer()
                 addMenu
             }
             let slots = m.plugins(target)
             if slots.isEmpty {
-                Text("None yet. Add compressors, de-essers, EQs, reverbs: any Audio Unit effect installed on this Mac, including Apple’s own.")
+                Text("Add an effect installed on this Mac. Apple’s built-in Audio Units are available here too.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(Array(slots.enumerated()), id: \.element.id) { i, slot in row(slot, index: i, count: slots.count) }
             if !slots.isEmpty {
-                Text("Plugins run in order, after the built-in processing. Their settings are saved with the chain, presets and recipes.")
+                Text("Effects run from top to bottom. Their settings are saved with this chain and any saved copies or recipes that include it.")
                     .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -39,12 +40,12 @@ struct PluginRackView: View {
     }
 
     private var addMenu: some View {
-        Button { search = ""; choosing = true } label: { Label("Add plugin", systemImage: "plus") }
+        Button { search = ""; choosing = true } label: { Label("Add Audio Unit", systemImage: "plus") }
             .buttonStyle(.brand).fixedSize()
             .popover(isPresented: $choosing, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("Add effect").font(Brand.headline)
+                        Text("Add an Audio Unit").font(Brand.headline)
                         Spacer()
                         Button("Done") { choosing = false }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                     }
@@ -115,8 +116,12 @@ struct PluginRackView: View {
                     }
                 }
                 Spacer(minLength: 4)
-                Button { m.openPluginEditor(slot.id, in: target) } label: { Image(systemName: "slider.horizontal.3") }
-                    .buttonStyle(.plain).accessibilityLabel("Open \(slot.name) controls").help("Open the plugin’s window").disabled(status != .ready)
+                Button(expanded == slot.id ? "Hide controls" : "Controls") {
+                    expanded = expanded == slot.id ? nil : slot.id
+                }
+                .buttonStyle(.brandQuiet)
+                .accessibilityLabel(expanded == slot.id ? "Hide \(slot.name) controls" : "Show \(slot.name) controls")
+                .disabled(status != .ready && expanded != slot.id)
                 Button { m.movePlugin(slot.id, in: target, by: -1) } label: { Image(systemName: "chevron.up") }.buttonStyle(.plain).accessibilityLabel("Move \(slot.name) up").disabled(index == 0)
                 Button { m.movePlugin(slot.id, in: target, by: 1) } label: { Image(systemName: "chevron.down") }.buttonStyle(.plain).accessibilityLabel("Move \(slot.name) down").disabled(index == count - 1)
                 Menu {
@@ -128,7 +133,98 @@ struct PluginRackView: View {
             if case .failed(let why)? = status {
                 Text(why).font(Brand.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
+            if expanded == slot.id {
+                Divider()
+                AudioUnitControls(slot: slot, target: target).id(slot.id)
+            }
         }
+    }
+}
+
+private struct AudioUnitControls: View {
+    @EnvironmentObject private var model: AudioModel
+    @State private var controls: PluginControls?
+    @State private var edits: [UInt64: Float] = [:]
+    let slot: PluginSlot
+    let target: PluginTarget
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("Effect controls").font(Brand.subheadline.weight(.semibold))
+                Spacer()
+                Button("Plugin window") { model.openPluginEditor(slot.id, in: target) }
+                    .buttonStyle(.brandPlain)
+                    .disabled(model.pluginStatus[slot.id] != .ready)
+            }
+            if let controls {
+                if !controls.presets.isEmpty {
+                    Picker("Factory preset", selection: Binding(get: { controls.selectedPreset }, set: { number in
+                        guard let number else { return }
+                        model.setPluginPreset(number, slot: slot.id, in: target)
+                    })) {
+                        Text("Custom").tag(nil as Int?).disabled(true)
+                        ForEach(controls.presets) { preset in Text(preset.name).tag(Optional(preset.id)) }
+                    }
+                }
+                if controls.parameters.isEmpty {
+                    Text("This effect exposes its controls in the plugin window.")
+                        .font(Brand.caption).foregroundStyle(.secondary)
+                }
+                ForEach(controls.parameters) { parameter in parameterRow(parameter) }
+            } else if model.pluginStatus[slot.id] == .ready {
+                ProgressView("Loading effect controls…").font(Brand.caption)
+            } else {
+                Text("The effect is unavailable. Turn on its audio chain and try again.")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            while !Task.isCancelled {
+                let updated = await model.pluginControls(slot.id, in: target)
+                guard !Task.isCancelled else { return }
+                controls = updated
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+        .onDisappear { model.syncPluginStates() }
+    }
+
+    @ViewBuilder private func parameterRow(_ p: PluginParameter) -> some View {
+        let value = edits[p.id] ?? p.value
+        switch p.kind {
+        case .toggle:
+            Toggle(p.name, isOn: Binding(get: { value > p.range.lowerBound },
+                                         set: { set(p, $0 ? p.range.upperBound : p.range.lowerBound) }))
+                .font(Brand.caption)
+        case .choices(let choices):
+            let index = Int((min(max(value, p.range.lowerBound), p.range.upperBound) - p.range.lowerBound).rounded())
+            Picker(p.name, selection: Binding(get: { index },
+                                               set: { set(p, Float($0) + p.range.lowerBound) })) {
+                ForEach(choices.indices, id: \.self) { Text(choices[$0]).tag($0) }
+            }.font(Brand.caption)
+        case .slider(let log):
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(p.name).font(Brand.caption.weight(.semibold))
+                    Spacer()
+                    Text(p.valueText).font(Brand.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                let position = log ? logf(max(value, p.range.lowerBound)) : value
+                let bounds = log ? logf(p.range.lowerBound)...logf(p.range.upperBound) : p.range
+                Slider(value: Binding(get: { min(max(position, bounds.lowerBound), bounds.upperBound) }, set: {
+                    let next = log ? expf($0) : $0
+                    edits[p.id] = next
+                    set(p, next)
+                }), in: bounds, onEditingChanged: { if !$0 { edits[p.id] = nil } })
+                    .accessibilityLabel(p.name)
+                    .accessibilityValue(p.valueText)
+            }
+        }
+    }
+
+    private func set(_ parameter: PluginParameter, _ value: Float) {
+        model.setPluginParameter(parameter.id, value: value, slot: slot.id, in: target)
     }
 }
 

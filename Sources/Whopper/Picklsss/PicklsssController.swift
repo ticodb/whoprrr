@@ -3,6 +3,7 @@ import AppKit
 import Combine
 import AudioCore
 import DisplayCore
+import UniformTypeIdentifiers
 import WhopperKit
 
 /// Everything the Picklsss page, the Extras page and the notices need: the shelf, the person's takes and shared setups, the lock,
@@ -260,6 +261,16 @@ final class PicklsssController: ObservableObject {
     }
 
     func close() { take = nil }
+
+    func chooseSetupFile() {
+        Shared.showWindow(page: .picklsss)
+        let panel = NSOpenPanel()
+        let fileType = UTType(filenameExtension: SharedSetupFile.fileExtension)
+            ?? UTType(importedAs: "gg.tico.whoprrr.setup", conformingTo: .json)
+        panel.allowedContentTypes = [fileType]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openFile(url)
+    }
 
     /// Opens a `.whoprrr-setup` file. The checker runs every time; a hand-edited file is refused with the plain explanation.
     func openFile(_ url: URL) {

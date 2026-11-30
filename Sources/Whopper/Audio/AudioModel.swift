@@ -27,6 +27,10 @@ final class AudioModel: ObservableObject {
     @Published private(set) var pinStatus: InputPinner.Status?
     @Published private(set) var keepAliveStatus: [String: KeepAliveEngine.DeviceStatus] = [:]
     @Published private(set) var eqState: OutputEQEngine.State = .off
+    @Published private(set) var soundState: OutputEQEngine.SoundState = .off
+    @Published private(set) var soundDriverInstalled = FileManager.default.fileExists(atPath: SoundOutput.driverPath)
+    @Published private(set) var soundDriverMessage: String?
+    private var soundRequested = false
     @Published private(set) var eqLevel: Float = 0
     @Published private(set) var mixApps: [MixApp] = []
     @Published private(set) var mixFailures: Set<String> = []
@@ -54,6 +58,13 @@ final class AudioModel: ObservableObject {
             }
         }
         eqEngine.onState = { [weak self] st in Task { @MainActor in self?.eqState = st } }
+        eqEngine.onSoundState = { [weak self] state in
+            Task { @MainActor in
+                guard let self else { return }
+                self.soundState = state
+                if case .failed = state { self.soundRequested = false; self.watchForAudioGrant() }
+            }
+        }
         eqEngine.onMixApps = { [weak self] apps in Task { @MainActor in self?.updateMixApps(apps) } }
         eqEngine.onMixFailures = { [weak self] ids in
             Task { @MainActor in if let self, self.audioActive { self.mixFailures = ids } }
@@ -138,6 +149,7 @@ final class AudioModel: ObservableObject {
     func beginEQTest() {
         processedPeak = 0
         testingEQ = true
+        soundRequested = false
         applySettings()
     }
 
@@ -246,19 +258,58 @@ final class AudioModel: ObservableObject {
     }
 
     private func applyEQ(_ s: OutputEQSettings, mix: MixSettings = MixSettings()) {
-        if s.enabled { watchForAudioGrant() } else { stopWatchingForAudioGrant() }
+        if !s.enabled {
+            soundRequested = false
+            if case .starting = soundState { soundState = .off }
+        }
+        if s.enabled && !soundRequested { watchForAudioGrant() } else { stopWatchingForAudioGrant() }
         eqRunning = true
         let engine = eqEngine
         let enabledMix = AppInfo.mixerEnabled ? mix : MixSettings()
-        engineControl.async { engine.apply(s, mix: enabledMix) }
+        let watchdog = soundRequested ? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/WhoprrrSoundGuard") : nil
+        engineControl.async { engine.apply(s, mix: enabledMix, soundWatchdog: watchdog) }
     }
 
     func stopEQ() {
         stopWatchingForAudioGrant()
+        soundRequested = false
+        if case .starting = soundState { soundState = .off }
         guard eqRunning else { return }
         eqRunning = false
         let engine = eqEngine
         engineControl.async { engine.stop() }
+    }
+
+    var canStartSound: Bool { audioActive && settings.eq.enabled && !testingEQ && soundDriverInstalled }
+
+    func startSound() {
+        guard AppInfo.soundEnabled, canStartSound, !soundRequested else { return }
+        let otherWhoprrr = NSWorkspace.shared.runningApplications.contains { app in
+            app.processIdentifier != ProcessInfo.processInfo.processIdentifier && !app.isTerminated
+                && ["gg.tico.whopper", "gg.tico.whopper.qa.beta"].contains(app.bundleIdentifier ?? "")
+        }
+        guard !otherWhoprrr else {
+            soundState = .failed("Close the other copy of Whoprrr, then try again. Both copies can compete for the same output.")
+            return
+        }
+        soundRequested = true
+        soundState = .starting
+        applyEQ(settings.eq, mix: settings.mix)
+    }
+
+    func stopSound() {
+        soundRequested = false
+        applySettings()
+    }
+
+    func changeSoundDriver(install: Bool) {
+        guard AppInfo.soundEnabled, !soundRequested else { return }
+        let message = install
+            ? DriverInstaller.install(from: Bundle.main.resourceURL?.appendingPathComponent(SoundOutput.driverBundle),
+                                      to: SoundOutput.driverPath)
+            : DriverInstaller.uninstall(at: SoundOutput.driverPath)
+        soundDriverMessage = message
+        soundDriverInstalled = FileManager.default.fileExists(atPath: SoundOutput.driverPath)
     }
 
     private func applyMic(_ s: MicSettings) {
@@ -317,7 +368,10 @@ final class AudioModel: ObservableObject {
         settings = restored
     }
 
-    var eqDeviceUID: String? { settings.eq.targetUID ?? defaultOutputUID }
+    var eqDeviceUID: String? {
+        if case .running(_, let uid) = soundState { return uid }
+        return settings.eq.targetUID ?? defaultOutputUID
+    }
     var eqPerDevice: Bool { eqDeviceUID.map { settings.eq.profiles[$0] != nil } ?? false }
 
     var eqProfile: EQProfile {

@@ -4,6 +4,25 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 14: Sound, effects, and device cabinets
+
+### Added
+
+- **Whoprrr Sound (opt-in).** In Audio, install the Sound driver and choose **Try Whoprrr Sound**. It adjusts audio from apps that use the Mac’s default output before sounds are mixed. Installation requires administrator approval and briefly interrupts playback. **Return to standard playback** brings back the previous output. Close other copies of Whoprrr before starting Sound.
+- **Audio Unit controls.** Open **Controls** on an effect to adjust its exposed parameters or choose a factory preset. Open **Plugin window** for the vendor’s interface.
+- **Device cabinets.** Browse Recipes as a cabinet or a list. Browse Picklsss by the devices listed on the shelf, then open a setup to see what fits your Mac.
+
+### Fixed
+
+- Choose any saved preset from **Replace a saved copy…** and confirm the replacement in the main window.
+- Backups and shared setup files open from their pages. Restore points stay visible when the current library is empty.
+- Guided permission repair can recognize manually granted permissions and continue after a successful system audio check.
+
+### Beta notes
+
+- Sound is off at launch. Apps routed straight to a specific device play there directly. Some browser audio can be attributed to a separate helper process.
+- The download is ad-hoc signed. macOS may ask you to renew permissions for this build.
+
 ## 0.9.0 beta 13: a ceiling for new audio
 
 Released 2026-11-29.

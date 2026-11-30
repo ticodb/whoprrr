@@ -12,7 +12,11 @@ enum DriverInstaller {
 
     /// Returns an error message, or nil on success.
     static func install() -> String? {
-        guard let src = bundled, FileManager.default.fileExists(atPath: src.path) else {
+        install(from: bundled, to: target)
+    }
+
+    static func install(from src: URL?, to target: String) -> String? {
+        guard let src, FileManager.default.fileExists(atPath: src.path) else {
             return "The driver is not bundled with this build. Run scripts/build-app.sh."
         }
         let cmd = "set -e; rm -rf \(shq(target)); cp -R \(shq(src.path)) \(shq(target)); chown -R root:wheel \(shq(target)); chmod -R go-w \(shq(target)); killall coreaudiod || true"
@@ -20,6 +24,10 @@ enum DriverInstaller {
     }
 
     static func uninstall() -> String? {
+        uninstall(at: target)
+    }
+
+    static func uninstall(at target: String) -> String? {
         runAsAdmin("rm -rf \(shq(target)); killall coreaudiod || true")
     }
 

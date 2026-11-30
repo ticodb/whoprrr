@@ -17,11 +17,12 @@ enum DiagnosticsReport {
         let perms = Permission.allCases.map { "\($0.title): \(label(checker.status($0)))" }
         let a = Shared.audio
         let audioState: String
-        switch a.eqState {
-        case .off: audioState = "off"
-        case .running(_, let muted): audioState = muted ? "capturing" : "waiting for signal"
-        case .unavailable: audioState = "unavailable"
-        case .failed: audioState = "failed"
+        switch (a.soundState, a.eqState) {
+        case (.running, _): audioState = "Whoprrr Sound"
+        case (_, .off): audioState = "off"
+        case (_, .running(_, let muted)): audioState = muted ? "capturing" : "waiting for signal"
+        case (_, .unavailable): audioState = "unavailable"
+        case (_, .failed): audioState = "failed"
         }
         let features = Shared.features.enabledInOrder.map(\.rawValue).joined(separator: ", ")
         let transports = Dictionary(grouping: a.devices.filter { !$0.isWhopperInternal }, by: { $0.transport.rawValue }).mapValues(\.count)

@@ -10,12 +10,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 LOCAL_IDENTITY="Whopper Local Signing"
 VERSION="$(cat VERSION)"
-LABEL="${RELEASE_LABEL-beta 13}"
+LABEL="${RELEASE_LABEL-beta 14}"
 CONFIG=release
 APP_NAME=Whoprrr
 BUNDLE_ID=gg.tico.whopper
 QA=false
 MIXER=true
+SOUND=true
 if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then
   CONFIG=debug
   APP_NAME="Whoprrr Beta QA"
@@ -23,7 +24,7 @@ if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then
   LABEL="1.0 beta QA"
   QA=true
 fi
-if [[ "${WHOPRRR_EQ_ONLY:-0}" == 1 ]]; then MIXER=false; fi
+if [[ "${WHOPRRR_EQ_ONLY:-0}" == 1 ]]; then MIXER=false; SOUND=false; fi
 BUILD="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
 SIGN="${SIGN_IDENTITY-}"
 # Sparkle (automatic updates). The public EdDSA key is safe to commit; the private key lives only in the
@@ -34,11 +35,32 @@ if [[ -z "$SIGN" ]]; then
   if security find-identity -p codesigning 2>/dev/null | grep -q "$LOCAL_IDENTITY"; then SIGN="$LOCAL_IDENTITY"; else SIGN="-"; fi
 fi
 
+# SwiftPM can add absolute build-machine search paths in addition to the system Swift runtime.
+# Remove those before signing so dyld finds bundled frameworks on Macs without Xcode.
+remove_build_rpaths() {
+  local binary="$1" rpath
+  while IFS= read -r rpath; do
+    case "$rpath" in
+      /usr/lib/swift|/usr/lib/swift/*) ;;
+      /*) install_name_tool -delete_rpath "$rpath" "$binary" ;;
+    esac
+  done < <(otool -l "$binary" | awk '
+    $1 == "cmd" && $2 == "LC_RPATH" { nextIsPath = 1; next }
+    nextIsPath && $1 == "path" {
+      sub(/^[[:space:]]*path[[:space:]]+/, "")
+      sub(/ \(offset [0-9]+\)$/, "")
+      print
+      nextIsPath = 0
+    }
+  ')
+}
+
 swift build -c "$CONFIG" --product Whopper
 BIN="$(swift build -c "$CONFIG" --show-bin-path)/Whopper"
-APP="build/$APP_NAME.app"
+APP="${WHOPRRR_BUILD_DIR:-build}/$APP_NAME.app"
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Whoprrr"
+remove_build_rpaths "$APP/Contents/MacOS/Whoprrr"
 # Sparkle.framework from the SwiftPM artifact, embedded with symlinks intact; the binary finds it via an rpath.
 SPARKLE_FW="$(find .build/artifacts -maxdepth 6 -path '*macos-arm64_x86_64/Sparkle.framework' -type d | head -1)"
 [[ -d "$SPARKLE_FW" ]] || { echo "Sparkle.framework not found: run 'swift package resolve'" >&2; exit 1; }
@@ -61,6 +83,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${BUILD}</string>
   <key>WhoprrrReleaseLabel</key><string>${LABEL}</string>
   <key>WhoprrrQA</key><${QA}/>
+  <key>WhoprrrSoundEnabled</key><${SOUND}/>
   <key>WhoprrrMixerEnabled</key><${MIXER}/>
   <key>LSMinimumSystemVersion</key><string>14.2</string>
   <key>LSUIElement</key><true/>
@@ -108,7 +131,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 if [[ "$QA" == true ]]; then
-  # A side-by-side QA app must not claim production files, links, or updates.
+  # Recognize file extensions in open panels while leaving Finder's handlers to production.
+  /usr/libexec/PlistBuddy -c "Copy :UTExportedTypeDeclarations :UTImportedTypeDeclarations" "$APP/Contents/Info.plist"
   for key in CFBundleURLTypes CFBundleDocumentTypes UTExportedTypeDeclarations SUFeedURL SUPublicEDKey SUEnableAutomaticChecks SUScheduledCheckInterval; do
     /usr/libexec/PlistBuddy -c "Delete :$key" "$APP/Contents/Info.plist"
   done
@@ -118,10 +142,23 @@ fi
 ./Driver/build-driver.sh >/dev/null
 cp -R Driver/build/WhopperMic.driver "$APP/Contents/Resources/"
 
+if [[ "$SOUND" == true ]]; then
+  ./Driver/build-driver.sh sound >/dev/null
+  cp -R Driver/build/WhopperSound.driver "$APP/Contents/Resources/"
+  swift build -c "$CONFIG" --product audioprobe
+  mkdir -p "$APP/Contents/Helpers"
+  cp "$(dirname "$BIN")/audioprobe" "$APP/Contents/Helpers/WhoprrrSoundGuard"
+  remove_build_rpaths "$APP/Contents/Helpers/WhoprrrSoundGuard"
+fi
+
 # Sparkle's nested code, signed inside-out (XPC services, Autoupdate, Updater.app, then the framework) with the
 # same identity as the app. A real identity also gets the hardened runtime and a timestamp.
 SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
 if [[ "$SIGN" == "-" || "$SIGN" == "$LOCAL_IDENTITY" ]]; then SPK_OPTS=(); else SPK_OPTS=(--options runtime --timestamp); fi
+if [[ "$SOUND" == true ]]; then
+  codesign --force "${SPK_OPTS[@]}" --sign "$SIGN" "$APP/Contents/Resources/WhopperSound.driver" >/dev/null
+  codesign --force "${SPK_OPTS[@]}" --sign "$SIGN" "$APP/Contents/Helpers/WhoprrrSoundGuard" >/dev/null
+fi
 for part in "$SPK/XPCServices/Installer.xpc" "$SPK/XPCServices/Downloader.xpc"; do
   codesign --force "${SPK_OPTS[@]}" --preserve-metadata=entitlements --sign "$SIGN" "$part" >/dev/null
 done

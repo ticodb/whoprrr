@@ -11,6 +11,7 @@ enum AppInfo {
 
     static var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev" }
     static var isQA: Bool { Bundle.main.object(forInfoDictionaryKey: "WhoprrrQA") as? Bool == true }
+    static var soundEnabled: Bool { Bundle.main.object(forInfoDictionaryKey: "WhoprrrSoundEnabled") as? Bool == true }
     static var mixerEnabled: Bool { Bundle.main.object(forInfoDictionaryKey: "WhoprrrMixerEnabled") as? Bool ?? true }
     static var build: String { Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0" }
     /// "beta 1", "rc 2"… empty for a final release.

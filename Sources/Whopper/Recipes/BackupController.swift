@@ -160,7 +160,8 @@ final class BackupController: ObservableObject {
     private var waitingForActivation: URL?
 
     private static let directory = JSONStore<WhopperBackup>.directory()
-    private static let fileType = UTType(exportedAs: "gg.tico.whoprrr.backup", conformingTo: .json)
+    private static let fileType = UTType(filenameExtension: WhopperBackup.fileExtension)
+        ?? UTType(importedAs: "gg.tico.whoprrr.backup", conformingTo: .json)
     private static let files = WhopperBackupFiles(urls: [
         .recipes: directory.appendingPathComponent("recipes.json"),
         .presets: directory.appendingPathComponent("presets.json"),
@@ -245,6 +246,7 @@ final class BackupController: ObservableObject {
             return
         }
         if applyRestore({ _ in item.contents.backup }) {
+            Shared.nav.page = .backups
             status = "Restored \(item.contents.summary.description)."
         }
     }
@@ -309,6 +311,7 @@ final class BackupController: ObservableObject {
             Shared.audio.syncPluginStates()
             var before: WhopperBackup?
             guard try Shared.recipes.replaceLiveSettings({
+                guard Shared.audio.flushMixerSettings() else { throw RestoreFailure.pendingEdits }
                 try Self.recoverInterruptedRestore()
                 let current = try Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
                 let backup = try target(current)

@@ -1,13 +1,25 @@
 #!/bin/zsh
-# Builds Driver/build/WhopperMic.driver (universal-free arm64 + x86_64) and signs it with the local identity.
+# Builds a universal HAL bundle and signs it with the local identity when available.
 set -euo pipefail
 cd "$(dirname "$0")"
-OUT="build/WhopperMic.driver"
+NAME=WhopperMic
+DEFINES=()
+if [[ "${1:-}" == sound ]]; then
+  NAME=WhopperSound
+  DEFINES=(-DWHOPRRR_SOUND)
+fi
+OUT="build/$NAME.driver"
 rm -rf "$OUT"; mkdir -p "$OUT/Contents/MacOS"
-clang -bundle -O2 -Wall -Wextra -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 \
+clang -bundle -O2 -Wall -Wextra "${DEFINES[@]}" -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 \
   -framework CoreAudio -framework CoreFoundation \
-  -o "$OUT/Contents/MacOS/WhopperMic" WhopperMic/WhopperMic.c
-cp WhopperMic/Info.plist "$OUT/Contents/Info.plist"
+  -o "$OUT/Contents/MacOS/$NAME" WhopperMic/WhopperMic.c
+if [[ "$NAME" == WhopperSound ]]; then
+  sed -e 's/WhopperMic/WhopperSound/g' -e 's/gg.tico.whopper.mic/gg.tico.whopper.sound/g' \
+    -e 's/8F4A1B2C-5D3E-4F60-9A7B-2C1D0E9F8A71/92701478-DBD2-44D8-8C47-0CBFB4022534/g' \
+    WhopperMic/Info.plist > "$OUT/Contents/Info.plist"
+else
+  cp WhopperMic/Info.plist "$OUT/Contents/Info.plist"
+fi
 IDENTITY="Whopper Local Signing"
 if security find-identity -p codesigning | grep -q "$IDENTITY"; then codesign --force --sign "$IDENTITY" "$OUT"; else codesign --force --sign - "$OUT"; fi
 echo "Built $OUT"

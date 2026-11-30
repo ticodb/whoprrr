@@ -36,7 +36,7 @@ public struct OutputEQSettings: Codable, Equatable, Sendable {
 
 /// Everything about one running tap -> EQ -> device chain. Created and destroyed as a unit.
 final class TapChain {
-    private let routing: TapRouting
+    private let routing: any EQRouting
     private let mixer: OpaquePointer
     var failedApps: Set<String> { routing.failedApps }
     var appIDs: [String] { routing.appIDs }
@@ -47,6 +47,7 @@ final class TapChain {
     private let trace: MixerTrace
     private let sharedGain: Float
     private let limitsSharedAudio: Bool
+    private let usesSound: Bool
     var layoutFailed: Bool { whoprrr_mixer_layout_failed(mixer) }
     private var aggregateID: AudioObjectID { routing.aggregateID }
     private var procID: AudioDeviceIOProcID?
@@ -79,7 +80,8 @@ final class TapChain {
     init(deviceUID: String, sampleRate: Double, muted: Bool, renders: Bool, profile: EQProfile,
          dynamics: OutputDynamicsSettings = OutputDynamicsSettings(), rack: PluginRack = PluginRack(),
          mix: MixSettings = MixSettings(), plan: MixTapPlan = MixTapPlan(mix: MixSettings(), live: []),
-         fadeIn: Bool = false, sharedGain: Float = 1, trace: MixerTrace, reason: String, gapStart: UInt64?) throws {
+         fadeIn: Bool = false, sharedGain: Float = 1, trace: MixerTrace, reason: String, gapStart: UInt64?,
+         sound: SoundLoopback? = nil) throws {
         guard #available(macOS 14.2, *) else { throw BuildError.unsupportedOS }
         self.deviceUID = deviceUID; self.muted = muted; self.renders = renders; self.sampleRate = sampleRate; self.rack = rack
         self.trace = trace; self.sharedGain = sharedGain
@@ -87,9 +89,13 @@ final class TapChain {
         processor.update(profile)
         self.dynamics = StereoDynamics(sampleRate: sampleRate); self.dynamics.update(dynamics)
 
-        routing = try TapRouting(deviceUID: deviceUID, muted: muted, plan: plan, mix: mix,
-                                 trace: trace, reason: reason, gapStart: gapStart)
-        limitsSharedAudio = muted && routing.appIDs.isEmpty
+        if let sound { routing = sound }
+        else {
+            routing = try TapRouting(deviceUID: deviceUID, muted: muted, plan: plan, mix: mix,
+                                     trace: trace, reason: reason, gapStart: gapStart)
+        }
+        usesSound = sound != nil
+        limitsSharedAudio = !usesSound && muted && routing.appIDs.isEmpty
         let rampFrames = UInt32(max(1, sampleRate * 0.020))
         let streams = routing.streams
         guard let mixer = whoprrr_mixer_create(streams, UInt32(streams.count), routing.inputBufferCount, rampFrames, fadeIn) else {
@@ -150,7 +156,7 @@ final class TapChain {
                 if m > 0 { p.update(from: bi == 0 ? scratchL : scratchR, count: m) }
             }
         }
-        if !didRender, outputChannels == 3, !layoutFailed, !suspended {
+        if (!didRender || usesSound), outputChannels == 3, !layoutFailed, !suspended, !usesSound || frames > 0 {
             didRender = true
             whoprrr_mixer_note_render(mixer, DispatchTime.now().uptimeNanoseconds)
         }
@@ -190,6 +196,10 @@ final class TapChain {
 /// System-wide EQ without a virtual driver: taps everything apps play, runs it through the EQ, renders it to the
 /// real output device. Follows the default output and switches per-device profiles when it changes.
 public final class OutputEQEngine: @unchecked Sendable {
+    public enum SoundState: Equatable, Sendable {
+        case off, starting, running(output: String, uid: String), failed(String)
+    }
+
     public enum State: Equatable, Sendable {
         case off
         case running(device: String, muted: Bool)
@@ -202,6 +212,9 @@ public final class OutputEQEngine: @unchecked Sendable {
     private let lock = NSLock()
     private var settings = OutputEQSettings()
     private var chain: TapChain?
+    private var sound: SoundSession?
+    private var soundWatchdog: URL?
+    private var soundMeter: DispatchSourceTimer?
     /// The effect plugins on the system output.
     public let rack = PluginRack()
     private var cancel: (@Sendable () -> Void)?
@@ -231,6 +244,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var readyDeadline: DispatchTime?
     private var currentTrace: MixerTrace?
     public var onState: (@Sendable (State) -> Void)?
+    public var onSoundState: (@Sendable (SoundState) -> Void)?
     /// Called once real signal has been seen through the tap, proving the permission works.
     public var onPermissionVerified: (@Sendable () -> Void)?
     public var onLevel: (@Sendable (Float) -> Void)?
@@ -240,8 +254,8 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     public init(system: AudioSystem) { self.system = system }
 
-    public func apply(_ s: OutputEQSettings, mix: MixSettings = MixSettings()) {
-        lock.lock(); settings = s; self.mix = mix; lock.unlock()
+    public func apply(_ s: OutputEQSettings, mix: MixSettings = MixSettings(), soundWatchdog: URL? = nil) {
+        lock.lock(); settings = s; self.mix = mix; self.soundWatchdog = soundWatchdog; lock.unlock()
         if s.enabled { observeIfNeeded() }
         work.async { [weak self] in
             guard let self else { return }
@@ -250,6 +264,8 @@ public final class OutputEQEngine: @unchecked Sendable {
                 self.reconcile()
                 return
             }
+            if self.sound != nil { self.scheduleReconcile(); return }
+            if self.requestedSound() != nil { self.reconcile(); return }
             // A fader gesture updates atomic targets immediately. Coalesce topology changes.
             self.chain?.updateGains(mix)
             self.protectNewProcesses(settings: settings, mix: mix)
@@ -269,13 +285,18 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     public func stop() {
-        lock.lock(); cancel?(); cancel = nil; settings.enabled = false; lock.unlock()
+        lock.lock(); cancel?(); cancel = nil; settings.enabled = false; soundWatchdog = nil; lock.unlock()
         work.sync { self.turnOff(reason: "engine stopped") }
     }
 
     private func configuration() -> (OutputEQSettings, MixSettings) {
         lock.lock(); defer { lock.unlock() }
         return (settings, mix)
+    }
+
+    private func requestedSound() -> URL? {
+        lock.lock(); defer { lock.unlock() }
+        return soundWatchdog
     }
 
     private func observeIfNeeded() {
@@ -420,6 +441,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeRate(on: nil)
         processMonitor?.stop(); processMonitor = nil
         liveApps = []; onMixApps?([])
+        stopSound()
         teardown(reason: reason, trace: currentTrace)
         releaseHolds()
         attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
@@ -450,6 +472,12 @@ public final class OutputEQEngine: @unchecked Sendable {
         let (s, mix) = configuration()
         guard s.enabled else { turnOff(reason: "equalizer disabled"); return }
         observeProcessesIfNeeded()
+        if let watchdog = requestedSound() {
+            do {
+                try runSound(s, mix: mix, watchdog: watchdog)
+                return
+            } catch { failSound(error) }
+        } else { stopSound() }
         let livePlan = MixTapPlan(mix: mix, live: liveApps)
         let adjusted = livePlan.adjusted(by: mix)
 
@@ -574,6 +602,57 @@ public final class OutputEQEngine: @unchecked Sendable {
             reportFailures(Set(plan.apps.map(\.id)).union(adjusted.apps.map(\.id)))
             onState?(.failed("\(error)"))
         }
+    }
+
+    private func runSound(_ settings: OutputEQSettings, mix: MixSettings, watchdog: URL) throws {
+        if let sound {
+            guard sound.settings.targetUID == settings.targetUID else { throw SoundSession.Problem.changedOutput }
+            try sound.checkHealth(checkDevices: true)
+            try sound.update(settings, mix: mix)
+            return
+        }
+        onSoundState?(.starting)
+        teardown(reason: "switch to Whoprrr Sound", trace: currentTrace)
+        releaseHolds()
+        attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
+        gapStart = nil; currentTrace = nil
+        let session = try SoundSession(settings: settings, mix: mix, rack: rack, watchdog: watchdog)
+        sound = session
+        observeRate(on: session.output.objectID)
+        reportFailures([])
+        onState?(.running(device: session.output.name, muted: true))
+        onSoundState?(.running(output: session.output.name, uid: session.output.uid))
+        let timer = DispatchSource.makeTimerSource(queue: work)
+        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(30))
+        timer.setEventHandler { [weak self] in
+            guard let self, let sound = self.sound else { return }
+            do {
+                try sound.checkHealth()
+                self.onLevel?(sound.chain.takeInputPeak())
+                self.onProcessedLevel?(sound.chain.takeOutputPeak())
+            } catch {
+                self.failSound(error)
+                self.reconcile()
+            }
+        }
+        timer.resume()
+        soundMeter = timer
+    }
+
+    private func stopSound() {
+        guard let sound else { return }
+        soundMeter?.cancel(); soundMeter = nil
+        sound.stop()
+        self.sound = nil
+        rack.clear()
+        onSoundState?(.off)
+    }
+
+    private func failSound(_ error: Error) {
+        lock.lock(); soundWatchdog = nil; lock.unlock()
+        stopSound()
+        rack.clear()
+        onSoundState?(.failed((error as? LocalizedError)?.errorDescription ?? String(describing: error)))
     }
 
     private func startMeter() {

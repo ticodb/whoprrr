@@ -5,6 +5,7 @@ import WhopperKit
 struct AudioPanel: View {
     @EnvironmentObject var m: AudioModel
     @EnvironmentObject private var features: FeatureStore
+    @State private var soundDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -20,6 +21,7 @@ struct AudioPanel: View {
                 }
             }
             eqSection
+            if AppInfo.soundEnabled { soundSection }
             if m.settings.eq.enabled {
                 Divider()
                 SectionLabel("System effects")
@@ -33,6 +35,65 @@ struct AudioPanel: View {
             }
             Divider()
             keepAliveSection
+        }
+    }
+
+    private var soundSection: some View {
+        BrandCard {
+            HStack {
+                SectionLabel("Whoprrr Sound")
+                Spacer(minLength: 0)
+                StatusChip(text: "Beta", tone: .neutral)
+            }
+            switch m.soundState {
+            case .off:
+                Text("Try a new route for Mac playback. Whoprrr applies app volumes and mutes before sounds are mixed together.")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+            case .starting:
+                Label("Checking the playback route…", systemImage: "waveform")
+                    .font(Brand.caption)
+            case .running(let output, _):
+                Label("Playing through \(output)", systemImage: "speaker.wave.2")
+                    .font(Brand.subheadline.weight(.semibold)).foregroundStyle(StatusChip.Tone.good.text)
+            case .failed(let message):
+                Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+            }
+            HStack {
+                switch m.soundState {
+                case .starting: EmptyView()
+                case .running:
+                    Button("Return to standard playback") { m.stopSound() }.buttonStyle(.brandQuiet)
+                case .off, .failed:
+                    if m.soundDriverInstalled {
+                        Button("Try Whoprrr Sound") { m.startSound() }
+                            .buttonStyle(.brandQuiet).disabled(!m.canStartSound)
+                        Button("Remove driver…") { changeSoundDriver(install: false) }.buttonStyle(.brandPlain)
+                    } else {
+                        Button("Install driver…") { changeSoundDriver(install: true) }.buttonStyle(.brandQuiet)
+                    }
+                }
+            }
+            if let message = m.soundDriverMessage {
+                Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+            }
+            if m.soundDriverInstalled && !m.settings.eq.enabled {
+                Text("Turn on the equalizer to try Sound.").font(Brand.caption).foregroundStyle(.secondary)
+            }
+            DisclosureRow("How Sound routes playback", isExpanded: $soundDetails) {
+                Text("Sound processes apps using your Mac’s default output. Apps sent to a specific device play there directly. Some browser audio can appear under a helper process. Whoprrr returns playback to your previous output when you stop Sound.")
+                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 5)
+            }
+        }
+    }
+
+    private func changeSoundDriver(install: Bool) {
+        Shared.confirm(install ? "Install the Whoprrr Sound driver?" : "Remove the Whoprrr Sound driver?",
+                       message: install
+                        ? "macOS asks for administrator approval and briefly interrupts playback during installation. You can try Sound from Audio once it’s installed."
+                        : "macOS asks for administrator approval and briefly interrupts playback while removing the driver.",
+                       action: install ? "Install" : "Remove") {
+            m.changeSoundDriver(install: install)
         }
     }
 

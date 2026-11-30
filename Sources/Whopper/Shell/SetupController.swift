@@ -103,7 +103,10 @@ final class SetupController: ObservableObject {
         refreshGrants()
         if var flow = progress.permissionFlow {
             flow.reopened()
-            if let name = flow.returnPage, let page = AppPage(name: name) { Shared.nav.page = page }
+            if (!flow.suspended || !Shared.nav.windowOpen),
+               let name = flow.returnPage, let page = AppPage(name: name) {
+                Shared.nav.page = page
+            }
             progress.permissionFlow = flow
             if !flow.suspended {
                 auditing = false

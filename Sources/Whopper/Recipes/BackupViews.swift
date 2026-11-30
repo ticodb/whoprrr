@@ -131,7 +131,7 @@ struct BackupsView: View {
                         .buttonStyle(.plain).accessibilityLabel("Dismiss backup message")
                 }.foregroundStyle(StatusChip.Tone.good.text)
             }
-            if hasSavedSettings { RestorePointsView(controller: controller) }
+            RestorePointsView(controller: controller)
         }
     }
 }

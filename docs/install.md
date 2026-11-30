@@ -45,6 +45,12 @@ On the first launch of a new build, Whoprrr checks quietly while your features r
 - Make a **Recipe** once your setup is the way you like it.
 - **⌃⌥⇧⌘⎋** pauses all key and mouse rules if anything feels wrong.
 
+### Optional playback route
+
+Open **Audio → Whoprrr Sound** to try a beta route for Mac playback. Install the driver, turn on the equalizer, and choose **Try Whoprrr Sound**. Installation requires administrator approval and briefly interrupts playback. The route processes apps that use your Mac’s default output.
+
+Close other copies of Whoprrr before starting Sound. Choose **Return to standard playback** to restore the previous output. Apps routed directly to a device keep playing there. Some browser audio may appear under a helper process in the mixer.
+
 ## Add a TV
 
 If your order includes Whoprrr TV, open **Extras → Add a TV**. Keep the Mac and the Android TV on the same network. If your TV shows **Needs one setting**, follow the steps for turning on USB debugging. You can also enter the TV’s address from **Settings → Network**.

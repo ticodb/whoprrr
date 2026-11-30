@@ -46,10 +46,8 @@ struct SectionControls: View {
                 if let recent = copies.first(where: { reuse.canUpdate($0, in: library) }) {
                     Button("Update “\(recent.name)”") { confirmReplacement(recent) }.disabled(!canSaveCopy)
                 }
-                Menu("Replace a saved copy") {
-                    ForEach(copies) { copy in
-                        Button(copy.name) { confirmReplacement(copy) }
-                    }
+                Button("Replace a saved copy…") {
+                    Shared.presentSheet { ReplaceSectionCopy(reuse: reuse) }
                 }.disabled(copies.isEmpty || !canSaveCopy)
                 if recipes.active == nil {
                     Button("Make a recipe") {
@@ -111,6 +109,41 @@ struct SectionControls: View {
         } else {
             bar.problem = "Could not copy \(reuse.section.title.lowercased()). Open Copy from and try again."
         }
+    }
+}
+
+struct ReplaceSectionCopy: View {
+    @EnvironmentObject private var library: PresetLibrary
+    @EnvironmentObject private var bar: SaveBarController
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedID: String?
+    let reuse: SectionReuse
+
+    var body: some View {
+        let copies = reuse.savedCopies(in: library)
+        let selected = copies.first { $0.id == selectedID }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Replace a saved copy").font(Brand.display(20, .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text("Choose which saved copy to replace with your current \(reuse.section.title.lowercased()) settings.")
+                .font(Brand.subheadline).foregroundStyle(.secondary)
+            Picker("Saved copy", selection: $selectedID) {
+                Text("Choose a saved copy").tag(nil as String?)
+                ForEach(copies) { copy in Text(copy.name).tag(Optional(copy.id)) }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                Button("Replace") {
+                    guard let selected else { return }
+                    reuse.replaceCopy(selected, in: library, bar: bar)
+                    dismiss()
+                }
+                .buttonStyle(.brand).keyboardShortcut(.defaultAction)
+                .disabled(selected == nil)
+            }
+        }
+        .padding(24).frame(width: 440)
     }
 }
 
