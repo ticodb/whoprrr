@@ -432,8 +432,6 @@ struct WhopperApp: App {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             let directory = support.appendingPathComponent("Whopper Beta QA", isDirectory: true)
             setenv("WHOPPER_DATA_DIR", directory.path, 0)
-            // QA starts in review mode. Real system features require a deliberate launch with WHOPPER_NO_START=0.
-            setenv("WHOPPER_NO_START", "1", 0)
         }
     }
 

@@ -1,6 +1,6 @@
 # Whoprrr 1.0 beta candidate
 
-This branch integrates the native changes on top of beta 13 (`4928e0b`). The side-by-side QA app uses the bundle ID `gg.tico.whopper.qa.beta`, keeps its data in `Application Support/Whopper Beta QA`, and starts with background features paused. Its debug fixtures can populate a temporary data directory. macOS sees the QA build as a separate app for privacy grants. The production bundle ID, update feed and data directory are used by the normal build.
+This branch integrates the native changes on top of beta 13 (`4928e0b`). The side-by-side QA app uses the bundle ID `gg.tico.whopper.qa.beta`, keeps its data in `Application Support/Whopper Beta QA`, and runs permission checks and enabled features when opened. It skips activation by default. Set `WHOPPER_NO_START=1` when launching a screenshot or review fixture. Fixtures can use a temporary data directory. macOS sees the QA build as a separate app for privacy grants. The production bundle ID, update feed and data directory are used by the normal build.
 
 Build it with `WHOPRRR_QA=1 SIGN_IDENTITY=- scripts/build-app.sh`. For an EQ-only candidate, add `WHOPRRR_EQ_ONLY=1`. This preserves the mixer settings on disk and feeds an empty mixer configuration to the running EQ engine. The current build keeps the beta 13 audio transport.
 
