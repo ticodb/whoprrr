@@ -3,10 +3,18 @@ import XCTest
 
 @MainActor
 final class FeatureStoreTests: XCTestCase {
+    /// Clearing a domain still leaves an empty file in ~/Library/Preferences, so remove that too.
+    nonisolated static func discardDefaults(named name: String) {
+        UserDefaults.standard.removePersistentDomain(forName: name)
+        CFPreferencesAppSynchronize(name as CFString)
+        try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/Library/Preferences/\(name).plist")
+    }
+
     private func freshDefaults() -> UserDefaults {
         let name = "whopper.test.\(UUID().uuidString)"
         let d = UserDefaults(suiteName: name)!
         d.removePersistentDomain(forName: name)
+        addTeardownBlock { Self.discardDefaults(named: name) }
         return d
     }
 
