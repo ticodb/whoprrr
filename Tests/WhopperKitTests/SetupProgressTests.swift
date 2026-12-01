@@ -139,7 +139,9 @@ final class SetupProgressTests: XCTestCase {
     }
 
     func testSetEnabledSetFiltersUnbuiltAndPersists() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "SetupProgressTests.\(UUID().uuidString)"))
+        let suite = "SetupProgressTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { FeatureStoreTests.discardDefaults(named: suite) }
         let store = FeatureStore(defaults: defaults)
         store.setEnabled([.windows, .remap])
         XCTAssertEqual(store.enabled, Set([Feature.windows, .remap].filter(\.isBuilt)))

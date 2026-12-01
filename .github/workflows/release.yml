@@ -16,4 +16,11 @@ jobs:
         run: SIGN_IDENTITY="-" scripts/release.sh
       - name: Publish pre-release
         env: { GH_TOKEN: "${{ github.token }}" }
-        run: gh release create "${{ github.ref_name }}" dist/* --prerelease --title "Whoprrr ${{ github.ref_name }}" --notes-file CHANGELOG.md
+        # A release published by hand carries the exact files the website and Sparkle serve.
+        # Keep it. Publish from here only when the tag has no release yet.
+        run: |
+          if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
+            echo "Release ${{ github.ref_name }} already exists. Keeping its files."
+          else
+            gh release create "${{ github.ref_name }}" dist/* --prerelease --title "Whoprrr ${{ github.ref_name }}" --notes-file CHANGELOG.md
+          fi
