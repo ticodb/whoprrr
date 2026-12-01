@@ -14,11 +14,15 @@ struct SettingsDestination: Identifiable, Equatable {
     let audio: AudioSection?
     let terms: String
     let guide: String
+    /// A setting inside a page. It is found by search only and has no sidebar row of its own.
+    let anchor: String?
 
-    var id: String { audio.map { "audio." + $0.rawValue } ?? page.storageName }
+    static let typingLanguageAnchor = "typingLanguage"
+
+    var id: String { audio.map { "audio." + $0.rawValue } ?? anchor.map { page.storageName + "." + $0 } ?? page.storageName }
 
     private init(_ title: String, _ symbol: String, _ page: AppPage, _ group: Group,
-                 _ terms: String, _ guide: String, audio: AudioSection? = nil) {
+                 _ terms: String, _ guide: String, audio: AudioSection? = nil, anchor: String? = nil) {
         self.title = title
         self.symbol = symbol
         self.page = page
@@ -26,17 +30,22 @@ struct SettingsDestination: Identifiable, Equatable {
         self.terms = terms
         self.guide = guide
         self.audio = audio
+        self.anchor = anchor
     }
 
-    @MainActor func open(in nav: WindowNav) {
+    /// The typing language is set per recipe, so its search result opens the recipe in use.
+    @MainActor func open(in nav: WindowNav, activeRecipe: UUID? = nil) {
         if let audio { nav.audioSection = audio }
         nav.page = page
+        if anchor == Self.typingLanguageAnchor { nav.selectedRecipe = activeRecipe ?? Shared.recipes.activeID }
     }
 
     static func current(page: AppPage, audio: AudioSection) -> Self? {
-        available.first { $0.page == page && ($0.audio == nil || $0.audio == audio) }
-            ?? available.first { $0.page == page }
+        sidebar.first { $0.page == page && ($0.audio == nil || $0.audio == audio) }
+            ?? sidebar.first { $0.page == page }
     }
+
+    static var sidebar: [Self] { available.filter { $0.anchor == nil } }
 
     static var available: [Self] {
         all.filter { ($0.audio != .sound || AppInfo.soundEnabled) && ($0.audio != .mixer || AppInfo.mixerEnabled) }
@@ -59,6 +68,9 @@ struct SettingsDestination: Identifiable, Equatable {
               "See the active recipe and the listening device. Pin a setting from its page to keep it here."),
         .init("Recipes", "fork.knife", .recipes, .setup, "presets save switch setup desk undo",
               "A recipe groups settings for a place or job. Use a preset to save settings from one area. Review a recipe before you switch."),
+        .init("Typing language", "globe", .recipes, .setup, "keyboard language input source layout switch automatic selector Spanish English",
+              "Each recipe can switch the typing language when it is applied. Open a recipe and choose one under Typing language, or pick Don’t change. A switch you make by hand stays until you apply a recipe yourself.",
+              anchor: typingLanguageAnchor),
         .init("Shared setups", "books.vertical", .picklsss, .setup, "picklsss share download community gear",
               "Review what a shared setup adds on this Mac. Save it as a recipe to try later, or apply it when you’re ready."),
         .init("Restore and import", "archivebox", .backups, .setup, "backup restore undo rollback import corrupt file",
