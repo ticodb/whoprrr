@@ -167,7 +167,19 @@ struct SystemSoundPreset: Codable {
     var mix: MixSettings
 }
 
-struct OutputFXPayload: Codable { var dynamics: OutputDynamicsSettings; var plugins: [PluginSlot] }
+struct OutputFXPayload: Codable {
+    var dynamics: OutputDynamicsSettings
+    var plugins: [PluginSlot]
+
+    var summary: String {
+        let units = plugins.isEmpty ? "No Audio Units" : plugins.map {
+            $0.name + ($0.enabled ? "" : " (bypassed)")
+        }.joined(separator: ", ")
+        let compressor = dynamics.compressor.enabled ? "on" : "off"
+        let limiter = dynamics.limiterEnabled ? "on" : "off"
+        return "\(units). Compressor \(compressor), limiter \(limiter)."
+    }
+}
 struct RoutingPayload: Codable { var inputPin: InputPinPolicy; var keepAlive: [String: KeepAliveSettings] }
 
 @MainActor

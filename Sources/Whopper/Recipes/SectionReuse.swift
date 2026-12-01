@@ -80,13 +80,13 @@ struct SectionReuse {
         return library.groups(at: PresetLocation(key), factory: factory, live: nil) { _, _ in false }
     }
 
-    func saveCopy(named name: String, notes: String, in library: PresetLibrary) -> Bool {
+    func saveCopy(named name: String, notes: String, in library: PresetLibrary, recipes: RecipeStore? = nil) -> Bool {
         if key == "display" {
             guard Shared.model.controlsEnabled, !Shared.model.busy else { return false }
             Shared.model.savePreset(name: name, notes: notes)
             return true
         }
-        let snapshot = Shared.recipes.snapshot([section.recipePart])
+        let snapshot = (recipes ?? Shared.recipes).snapshot([section.recipePart])
         guard let live = snapshot[section.recipePart], let data = personalData(live) else { return false }
         return library.saveNew(name, data: data, at: PresetLocation(key))
     }
@@ -115,7 +115,7 @@ struct SectionReuse {
             return
         }
         guard var entry = source.entry,
-              let live = Shared.recipes.snapshot([section.recipePart])[section.recipePart],
+              let live = bar.store.snapshot([section.recipePart])[section.recipePart],
               var data = personalData(live) else { bar.problem = "Could not update the saved copy."; return }
         var location = PresetLocation(key)
         if source.legacyMix {
@@ -270,7 +270,16 @@ struct SectionReuse {
     }
 
     var isAudioPreset: Bool { key == "audio.mic" || key == "audio.outputfx" }
-    var presetName: String { key == "audio.mic" ? "mic preset" : "chain" }
+    var presetName: String { key == "audio.mic" ? "mic preset" : "effect preset" }
+
+    static func unavailableAudioUnits(in slots: [PluginSlot]) async -> [String] {
+        guard !slots.isEmpty else { return [] }
+        let available = await Task.detached { PluginCatalog.effects() }.value
+        let missing = slots.filter { slot in
+            !available.contains { $0.type == slot.type && $0.subtype == slot.subtype && $0.manufacturerCode == slot.manufacturerCode }
+        }.map(\.name)
+        return Array(Set(missing)).sorted()
+    }
 
     func summary(_ data: Data) -> String {
         guard let audio = RecipeJSON.decode(AudioSettings.self, from: data) else { return "Unavailable" }
@@ -280,8 +289,7 @@ struct SectionReuse {
             }.joined(separator: ", ")
         }
         if key == "audio.outputfx" {
-            let dynamics = audio.eq.dynamics
-            return effects(audio.eq.plugins) + ". Compressor \(dynamics.compressor.enabled ? "on" : "off"), limiter \(dynamics.limiterEnabled ? "on" : "off")."
+            return OutputFXPayload(dynamics: audio.eq.dynamics, plugins: audio.eq.plugins).summary
         }
         let mic = audio.mic
         let cutoff = mic.highPassEnabled ? "\(Int(mic.highPassHz)) Hz" : "off"

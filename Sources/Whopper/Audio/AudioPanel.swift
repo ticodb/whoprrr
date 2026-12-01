@@ -30,7 +30,7 @@ struct AudioPanel: View {
                 else { Text("This build keeps per-app levels for a later build.").font(Brand.caption) }
             case .equalizer: eqSection
             case .effects:
-                SectionControls("audio.outputfx")
+                EffectPresetControls()
                 Text("Equalizer → Audio Units → Compressor and limiter → Physical output")
                     .font(Brand.caption).foregroundStyle(.secondary)
                 if !m.settings.eq.enabled {

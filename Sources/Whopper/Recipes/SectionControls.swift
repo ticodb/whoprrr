@@ -27,11 +27,11 @@ struct SectionControls: View {
     var body: some View {
         let recipe = recipes.active.flatMap { $0.sections[reuse.section.recipePart] == nil ? nil : $0 }
         VStack(alignment: .leading, spacing: 6) {
-            if reuse.isAudioPreset {
+            if reuse.key == "audio.mic" {
                 HStack {
                     Button("Save \(reuse.presetName)") { Shared.presentSheet { SaveSectionCopy(reuse: reuse) } }
                         .buttonStyle(.brandQuiet).disabled(!canSaveCopy)
-                    Menu(reuse.key == "audio.mic" ? "Saved mic presets" : "Saved chains") {
+                    Menu("Saved mic presets") {
                         choices("Saved by you", reuse.savedCopies(in: library))
                     }
                     if let applied = audio.lastAppliedPresets[reuse.key] {
@@ -120,11 +120,8 @@ struct SectionControls: View {
             let slots = reuse.key == "audio.mic" ? settings.mic.plugins : settings.eq.plugins
             guard !slots.isEmpty else { confirmRecall(selection); return }
             Task {
-                let available = await Task.detached { PluginCatalog.effects() }.value
-                let missing = slots.filter { slot in
-                    !available.contains { $0.type == slot.type && $0.subtype == slot.subtype && $0.manufacturerCode == slot.manufacturerCode }
-                }.map(\.name)
-                confirmRecall(selection, missing: Array(Set(missing)).sorted())
+                let missing = await SectionReuse.unavailableAudioUnits(in: slots)
+                confirmRecall(selection, missing: missing)
             }
         } else { confirmRecall(selection) }
     }

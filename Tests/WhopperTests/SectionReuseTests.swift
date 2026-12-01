@@ -37,6 +37,53 @@ final class SectionReuseTests: XCTestCase {
     }
 
     @MainActor
+    func testEffectPresetsUpdateTheChosenCopyAndUndoWithoutChangingTheRecipe() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let audio = AudioModel(store: JSONStore(url: dir.appendingPathComponent("audio.json")))
+        let recipes = RecipeStore(url: dir.appendingPathComponent("recipes.json"))
+        let library = PresetLibrary(url: dir.appendingPathComponent("presets.json"), recipes: recipes)
+        let bar = SaveBarController(store: recipes, draftURL: dir.appendingPathComponent("draft.json"))
+        let reuse = SectionReuse("audio.outputfx")
+        recipes.register(audio)
+        bar.start(sections: SaveBarSurfaces.sections)
+
+        audio.settings.eq.dynamics.limiterEnabled = false
+        XCTAssertTrue(reuse.saveCopy(named: "Listening", notes: "", in: library, recipes: recipes))
+        audio.settings.eq.dynamics.limiterEnabled = true
+        XCTAssertTrue(reuse.saveCopy(named: "Calls", notes: "", in: library, recipes: recipes))
+        let saved = reuse.savedCopies(in: library)
+        let listening = try XCTUnwrap(saved.first { $0.name == "Listening" })
+        let calls = try XCTUnwrap(saved.first { $0.name == "Calls" })
+        XCTAssertEqual(library.selectedID(at: PresetLocation(reuse.key)), calls.entry?.id)
+
+        audio.settings.eq.defaultProfile.preampDB = -4
+        audio.settings.eq.targetUID = "speakers"
+        audio.settings.mix.set("com.example.music", volume: 0.4, muted: false, name: "Music")
+        let live = audio.settings
+        let recipe = recipes.create(name: "Desk", symbol: "house", includes: ["audio"], devices: [], autoApply: false)
+
+        reuse.replaceCopy(listening, in: library, bar: bar)
+        let updated = reuse.savedCopies(in: library)
+        XCTAssertEqual(updated.first { $0.name == "Listening" }?.data, calls.data)
+        XCTAssertEqual(updated.first { $0.name == "Calls" }?.data, calls.data)
+        XCTAssertEqual(recipes.active?.sections, recipe.sections)
+        XCTAssertTrue(bar.undoSave())
+        XCTAssertEqual(reuse.savedCopies(in: library).first { $0.name == "Listening" }?.data, listening.data)
+
+        XCTAssertFalse(bar.copySection(reuse.section, expectedRecipe: nil) { reuse.replacing($0, with: listening) })
+        XCTAssertTrue(bar.copySection(reuse.section, expectedRecipe: recipe.id) { reuse.replacing($0, with: listening) })
+        var applied = live
+        applied.eq.dynamics.limiterEnabled = false
+        XCTAssertEqual(audio.settings, applied)
+        let savedAudio = try XCTUnwrap(recipes.active?.sections["audio"].flatMap { RecipeJSON.decode(AudioSettings.self, from: $0) })
+        XCTAssertEqual(savedAudio, applied)
+        XCTAssertTrue(bar.undoSave())
+        XCTAssertEqual(audio.settings, live)
+        XCTAssertEqual(recipes.active?.sections, recipe.sections)
+    }
+
+    @MainActor
     func testMicPresetKeepsTheCurrentSourceAndEnabledStateIncludingLegacyCopies() throws {
         let reuse = SectionReuse("audio.mic")
         var saved = AudioSettings()
