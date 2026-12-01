@@ -190,7 +190,7 @@ struct MainWindowView: View {
             .padding(.bottom, 12)
             ForEach(SettingsDestination.Group.allCases) { group in
                 SectionLabel(group.rawValue).padding(.leading, 10).padding(.top, 5)
-                ForEach(SettingsDestination.available.filter { $0.group == group }) { item in
+                ForEach(SettingsDestination.sidebar.filter { $0.group == group }) { item in
                     row(item)
                 }
             }
