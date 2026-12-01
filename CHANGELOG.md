@@ -4,6 +4,16 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 17: find the typing language
+
+### Settings search
+
+- **Find the typing language.** Press Command-K and search for "language" or "keyboard language". The result opens the recipe in use, where you choose the language that recipe switches to.
+
+### Beta notes
+
+- Pause playback before updating. The app is ad hoc signed while Apple notarization is pending. macOS may ask you to renew permissions after updating.
+
 ## 0.9.0 beta 16: simpler effect presets
 
 ### System effects
