@@ -56,7 +56,9 @@ final class SetupController: ObservableObject {
     }
 
     func requirements(for features: Set<Feature>) -> [Feature: Set<Permission>] {
-        requirements(for: features, eq: Shared.audio.settings.eq.enabled, mic: Shared.audio.settings.mic.enabled)
+        let first = progress.step == .complete ? nil : progress.firstFeature
+        return requirements(for: features, eq: Shared.audio.settings.eq.enabled || first == .audio,
+                            mic: Shared.audio.settings.mic.enabled || first == .microphone)
     }
 
     var activeTargets: Set<Feature> { progress.step == .complete ? progress.renewal : progress.selected }
@@ -206,12 +208,26 @@ final class SetupController: ObservableObject {
         refreshGrants()
     }
 
-    func startWithWindows() {
+    func startWithWindows() { startWith(.windows) }
+
+    func startWith(_ feature: Feature) {
         guard progress.step == .gear, !working else { return }
-        Shared.features.setEnabled([.windows])
-        progress.selected = [.windows]
+        guard [.windows, .audio, .microphone].contains(feature) else { return }
+        progress.firstFeature = feature
+        Shared.features.setEnabled([feature])
+        progress.selected = [feature]
         progress.step = .permissions
         refreshGrants()
+    }
+
+    func chooseAnotherFirstFeature() {
+        guard progress.step == .permissions, let first = progress.firstFeature, !working else { return }
+        stopGuide()
+        progress.parked[first] = nil
+        progress.skipped = []
+        progress.firstFeature = nil
+        progress.selected = []
+        progress.step = .gear
     }
 
     func setUpByHand() {
@@ -219,11 +235,17 @@ final class SetupController: ObservableObject {
         finishSetup(page: .features)
     }
 
-    func finishSetup(page: AppPage = .recipes) {
+    func finishSetup(page: AppPage? = nil) {
+        let first = progress.firstFeature
+        if let first, page == nil, progress.parked[first] == nil {
+            if first == .audio { Shared.audio.settings.eq.enabled = true }
+            if first == .microphone { Shared.audio.enableMic(true) }
+        }
+        progress.firstFeature = nil
         progress.step = .complete
         progress.build = AppInfo.build
         progress.grantedByTest = []
-        Shared.nav.page = page
+        Shared.nav.page = page ?? first.map(AppPage.feature) ?? .recipes
     }
 
     func openWindow(activate: Bool = true) {
@@ -250,7 +272,7 @@ final class SetupController: ObservableObject {
     }
 
     func beginCurrentGrant(_ grant: Permission) {
-        presentPermission(grant, repair: isStale(grant) && canReset(grant), track: true)
+        presentPermission(grant, repair: false, track: true, replace: permissionFlow?.permission != grant)
     }
 
     private func presentPermission(_ grant: Permission, repair: Bool, track: Bool, replace: Bool = false) {
@@ -298,6 +320,10 @@ final class SetupController: ObservableObject {
             flow.wait()
             progress.permissionFlow = flow
             working = false
+            if !flow.repair, states[grant] == .granted {
+                pollPermissionAssistant(manualRecheck: true)
+                return
+            }
             switch grant {
             case .accessibility, .inputMonitoring:
                 // Opening the pane alone avoids a TCC alert and a Settings window competing for focus.
@@ -355,7 +381,7 @@ final class SetupController: ObservableObject {
                 checks.rememberAudioProof()
                 progress.grantedByTest.insert(grant)
             } else {
-                if states[grant] == .granted { flow.needsAudioCheck(); progress.permissionFlow = flow }
+                if states[grant] == .granted, flow.stage != .checkAudio { flow.needsAudioCheck(); progress.permissionFlow = flow }
                 return
             }
         } else {
@@ -511,7 +537,7 @@ final class SetupController: ObservableObject {
     /// Entry from a feature or Permissions page. It opens the same explanation first.
     func guideGrant(_ grant: Permission) {
         let parked = prepareParkedTargets(for: grant)
-        presentPermission(grant, repair: false, track: parked)
+        presentPermission(grant, repair: false, track: parked, replace: permissionFlow?.permission != grant)
     }
 
     @discardableResult private func prepareParkedTargets(for grant: Permission) -> Bool {

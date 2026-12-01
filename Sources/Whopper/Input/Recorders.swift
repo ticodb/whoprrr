@@ -16,11 +16,15 @@ struct TriggerRecorder: View {
     var body: some View {
         HStack {
             Button { recording ? stop() : start() } label: {
-                Text(recording ? "Press a key or mouse button…" : mods.symbols + label).frame(minWidth: 170)
+                Text(recording ? "Cancel trigger recording" : mods.symbols + label).frame(minWidth: 170)
             }
-            Button(input.learningLogitech ? "Press the mouse button… (cancel)" : "Learn Logitech button") {
+            Button(input.learningLogitech ? "Cancel Logitech learning" : "Learn Logitech button") {
                 if input.learningLogitech { input.cancelLearn() } else { input.learnLogitech { trigger = .logi($0); mods = [] } }
             }.controlSize(.regular)
+            if recording || input.learningLogitech {
+                Text(recording ? "Press a key or mouse button" : "Press the Logitech button")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+            }
             Menu("Pick") {
                 if input.logiDevices.isEmpty { Text("No Logitech device found") }
                 ForEach(input.logiDevices) { d in

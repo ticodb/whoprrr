@@ -177,7 +177,7 @@ struct PermissionAssistantCard: View {
             HStack {
                 Spacer()
                 Button("Cancel", action: later).buttonStyle(.brandPlain)
-                Button(flow.repair ? "Continue" : isAudio || ((grant == .microphone || grant == .camera) && state == .notDetermined) ? "Ask for access" : grant == .micDriver ? "Continue" : "Open System Settings", action: proceed).buttonStyle(.brand)
+                Button(flow.repair ? "Reset \(grant.title)" : state == .granted ? "Check again" : isAudio || ((grant == .microphone || grant == .camera) && state == .notDetermined) ? "Ask for access" : grant == .micDriver ? "Continue" : "Open System Settings", action: proceed).buttonStyle(.brand)
             }.padding(.top, 10)
         case .working:
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Preparing this copy of Whoprrr").font(Brand.caption).foregroundStyle(.secondary) }
@@ -197,25 +197,26 @@ struct PermissionAssistantCard: View {
                 Button("Open \(grant.title) in System Settings", action: openSettings).buttonStyle(AssistantLinkStyle()).font(Brand.caption)
             }
             if grant == .accessibility || grant == .inputMonitoring {
-                if !needsRestart { Button("Check access again", action: recheck).buttonStyle(.brandQuiet) }
+                if !needsRestart { Button("Check again", action: recheck).buttonStyle(.brandQuiet) }
                 DisclosureRow("App missing or switch already on?", isExpanded: $help) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("If macOS still reports no access, remove the old \(appName) entry with −, then add the exact copy shown in Finder with +. Turn its switch on.")
                         Button("Show \(appName) in Finder", action: showFinder).buttonStyle(AssistantLinkStyle())
                         if !needsRestart { Button("Quit and reopen \(appName)", action: restart).buttonStyle(AssistantLinkStyle()) }
-                        if canRepair { Button("Try repairing this permission", action: repair).buttonStyle(AssistantLinkStyle()) }
+                        if canRepair { Button("Reset \(grant.title)", action: repair).buttonStyle(AssistantLinkStyle()) }
                     }.font(Brand.caption).foregroundStyle(.secondary).padding(.top, 8)
                 }.font(Brand.caption).padding(.top, 10)
             } else if canRepair {
+                if !audioCheckRunning, flow.stage == .waiting { Button("Check again", action: recheck).buttonStyle(.brandQuiet) }
                 DisclosureRow("Access still isn’t working?", isExpanded: $help) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Check Whoprrr’s switch in System Settings. If access still won’t work, repair this permission and try again.")
-                        Button("Repair \(grant.title)", action: repair).buttonStyle(AssistantLinkStyle())
+                        Button("Reset \(grant.title)", action: repair).buttonStyle(AssistantLinkStyle())
                     }.font(Brand.caption).foregroundStyle(.secondary).padding(.top, 8)
                 }.font(Brand.caption).padding(.top, 10)
             }
         case .ready:
-            StatusChip(text: "Access checked", tone: .good).accessibilityAddTraits(.updatesFrequently)
+            StatusChip(text: "Verified by Whoprrr", tone: .good).accessibilityAddTraits(.updatesFrequently)
             HStack { Spacer(); Button(nextGrant.map { "Continue to \($0.title)" } ?? "Done", action: finish).buttonStyle(.brand) }.padding(.top, 12)
         }
     }

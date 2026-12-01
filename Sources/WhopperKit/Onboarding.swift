@@ -66,6 +66,7 @@ public struct SetupProgress: Codable, Sendable {
     public var scan: GearScan?
     public var accepted: Set<String> = []
     public var recipeName: String?
+    public var firstFeature: Feature?
     public var selected: Set<Feature> = []
     public var skipped: Set<Permission> = []
     /// Grants being asked again, also kept across Input Monitoring's relaunch.
@@ -86,7 +87,7 @@ public struct SetupProgress: Codable, Sendable {
     public init(step: SetupStep = .gear) { self.step = step }
 
     private enum CodingKeys: String, CodingKey {
-        case step, scan, accepted, recipeName, selected, skipped, askingAgain, grantedByTest, resetAttempts
+        case step, scan, accepted, recipeName, firstFeature, selected, skipped, askingAgain, grantedByTest, resetAttempts
         case permissionFlow, parked, findings, build, updateOKUntil, updateCheckIncomplete, renewal, renewalStarted, renewedGrants
     }
 
@@ -98,6 +99,7 @@ public struct SetupProgress: Codable, Sendable {
         scan = read(.scan, nil)
         accepted = read(.accepted, [])
         recipeName = read(.recipeName, nil)
+        firstFeature = read(.firstFeature, nil)
         selected = read(.selected, [])
         skipped = read(.skipped, [])
         askingAgain = read(.askingAgain, nil)

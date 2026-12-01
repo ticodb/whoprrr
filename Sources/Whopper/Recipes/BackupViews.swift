@@ -5,6 +5,7 @@ struct BackupReviewSheet: View {
     @ObservedObject var controller: BackupController
     let item: BackupController.Review
     @State private var selected: UUID?
+    @State private var picked: Set<BackupComparison.Line.ID> = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -25,12 +26,12 @@ struct BackupReviewSheet: View {
             } else {
                 summary(item.contents.summary)
                 if item.action == .restore {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Replaces current data").font(Brand.subheadline.weight(.semibold))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Destination: This Mac · \(Shared.recipes.active?.name ?? "Current settings")")
+                            .font(Brand.subheadline.weight(.semibold))
+                        if let comparison = item.comparison { changes(comparison) }
                         if let current = item.current {
-                            Text(current.recipes == 0 && current.presets == 0 && current.devices == 0
-                                 ? "This Mac has no recipes, saved copies or separate device settings. The current app settings will be replaced."
-                                 : "Your \(current.description), along with the current app settings.")
+                            Text("Currently on this Mac: \(current.description).")
                         } else {
                             Text("The current recipes, saved copies and app settings on this Mac.")
                         }
@@ -43,14 +44,26 @@ struct BackupReviewSheet: View {
                         .font(Brand.caption).foregroundStyle(.secondary)
                 }
             }
+            if let failure = controller.reviewFailure {
+                Label(failure, systemImage: "exclamationmark.circle")
+                    .font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.updatesFrequently)
+                if controller.reviewNeedsRefresh {
+                    Button("Review latest settings") { controller.refreshReview(item) }.buttonStyle(.brandQuiet)
+                }
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { controller.review = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
-                Button(buttonTitle, action: proceed).buttonStyle(.brand).keyboardShortcut(.defaultAction)
+                Button(buttonTitle, action: proceed).buttonStyle(.brand)
+                    .disabled(item.action == .restore && (picked.isEmpty || controller.reviewNeedsRefresh))
             }
         }
         .padding(24).frame(width: 460)
-        .onAppear { selected = item.contents.recipes.first?.id }
+        .onAppear {
+            selected = item.contents.recipes.first?.id
+            picked = Set(item.comparison?.lines.filter { !disconnected($0) }.map(\.id) ?? [])
+        }
     }
 
     private var title: String {
@@ -64,9 +77,38 @@ struct BackupReviewSheet: View {
     private var buttonTitle: String {
         switch item.action {
         case .export: "Save"
-        case .restore: "Restore"
+        case .restore: controller.reviewFailure == nil ? "Restore \(picked.count) \(picked.count == 1 ? "change" : "changes")" : "Retry restore"
         case .take: "Open as shared setup"
         }
+    }
+
+    @ViewBuilder private func changes(_ comparison: BackupComparison) -> some View {
+        if comparison.lines.isEmpty {
+            Text("This Mac already has these settings.").font(Brand.caption)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    ForEach(comparison.lines) { line in
+                        Toggle(isOn: Binding(get: { picked.contains(line.id) }, set: {
+                            if $0 { picked.insert(line.id) } else { picked.remove(line.id) }
+                        })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(line.title).font(Brand.subheadline)
+                                Text("\(line.now) → \(line.after)").font(Brand.caption)
+                                if disconnected(line) {
+                                    Text("Device disconnected. Select to restore its saved settings for later.").font(Brand.caption)
+                                }
+                            }.fixedSize(horizontal: false, vertical: true)
+                        }.toggleStyle(.checkbox)
+                    }
+                }.padding(.vertical, 4)
+            }.frame(maxHeight: 220)
+        }
+    }
+
+    private func disconnected(_ line: BackupComparison.Line) -> Bool {
+        guard let device = line.device, device.hasPrefix("audio:") else { return false }
+        return !Shared.audio.devices.contains { "audio:" + $0.uid == device }
     }
 
     private func summary(_ value: BackupSummary) -> some View {
@@ -81,7 +123,7 @@ struct BackupReviewSheet: View {
     private func proceed() {
         switch item.action {
         case .export: controller.save(item)
-        case .restore: controller.restore(item)
+        case .restore: controller.restore(item, picked: picked)
         case .take:
             let recipe = item.contents.recipes.first { $0.id == selected }
                 ?? Recipe(name: "Current settings", sections: item.contents.liveSections)
@@ -102,7 +144,7 @@ struct BackupsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelHeader("Backups", symbol: "archivebox", subtitle: "Saved automatically on this Mac")
+            PanelHeader("Restore and import", symbol: "archivebox", subtitle: "Saved automatically on this Mac")
             HStack(spacing: 8) {
                 if hasSavedSettings {
                     Button("Export a backup file") { controller.prepareExport() }.buttonStyle(.brandQuiet)
@@ -124,8 +166,11 @@ struct BackupsView: View {
                 HStack {
                     Label(status, systemImage: "checkmark.circle").font(Brand.caption)
                     Spacer()
-                    if controller.undoBackup != nil {
-                        Button("Undo") { controller.undoRestore() }.buttonStyle(.brandQuiet)
+                    if controller.canUndoRestore {
+                        Button("Undo restore") { controller.undoRestore() }.buttonStyle(.brandQuiet)
+                    }
+                    if controller.canRedoRestore {
+                        Button("Redo restore") { controller.redoRestore() }.buttonStyle(.brandQuiet)
                     }
                     Button { controller.status = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).accessibilityLabel("Dismiss backup message")
@@ -242,5 +287,41 @@ struct RestorePointsView: View {
             let identity = $0.identity
             return "display:\(identity.vendor):\(identity.model):\(identity.alphaSerial ?? String(identity.serial))" == device
         }
+    }
+}
+
+struct RestoreHistorySheet: View {
+    @ObservedObject var controller: BackupController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PanelHeader("Recent restores", symbol: "clock.arrow.circlepath",
+                        subtitle: "Backup and restore-point changes in this session")
+            if controller.undoHistory.isEmpty {
+                Text("No applied restores to undo.").font(Brand.body).foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(controller.undoHistory.reversed()) { entry in
+                            Label(entry.title, systemImage: "archivebox").font(Brand.subheadline)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(maxHeight: 180)
+            }
+            if let status = controller.status {
+                Text(status).font(Brand.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Undo last restore") { controller.undoRestore() }.buttonStyle(.brandQuiet)
+                    .disabled(!controller.canUndoRestore)
+                Button("Redo last restore") { controller.redoRestore() }.buttonStyle(.brandQuiet)
+                    .disabled(!controller.canRedoRestore)
+                Spacer()
+                Button("Done") { dismiss() }.buttonStyle(.brand).keyboardShortcut(.cancelAction)
+            }
+        }.padding(22).frame(width: 460)
     }
 }

@@ -36,6 +36,17 @@ public struct MixSettings: Codable, Equatable, Sendable {
 
     public mutating func reset(_ bundleID: String) { apps.removeValue(forKey: bundleID) }
 
+    func soundGains(for liveApps: [MixApp]) -> [String: Float] {
+        var gains = apps.mapValues(\.gain)
+        for app in liveApps {
+            guard let adjustment = apps[app.id] else { continue }
+            for client in app.soundClients {
+                gains[client.gainKey] = adjustment.gain
+            }
+        }
+        return gains
+    }
+
     /// A renamed app retains its setting without counting as an edit to a recipe or preset.
     public func matchesLevels(of other: Self) -> Bool {
         apps.count == other.apps.count && apps.allSatisfy { id, adjustment in

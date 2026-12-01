@@ -4,6 +4,25 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 15: playback and microphone
+
+### Audio
+
+- **Whoprrr Sound follows your Mac’s volume.** Use the Mac’s volume controls for listening level and the Mixer to balance individual apps. Audio shows the active playback route, physical output and status when Sound hands playback back to the Mac.
+- **Whoprrr Mic opens the physical mic on demand.** It starts when a call or recording app uses Whoprrr Mic, or when you run the mic test. Whoprrr processes mic audio on this Mac. Use the driver update option if setup asks for it.
+- **Save and reuse microphone settings and effects.** Save a mic preset or an Audio Unit preset. Effect controls show the parameter names and values the plug-in reports. Use **Plugin window** for the plug-in’s own controls, when available.
+- **Less work during playback.** Whoprrr skips unused audio level measurements and reduces compressor work while the signal is below threshold.
+
+### Settings and recovery
+
+- **Find settings** with Command-K, pin frequently used sections in Quick controls, and use focused Audio views for playback, equalizer, mixer and effects.
+- **Review a restore before applying it.** See which settings will change, then undo or redo from Recent restores. Clipboard history remains available from Extras.
+
+### Beta notes
+
+- Whoprrr Sound is opt-in. Apps that choose their own output device can play directly to that device. Some browser audio can appear under a helper process.
+- Pause playback before updating. The app is ad hoc signed while Apple notarization is pending. macOS may ask you to renew permissions after updating.
+
 ## 0.9.0 beta 14: Sound, effects, and device cabinets
 
 ### Added

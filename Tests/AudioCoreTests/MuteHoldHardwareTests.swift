@@ -148,7 +148,8 @@ final class MuteHoldHardwareTests: XCTestCase {
         let trace = MixerTrace(device: "loopback", rate: rate, mix: mix)
         // Keep the source in the shared tap to isolate the interval before it can be attributed.
         let route = try TapChain(deviceUID: uid, sampleRate: rate, muted: true, renders: true, profile: .flat,
-                                 dynamics: dynamics, mix: mix, trace: trace, reason: "hardware test", gapStart: nil)
+                                 dynamics: dynamics, mix: mix, trace: trace, reason: "hardware test", gapStart: nil,
+                                 measuresOutputPeak: true)
         try route.start()
         defer { route.stop(reason: "hardware test") }
 

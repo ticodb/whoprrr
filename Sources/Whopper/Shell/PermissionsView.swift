@@ -37,7 +37,7 @@ struct PermissionsView: View {
         let parked = Set(setup.parkedFeatures.filter { setup.progress.parked[$0]?.grants.contains(p) == true })
         let findings = users.compactMap { setup.progress.findings[$0] }
         let failed = findings.first { $0.result == .notWorking && $0.grants.contains(p) }
-        let checked = findings.contains { $0.result == .works }
+        let checked = setup.progress.renewedGrants.contains(p) || findings.contains { $0.result == .works && $0.grants.contains(p) }
 
         let status = statuses[p] ?? .unknown
         return HStack(alignment: .top, spacing: 8) {
@@ -52,20 +52,18 @@ struct PermissionsView: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                if failed != nil { StatusChip(text: TasteResult.notWorking.title, tone: .bad) }
+                if failed != nil {
+                    if status == .granted { StatusChip(text: "Allowed by macOS", tone: .neutral) }
+                    StatusChip(text: "Feature check failed", tone: .bad)
+                }
                 else if !parked.isEmpty { StatusChip(text: TasteResult.parked.title, tone: .warn) }
-                else if checked && (status == .granted || status == .unknown) { StatusChip(text: "Checked", tone: .good) }
-                else if status == .granted && !users.isEmpty { StatusChip(text: "Allowed", tone: .neutral) }
+                else if checked && (status == .granted || status == .unknown) { StatusChip(text: "Verified by Whoprrr", tone: .good) }
+                else if status == .granted && !users.isEmpty { StatusChip(text: "Allowed by macOS", tone: .neutral) }
                 if !users.isEmpty, p != .camera {
                     let resuming = setup.permissionFlow?.permission == p && setup.permissionFlow?.stage != .ready
-                    let repair = status == .granted || failed != nil || !parked.isEmpty
-                    Button(resuming ? "Resume…" : repair ? "Repair…" : "Set up…") {
-                        if resuming { setup.guideGrant(p) }
-                        else if repair, setup.canReset(p) { setup.retry(p, reset: true) }
-                        else { setup.guideGrant(p) }
-                        refreshSoon()
-                    }.buttonStyle(.brand).disabled(setup.working)
-                        .accessibilityLabel((resuming ? "Resume " : repair ? "Repair " : "Set up ") + p.title)
+                    let action = resuming ? "Resume guide" : status == .granted ? "Check access" : "Open guide"
+                    Button(action) { setup.guideGrant(p) }.buttonStyle(.brandQuiet).disabled(setup.working)
+                        .accessibilityLabel(action + " for " + p.title)
                 }
 
             }
@@ -87,8 +85,6 @@ struct PermissionsView: View {
         default: .secondary
         }
     }
-
-    private func refreshSoon() { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { refresh() } }
 
     private func refresh() {
         setup.refreshGrants()

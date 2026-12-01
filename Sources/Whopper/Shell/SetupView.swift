@@ -101,9 +101,14 @@ struct SetupView: View {
                     .font(Brand.body).fixedSize(horizontal: false, vertical: true)
                 Text("The scan stays on this Mac.").font(Brand.caption).foregroundStyle(.secondary)
             }
+            BrandCard {
+                SectionLabel("What would you like to do first?")
+                Button("Organize windows") { setup.startWithWindows() }.buttonStyle(.brandQuiet)
+                Button("Control app volumes") { setup.startWith(.audio) }.buttonStyle(.brandQuiet)
+                Button("Improve call audio") { setup.startWith(.microphone) }.buttonStyle(.brandQuiet)
+            }.disabled(setup.working)
             HStack {
-                Button(setup.working ? "Looking…" : "Scan my setup") { Task { await setup.scanGear() } }.buttonStyle(.brand)
-                Button("Start with Windows") { setup.startWithWindows() }.buttonStyle(.brandQuiet)
+                Button("Scan my setup") { Task { await setup.scanGear() } }.buttonStyle(.brand)
                 Button("Set up by hand") { setup.setUpByHand() }.buttonStyle(.brandPlain)
             }.disabled(setup.working)
         }
@@ -159,6 +164,12 @@ struct SetupView: View {
                 Button("Run optional checks") { setup.showTaste() }.buttonStyle(.brandPlain).disabled(setup.working || setup.checking)
             }
         }
+        if setup.step != .complete, setup.progress.firstFeature != nil {
+            HStack {
+                Button("Choose a different task") { setup.chooseAnotherFirstFeature() }.buttonStyle(.brandPlain)
+                Button("Continue later") { NSApp.keyWindow?.performClose(nil) }.buttonStyle(.brandPlain)
+            }.disabled(setup.working)
+        }
     }
 
     @ViewBuilder private var grantRows: some View {
@@ -178,8 +189,8 @@ struct SetupView: View {
     }
 
     private func grantAction(_ grant: Permission) -> String {
-        if setup.permissionFlow?.permission == grant { return "Resume…" }
-        return setup.isStale(grant) ? "Repair…" : "Set up…"
+        if setup.permissionFlow?.permission == grant { return "Resume guide" }
+        return "Open permission guide"
     }
 
     @ViewBuilder private var taste: some View {
@@ -244,7 +255,7 @@ struct SetupView: View {
             GearReportView(scan: scan, plan: plan, accepted: setup.progress.accepted) { setup.finishSetup() }
         } else {
             HStack {
-                Button("Open Recipes") { setup.finishSetup() }.buttonStyle(.brand)
+                Button(setup.progress.firstFeature == nil ? "Open Recipes" : "Finish setup") { setup.finishSetup() }.buttonStyle(.brand)
                 Button("Run optional checks") { setup.showTaste() }.buttonStyle(.brandPlain)
                 Button("Help the next person with this gear?") { sharing = true }.buttonStyle(.brandPlain)
             }
@@ -304,7 +315,7 @@ private struct GearReportView: View {
             if let sent { StatusChip(text: sent ? "Sent. Thank you" : "The report could not be sent", tone: sent ? .good : .warn) }
             HStack {
                 if sent != true {
-                    Button(sending ? "Sending…" : "Send report") {
+                    Button(sending ? "Sending report" : "Send report") {
                         sending = true
                         Task {
                             sent = await FitSender.send(FitReport.json(app: AppInfo.version, scan: scan, plan: plan, accepted: accepted))

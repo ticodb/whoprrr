@@ -347,8 +347,9 @@ public final class RecipeStore: ObservableObject {
     public func addTaken(_ recipe: Recipe) -> Recipe {
         var r = recipe
         r.autoApply = false; r.createdAt = now(); r.updatedAt = r.createdAt
-        recipes.append(r)
-        save()
+        let next = recipes + [r]
+        guard canWrite, fileStore.save(RecipeFile(recipes: next, activeID: activeID, appliedSections: applied)) else { return r }
+        recipes = next
         onChange?()
         return r
     }

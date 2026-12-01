@@ -125,7 +125,7 @@ final class SetupChecks: TasteProbing {
         case .microphone:
             let source = Shared.audio.settings.mic.sourceUID
             let devices = await Self.devices()
-            guard devices.contains(where: { $0.uid == source && $0.hasInput }) else {
+            guard devices.contains(where: { $0.uid == source && WhopperMic.canUseSource($0) }) else {
                 return TasteFinding(.notWorking, detail: "The selected microphone did not answer.")
             }
             if mode == .afterUpdate { return TasteFinding(.works, detail: "The microphone grant, source and Whoprrr Mic are available.") }

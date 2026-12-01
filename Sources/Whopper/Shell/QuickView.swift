@@ -33,6 +33,11 @@ struct QuickView: View {
             let runtime = SetupController.allowed(features.enabled, progress: setup.progress)
             if runtime.contains(.remap) { keysRow }
             if runtime.contains(.clipboard) { clipboardRow }
+            else if setup.progress.step == .complete {
+                QuickRow(symbol: "doc.on.clipboard", title: "Clipboard",
+                         value: features.isEnabled(.clipboard) ? "Finish setup to use your history" : "Off in this setup · History kept",
+                         opens: .feature(.clipboard)) { EmptyView() }
+            }
             if runtime.contains(.windows) { windowsRow }
             if runtime.contains(.audio) { outputRow }
             if runtime.contains(.audio) || runtime.contains(.microphone) { inputRow }
@@ -200,17 +205,25 @@ struct QuickView: View {
     }
 
     private var outputRow: some View {
-        let name = audio.defaultOutputUID.map(audio.name(for:)) ?? "No output"
-        return QuickRow(symbol: "speaker.wave.2", title: name, value: eqValue, opens: .feature(.audio)) {
-            Toggle("Equalizer", isOn: Binding(get: { audio.settings.eq.enabled }, set: { audio.settings.eq.enabled = $0 })).toggleStyle(.switch).labelsHidden()
-        }
-    }
-    private var eqValue: String {
-        switch audio.eqState {
-        case .off: return audio.settings.eq.enabled ? "Equalizer starting…" : "Equalizer off"
-        case .running: return "Equalizer on"
-        case .unavailable(let why): return why
-        case .failed: return "Equalizer failed"
+        let reason: String
+        if case .failed(let failure) = audio.soundState { reason = " · " + failure }
+        else { reason = "" }
+        return VStack(alignment: .leading, spacing: 4) {
+            QuickRow(symbol: "speaker.wave.2", title: audio.playbackOutputName,
+                     value: audio.playbackRoute + reason, opens: .feature(.audio)) {
+                Toggle("Equalizer", isOn: Binding(get: { audio.settings.eq.enabled }, set: { audio.settings.eq.enabled = $0 })).toggleStyle(.switch).labelsHidden()
+            }
+            HStack {
+                if AppInfo.soundEnabled {
+                    Button("Open Sound") { Shared.nav.audioSection = .sound; Shared.openSection(.feature(.audio)) }.buttonStyle(.brandPlain)
+                }
+                if AppInfo.mixerEnabled {
+                    Button("Open Mixer") { Shared.nav.audioSection = .mixer; Shared.openSection(.feature(.audio)) }.buttonStyle(.brandPlain)
+                }
+                if case .failed = audio.soundState, audio.canStartSound {
+                    Button("Retry Sound") { audio.startSound() }.buttonStyle(.brandQuiet)
+                }
+            }.padding(.leading, 8)
         }
     }
 
@@ -222,20 +235,10 @@ struct QuickView: View {
     }
 
     private var micRow: some View {
-        QuickRow(symbol: "waveform", title: "Whoprrr Mic", value: micValue, opens: .feature(.microphone)) {
+        QuickRow(symbol: "waveform", title: "Whoprrr Mic", value: audio.microphoneCaptureTitle, opens: .feature(.microphone)) {
             Toggle("Process microphone through Whoprrr Mic", isOn: Binding(get: { audio.settings.mic.enabled }, set: { audio.enableMic($0) })).toggleStyle(.switch).labelsHidden()
         }
     }
-    private var micValue: String {
-        switch audio.micState {
-        case .off: return audio.driverInstalled ? "Off" : "Driver not installed"
-        case .running: return "Processing your mic"
-        case .driverMissing: return "Driver not loaded"
-        case .sourceMissing: return "Mic not found"
-        case .failed: return "Failed"
-        }
-    }
-
     private var displayRow: some View {
         QuickRow(symbol: "display", title: display.selected?.identity.productName ?? "External display",
                  value: display.selected == nil ? "Open to pick a display" : "Open display settings",
@@ -245,9 +248,9 @@ struct QuickView: View {
     private var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Button("Open main window") { Shared.showWindow() }.buttonStyle(.brand).keyboardShortcut("o")
+                Button("Open main window") { Shared.showWindow(page: .quick) }.buttonStyle(.brand).keyboardShortcut("o")
                     .background {
-                        Button("Open main window") { Shared.showWindow() }.keyboardShortcut(",")
+                        Button("Open main window") { Shared.showWindow(page: .quick) }.keyboardShortcut(",")
                             .opacity(0).accessibilityHidden(true).allowsHitTesting(false)
                     }
                 Spacer()

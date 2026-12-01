@@ -1,6 +1,7 @@
 import Foundation
 import CoreAudio
 import AudioToolbox
+import os
 
 public enum WhopperMic {
     /// UID of the virtual microphone the bundled driver publishes.
@@ -8,7 +9,10 @@ public enum WhopperMic {
     public static let driverPath = "/Library/Audio/Plug-Ins/HAL/WhopperMic.driver"
     public static var isInstalled: Bool { FileManager.default.fileExists(atPath: driverPath) }
     /// Whether coreaudiod currently exposes the device (installed *and* loaded).
-    public static func isLoaded(_ system: AudioSystem = CoreAudioSystem.shared) -> Bool { system.devices().contains { $0.uid == uid } }
+    public static func isLoaded(_ system: AudioSystem = CoreAudioSystem.shared) -> Bool { system.devices().contains { $0.uid == uid && $0.hasInput } }
+    public static func canUseSource(_ device: AudioDeviceInfo) -> Bool {
+        device.hasInput && device.uid != uid && !device.isWhopperInternal
+    }
 }
 
 public struct MicSettings: Codable, Equatable, Sendable {
@@ -77,7 +81,7 @@ final class MicChain {
 
     init(source: AudioDeviceInfo, sampleRate: Double, settings: MicSettings, rack: PluginRack) throws {
         self.rack = rack; self.sampleRate = sampleRate
-        processor = EQProcessor(sampleRate: sampleRate); processor.update(settings.chainProfile)
+        processor = EQProcessor(sampleRate: sampleRate, measuresPeak: false); processor.update(settings.chainProfile)
         dynamics = DynamicsProcessor(sampleRate: sampleRate); dynamics.update(gate: settings.gate, compressor: settings.compressor)
         scratch = .allocate(capacity: capacity); scratchR = .allocate(capacity: capacity)
         scratch.initialize(repeating: 0, count: capacity); scratchR.initialize(repeating: 0, count: capacity)
@@ -166,6 +170,7 @@ public final class MicEngine: @unchecked Sendable {
         case off
         case driverMissing
         case sourceMissing
+        case waiting
         case running(source: String)
         case failed(String)
     }
@@ -173,20 +178,25 @@ public final class MicEngine: @unchecked Sendable {
     private let system: AudioSystem
     private let lock = NSLock()
     private var settings = MicSettings()
+    private var preview = false
     /// The effect plugins on the microphone.
     public let rack = PluginRack()
     private var chain: MicChain?
-    private var chainSource: String?
+    private var configuredSource: AudioDeviceInfo?
+    private var configuredSettings: MicSettings?
+    private var devices: [AudioDeviceInfo] = []
     private var cancel: (@Sendable () -> Void)?
     private var meter: DispatchSourceTimer?
+    private var demandTimer: DispatchSourceTimer?
+    private var state: State?
     private let work = DispatchQueue(label: "gg.tico.whopper.mic")
     public var onState: (@Sendable (State) -> Void)?
     public var onLevels: (@Sendable (_ input: Float, _ output: Float) -> Void)?
 
     public init(system: AudioSystem) { self.system = system }
 
-    public func apply(_ s: MicSettings) {
-        lock.lock(); settings = s; let needObserve = cancel == nil && s.enabled; lock.unlock()
+    public func apply(_ s: MicSettings, preview: Bool = false) {
+        lock.lock(); settings = s; self.preview = preview; let needObserve = cancel == nil && s.enabled; lock.unlock()
         if needObserve {
             let c = system.observe { [weak self] in self?.work.async { self?.reconcile() } }
             lock.lock(); cancel = c; lock.unlock()
@@ -195,35 +205,94 @@ public final class MicEngine: @unchecked Sendable {
     }
 
     public func stop() {
-        lock.lock(); cancel?(); cancel = nil; settings.enabled = false; lock.unlock()
-        work.sync { self.teardown(); self.onState?(.off) }
+        lock.lock(); cancel?(); cancel = nil; settings.enabled = false; preview = false; lock.unlock()
+        work.sync { self.deactivate() }
     }
 
-    private func teardown() { meter?.cancel(); meter = nil; chain?.stop(); chain = nil; chainSource = nil; rack.clear() }
+    private func publish(_ next: State) {
+        guard next != state else { return }
+        state = next
+        onState?(next)
+    }
 
-    private func reconcile() {
-        lock.lock(); let s = settings; lock.unlock()
-        guard s.enabled else { teardown(); onState?(.off); return }
-        let devices = system.devices()
-        guard devices.contains(where: { $0.uid == WhopperMic.uid }) else { teardown(); onState?(.driverMissing); return }
-        guard let src = s.sourceUID.flatMap({ u in devices.first { $0.uid == u && $0.hasInput } }) else { teardown(); onState?(.sourceMissing); return }
+    private func deactivate() {
+        demandTimer?.cancel(); demandTimer = nil
+        teardown()
+        publish(.off)
+    }
 
-        if let c = chain, chainSource == src.uid {
+    private func teardown() {
+        meter?.cancel(); meter = nil
+        if let chain {
+            chain.stop()
+            MixerTrace.logger.notice("Mic processing stopped")
+            onLevels?(0, 0)
+        }
+        if configuredSettings != nil { rack.clear() }
+        chain = nil; configuredSource = nil; configuredSettings = nil
+    }
+
+    private func reconcile(refreshDevices: Bool = true) {
+        lock.lock(); let (s, preview) = (settings, self.preview); lock.unlock()
+        guard s.enabled else { deactivate(); return }
+        if refreshDevices { devices = system.devices() }
+        guard let virtual = devices.first(where: { $0.uid == WhopperMic.uid && $0.hasInput }) else {
+            teardown(); publish(.driverMissing); return
+        }
+        guard let src = devices.first(where: { $0.uid == s.sourceUID && WhopperMic.canUseSource($0) }) else {
+            teardown(); publish(.sourceMissing); return
+        }
+        observeDemand()
+        guard preview || Self.hasReader(of: virtual.objectID) else {
+            teardown(); publish(.waiting); return
+        }
+        guard configuredSettings != s || configuredSource != src else { return }
+
+        if let c = chain, configuredSource == src {
             c.processor.update(s.chainProfile); c.dynamics.update(gate: s.gate, compressor: s.compressor)
             rack.apply(slots: s.plugins, sampleRate: c.sampleRate)
+            configuredSettings = s
             return
         }
         teardown()
+        configuredSource = src; configuredSettings = s
         let rate: Double = HAL.get(src.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 48000
         do {
             rack.apply(slots: s.plugins, sampleRate: rate)
             let c = try MicChain(source: src, sampleRate: rate, settings: s, rack: rack)
-            chain = c; chainSource = src.uid
-            onState?(.running(source: src.name))
+            chain = c
+            MixerTrace.logger.notice("Mic processing started source=\(src.name, privacy: .private) rate=\(rate)")
+            publish(.running(source: src.name))
             let t = DispatchSource.makeTimerSource(queue: work)
             t.schedule(deadline: .now() + 0.1, repeating: 0.1)
             t.setEventHandler { [weak self] in if let p = self?.chain?.takePeaks() { self?.onLevels?(p.input, p.output) } }
             t.resume(); meter = t
-        } catch { onState?(.failed("\(error)")) }
+        } catch {
+            let message = String(describing: error)
+            MixerTrace.logger.error("Mic processing failed: \(message, privacy: .public)")
+            publish(.failed(message))
+        }
+    }
+
+    private func observeDemand() {
+        guard demandTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: work)
+        timer.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(200), leeway: .milliseconds(25))
+        timer.setEventHandler { [weak self] in self?.reconcile(refreshDevices: false) }
+        timer.resume()
+        demandTimer = timer
+    }
+
+    /// A process must have active input IO on the virtual mic. Its own playback and the
+    /// physical capture opened by this engine cannot keep the mic running.
+    private static func hasReader(of device: AudioObjectID) -> Bool {
+        guard #available(macOS 14.2, *) else { return false }
+        if HAL.get(device, kAudioDevicePropertyDeviceIsRunningSomewhere, UInt32(0)) == 0 { return false }
+        let ownPID = getpid()
+        return HAL.objectIDs(HAL.system, kAudioHardwarePropertyProcessObjectList).contains { process in
+            guard HAL.get(process, kAudioProcessPropertyIsRunningInput, UInt32(0)) == 1,
+                  let pid = HAL.get(process, kAudioProcessPropertyPID, pid_t(0)), pid > 0, pid != ownPID else { return false }
+            return HAL.objectIDs(process, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput).contains(device)
+        }
     }
 }

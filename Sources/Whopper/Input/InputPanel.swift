@@ -136,7 +136,7 @@ struct InputPanel: View {
     private func row(_ r: Rule) -> some View {
         BrandCard {
             HStack(alignment: .top, spacing: 8) {
-                Toggle("", isOn: Binding(get: { r.enabled }, set: { var n = r; n.enabled = $0; c.save(n) })).labelsHidden().toggleStyle(.switch).controlSize(.small)
+                Toggle(r.name.isEmpty ? describe(r) : r.name, isOn: Binding(get: { r.enabled }, set: { var n = r; n.enabled = $0; c.save(n) })).labelsHidden().toggleStyle(.switch).controlSize(.small)
                 VStack(alignment: .leading, spacing: 3) {
                     if !r.name.isEmpty { Text(r.name).font(Brand.display(14.5, .semibold)) }
                     Text(describe(r)).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -178,7 +178,7 @@ struct InputPanel: View {
             HStack {
                 SectionLabel("Mouse and Logitech buttons")
                 Spacer()
-                Button(c.learningLogitech ? "Press a button on the mouse…" : "Learn a button") {
+                Button(c.learningLogitech ? "Cancel mouse button learning" : "Learn a button") {
                     if c.learningLogitech { c.cancelLearn() } else {
                         c.learnLogitech { cid in edit(Rule(name: Reprog.name(of: UInt16(cid)), trigger: .logi(cid), tap: .command("clipboard.open"))) }
                     }
@@ -202,7 +202,7 @@ struct InputPanel: View {
                 }
             }
             if !c.logiDevices.isEmpty { LogiLastPress() }
-            Text("Whoprrr only takes over buttons that have a rule. Left and right click can’t be remapped. For a button that does one thing in one app, use “Add rule” and pick “Only in…”.")
+            Text("Whoprrr only takes over buttons that have a rule. Left and right click can’t be remapped. For a button that does one thing in one app, use “Add rule” and pick “Only in selected apps”.")
                 .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -349,6 +349,11 @@ struct RuleEditor: View {
                 if let conflict {
                     Text("Same trigger and scope as \(conflict.name.isEmpty ? "another enabled rule" : "“\(conflict.name)”"). The first matching rule runs.")
                         .font(Brand.caption).foregroundStyle(.orange)
+                    Button("Open conflicting rule") {
+                        let selected = conflict
+                        Shared.confirm("Open the conflicting rule?", message: "Any unsaved edits to this rule will be discarded.",
+                                       action: "Open rule") { Shared.input.ruleToEdit = selected }
+                    }.buttonStyle(.brandQuiet)
                 }
             }
 
@@ -378,7 +383,7 @@ struct RuleEditor: View {
                     Text(rule.layouts.isEmpty && rule.keyboardTypes.isEmpty ? "any keyboard" : "").font(Brand.caption2).foregroundStyle(.secondary)
                 }
                 HStack {
-                    Button(learningKeyboard ? "Type a key on that keyboard…" : "Learn a specific keyboard") { learningKeyboard ? stopLearning() : startLearning() }.buttonStyle(.brandQuiet)
+                    Button(learningKeyboard ? "Cancel keyboard learning" : "Learn a specific keyboard") { learningKeyboard ? stopLearning() : startLearning() }.buttonStyle(.brandQuiet)
                     ForEach(rule.keyboardTypes, id: \.self) { t in
                         HStack(spacing: 2) { Text("type \(t)").font(Brand.caption2); Button { rule.keyboardTypes.removeAll { $0 == t } } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
                             .padding(.horizontal, 6).padding(.vertical, 2).background(Brand.violet.opacity(0.14), in: Capsule())
@@ -391,7 +396,7 @@ struct RuleEditor: View {
             BrandCard {
                 SectionLabel("Where")
                 Picker("Apps for this rule", selection: $rule.scope.mode) {
-                    Text("Everywhere").tag(Scope.Mode.everywhere); Text("Only in…").tag(Scope.Mode.only); Text("Everywhere except…").tag(Scope.Mode.except)
+                    Text("Everywhere").tag(Scope.Mode.everywhere); Text("Only in selected apps").tag(Scope.Mode.only); Text("Everywhere except selected apps").tag(Scope.Mode.except)
                 }.pickerStyle(.segmented).labelsHidden()
                 if rule.scope.mode != .everywhere {
                     ForEach(rule.scope.bundleIDs, id: \.self) { b in

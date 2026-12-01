@@ -74,13 +74,14 @@ enum HAL {
         return cf.takeRetainedValue() as String
     }
 
-    static func objectIDs(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector) -> [AudioObjectID] {
-        var a = address(sel)
+    static func objectIDs(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector,
+                          scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> [AudioObjectID] {
+        var a = address(sel, scope)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(obj, &a, 0, nil, &size) == noErr, size > 0 else { return [] }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
         guard AudioObjectGetPropertyData(obj, &a, 0, nil, &size, &ids) == noErr else { return [] }
-        return ids
+        return Array(ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.size))
     }
 
     static func channelCount(_ dev: AudioObjectID, scope: AudioObjectPropertyScope) -> Int {

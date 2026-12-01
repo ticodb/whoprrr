@@ -121,7 +121,7 @@ struct SettingRow: View {
                     }
                 case .choice(let choices):
                     let extra = (spec.control == .colorPreset && v.current == Catalog.customTone) ? [Choice(Catalog.customTone, "Custom (from RGB)")] : []
-                    Picker("", selection: Binding(get: { v.current }, set: { m.commit(spec.control, value: $0) })) {
+                    Picker(spec.label, selection: Binding(get: { v.current }, set: { m.commit(spec.control, value: $0) })) {
                         ForEach(extra + choices, id: \.value) { Text($0.label).tag($0.value) }
                         if !(extra + choices).contains(where: { $0.value == v.current }) { Text("Value \(v.current)").tag(v.current) }
                     }.labelsHidden().disabled(!editable)
@@ -240,7 +240,7 @@ struct AutoMatchBox: View {
             Text("Put a camera where it sees BOTH screens at once and keep it still: an iPhone on a stand (Continuity Camera) or a webcam. The app lights each screen, measures, and adjusts the Samsung’s brightness and RGB gains until it matches the MacBook. No OSD needed.")
                 .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Picker("", selection: Binding(get: { camera.selectedID ?? "" }, set: { camera.selectedID = $0 })) {
+                Picker("Camera", selection: Binding(get: { camera.selectedID ?? "" }, set: { camera.selectedID = $0 })) {
                     if camera.devices.isEmpty { Text("No camera found").tag("") }
                     ForEach(camera.devices, id: \.uniqueID) { Text($0.localizedName).tag($0.uniqueID) }
                 }.labelsHidden().disabled(m.previewing || m.matching)
@@ -253,9 +253,12 @@ struct AutoMatchBox: View {
             Text("Tips: keep the room light steady, turn off Studio Light / Center Stage / tracking, and disable True Tone on the MacBook while matching.")
                 .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button(m.matching ? "Matching… (Esc cancels)" : "Match display to MacBook") { m.startMatch() }
+                Button("Match display to MacBook") { m.startMatch() }
                     .disabled(!m.canAutoMatch).buttonStyle(.borderedProminent)
-                if m.matching { Button("Cancel") { m.cancelMatch() } }
+                if m.matching {
+                    Text("Matching displays").font(Brand.caption).foregroundStyle(.secondary)
+                    Button("Cancel match") { m.cancelMatch() }.keyboardShortcut(.cancelAction)
+                }
             }
             if m.selectedUUID == nil || m.selected?.isBuiltIn == true {
                 Text("Pick a display on the Control tab first.").font(Brand.caption).foregroundStyle(.secondary)

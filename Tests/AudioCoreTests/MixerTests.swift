@@ -156,6 +156,37 @@ final class MixerTests: XCTestCase {
         XCTAssertNotEqual(plan, MixTapPlan(mix: mix, live: Array(live.dropLast())))
     }
 
+    func testUnadjustedNewcomerDoesNotRebuildAWorkingDedicatedRoute() {
+        var mix = MixSettings()
+        mix.set("music", volume: 0.4, muted: false, name: "Music")
+        let music = MixApp(id: "music", name: "Music", isPlaying: true, processIDs: [20])
+        let call = MixApp(id: "call", name: "Call", isPlaying: true, processIDs: [30])
+        let before = MixTapPlan(mix: mix, live: [music])
+        XCTAssertEqual(MixTapPlan(mix: mix, live: [music, call]).preservingTaps(from: before, mix: mix), before)
+
+        mix.set("call", volume: 1, muted: true, name: "Call")
+        let adjusted = MixTapPlan(mix: mix, live: [music, call])
+        XCTAssertEqual(adjusted.preservingTaps(from: before, mix: mix), adjusted)
+    }
+
+    func testSoundAppliesTheOwnersAdjustmentToOnlyItsWebKitClient() {
+        let apps = [
+            MixRunningApp(pid: 20, id: "gg.tico.brwsrrr", name: "brwsrrr"),
+            MixRunningApp(pid: 30, id: "com.apple.Safari", name: "Safari"),
+        ]
+        let groups = groupMixProcesses([
+            MixProcess(objectID: 51, pid: 21, bundleID: "com.apple.WebKit.GPU", ancestors: [20], isPlaying: true),
+            MixProcess(objectID: 52, pid: 31, bundleID: "com.apple.WebKit.GPU", ancestors: [30], isPlaying: true),
+            MixProcess(objectID: 53, pid: 41, bundleID: "com.apple.WebKit.GPU", ancestors: [], isPlaying: true),
+        ], apps: apps, ownPID: 10)
+        var playback = MixPlaybackHistory()
+        var mix = MixSettings()
+        mix.set("gg.tico.brwsrrr", volume: 0.25, muted: false, name: "brwsrrr")
+        XCTAssertEqual(mix.soundGains(for: playback.update(groups)), [
+            "gg.tico.brwsrrr": 0.25, ":pid:21:com.apple.WebKit.GPU": 0.25,
+        ])
+    }
+
     func testDormantAudioClientsStayHiddenAndHeardAppsSurvivePauses() throws {
         var history = MixPlaybackHistory()
         func app(_ id: String, playing: Bool = false) -> MixApp {

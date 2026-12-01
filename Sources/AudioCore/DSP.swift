@@ -94,10 +94,14 @@ public final class EQProcessor: @unchecked Sendable {
     private var bypass = true
     private var pending: (sections: [BiquadCoefficients], gain: Float, bypass: Bool)?
     private var lock = os_unfair_lock()
-    /// Highest absolute sample seen since the last read; the UI meter and the signal check read it.
+    private let measuresPeak: Bool
+    /// Highest absolute sample seen since the last read when standalone metering is enabled.
     public private(set) var peak: Float = 0
 
-    public init(sampleRate: Double) { self.sampleRate = sampleRate }
+    public init(sampleRate: Double, measuresPeak: Bool = true) {
+        self.sampleRate = sampleRate
+        self.measuresPeak = measuresPeak
+    }
 
     public func update(_ p: EQProfile) {
         let active = p.bands.filter { abs($0.gainDB) >= 0.05 || $0.kind == .highPass || $0.kind == .lowPass }
@@ -122,10 +126,9 @@ public final class EQProcessor: @unchecked Sendable {
     /// In-place on two channel buffers.
     public func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
         adopt()
-        var pk: Float = 0
         if bypass {
-            for i in 0..<frames { pk = max(pk, abs(left[i]), abs(right[i])) }
-            peak = max(peak, pk); return
+            if measuresPeak { recordPeak(left, right, frames: frames) }
+            return
         }
         for (k, c) in sections.enumerated() {
             var sl = stateL[k], sr = stateR[k]
@@ -139,9 +142,14 @@ public final class EQProcessor: @unchecked Sendable {
         }
         for i in 0..<frames {
             left[i] = Self.softLimit(left[i] * gain); right[i] = Self.softLimit(right[i] * gain)
-            pk = max(pk, abs(left[i]), abs(right[i]))
         }
-        peak = max(peak, pk)
+        if measuresPeak { recordPeak(left, right, frames: frames) }
+    }
+
+    private func recordPeak(_ left: UnsafePointer<Float>, _ right: UnsafePointer<Float>, frames: Int) {
+        var peak = self.peak
+        for i in 0..<frames { peak = max(peak, abs(left[i]), abs(right[i])) }
+        self.peak = peak
     }
 
     /// Transparent below 0.9, a smooth knee above it, never beyond 1.0.
@@ -238,44 +246,83 @@ public struct OutputDynamicsSettings: Codable, Equatable, Sendable {
 
 /// Stereo-linked compressor followed by a peak limiter. One gain for both channels, so the stereo image does not move.
 public final class StereoDynamics: @unchecked Sendable {
-    private let sr: Double
-    private var s = OutputDynamicsSettings()
-    private var cEnv = 0.0, limGain = 1.0
-    private var lock = os_unfair_lock()
-    private var pending: OutputDynamicsSettings?
+    private struct Coefficients {
+        let compressor: CompressorSettings
+        let limiterEnabled: Bool
+        let attack: Double
+        let release: Double
+        let limiterRelease: Double
+        let makeup: Double
+        let ceiling: Double
+        let threshold: Double
+        let reductionSlope: Double
 
-    public init(sampleRate: Double) { sr = sampleRate }
+        init(_ settings: OutputDynamicsSettings, sampleRate: Double) {
+            func coefficient(_ milliseconds: Double) -> Double {
+                exp(-1 / (max(milliseconds, 0.1) * 0.001 * sampleRate))
+            }
 
-    public func update(_ settings: OutputDynamicsSettings) {
-        os_unfair_lock_lock(&lock); pending = settings; os_unfair_lock_unlock(&lock)
+            compressor = settings.compressor
+            limiterEnabled = settings.limiterEnabled
+            attack = coefficient(compressor.attackMs)
+            release = coefficient(compressor.releaseMs)
+            limiterRelease = coefficient(settings.limiterReleaseMs)
+            makeup = pow(10, compressor.makeupDB / 20)
+            ceiling = pow(10, settings.ceilingDB / 20)
+            threshold = pow(10, compressor.thresholdDB / 20)
+            reductionSlope = 1 - 1 / max(compressor.ratio, 1)
+        }
+
+        var isActive: Bool { compressor.enabled || limiterEnabled }
     }
 
-    private func coef(_ ms: Double) -> Double { exp(-1.0 / (max(ms, 0.1) * 0.001 * sr)) }
+    private let sampleRate: Double
+    private var coefficients: Coefficients
+    private var cEnv = 0.0, limGain = 1.0
+    private var lock = os_unfair_lock()
+    private var pending: Coefficients?
+
+    public init(sampleRate: Double) {
+        self.sampleRate = sampleRate
+        coefficients = Coefficients(OutputDynamicsSettings(), sampleRate: sampleRate)
+    }
+
+    public func update(_ settings: OutputDynamicsSettings) {
+        let next = Coefficients(settings, sampleRate: sampleRate)
+        os_unfair_lock_lock(&lock)
+        pending = next
+        os_unfair_lock_unlock(&lock)
+    }
 
     public func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
-        if os_unfair_lock_trylock(&lock) { if let p = pending { s = p; pending = nil }; os_unfair_lock_unlock(&lock) }
-        guard s.isActive else { cEnv = 0; limGain = 1; return }
-        let comp = s.compressor
-        let cA = coef(comp.attackMs), cR = coef(comp.releaseMs), lR = coef(s.limiterReleaseMs)
-        let makeup = comp.enabled ? pow(10, comp.makeupDB / 20) : 1
-        let ceiling = pow(10, s.ceilingDB / 20)
+        if os_unfair_lock_trylock(&lock) {
+            if let next = pending { coefficients = next; pending = nil }
+            os_unfair_lock_unlock(&lock)
+        }
+        let c = coefficients
+        guard c.isActive else { cEnv = 0; limGain = 1; return }
         for i in 0..<frames {
             var l = Double(left[i]), r = Double(right[i])
-            if comp.enabled {
+            if c.compressor.enabled {
                 let level = max(abs(l), abs(r))
-                cEnv = level > cEnv ? cA * cEnv + (1 - cA) * level : cR * cEnv + (1 - cR) * level
-                let over = 20 * log10(max(cEnv, 1e-9)) - comp.thresholdDB
-                let reduction = over > 0 ? over * (1 - 1 / max(comp.ratio, 1)) : 0
-                let g = pow(10, -reduction / 20) * makeup
-                l *= g; r *= g
+                let coefficient = level > cEnv ? c.attack : c.release
+                cEnv = coefficient * cEnv + (1 - coefficient) * level
+                let envelope = max(cEnv, 1e-9)
+                var gain = c.makeup
+                if c.reductionSlope != 0, envelope > c.threshold {
+                    // Keep the original gain curve above threshold. Below it, only makeup applies.
+                    let over = 20 * log10(envelope) - c.compressor.thresholdDB
+                    if over > 0 { gain *= pow(10, -over * c.reductionSlope / 20) }
+                }
+                l *= gain; r *= gain
             }
-            if s.limiterEnabled {
+            if c.limiterEnabled {
                 let peak = max(abs(l), abs(r))
-                let need = peak > ceiling ? ceiling / peak : 1
+                let need = peak > c.ceiling ? c.ceiling / peak : 1
                 // Instant attack so nothing overshoots; smooth release so it does not pump.
-                limGain = need < limGain ? need : lR * limGain + (1 - lR) * need
+                limGain = need < limGain ? need : c.limiterRelease * limGain + (1 - c.limiterRelease) * need
                 l *= limGain; r *= limGain
-                l = min(max(l, -ceiling), ceiling); r = min(max(r, -ceiling), ceiling)
+                l = min(max(l, -c.ceiling), c.ceiling); r = min(max(r, -c.ceiling), c.ceiling)
             }
             left[i] = Float(l); right[i] = Float(r)
         }

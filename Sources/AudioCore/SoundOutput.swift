@@ -91,13 +91,14 @@ final class SoundLoopback: EQRouting {
 /// Owns one explicitly started Sound session. All lifecycle calls run on the EQ control queue.
 final class SoundSession {
     enum Problem: LocalizedError {
-        case missingDriver, missingOutput, gainTable(OSStatus), watchdog, changedOutput, switchFailed, stoppedRendering
+        case missingDriver, missingOutput, gainTable(OSStatus), volumeControl, watchdog, changedOutput, switchFailed, stoppedRendering
 
         var errorDescription: String? {
             switch self {
             case .missingDriver: "Whoprrr Sound isn’t available. Install the driver and try again."
             case .missingOutput: "Choose a physical stereo output before starting Whoprrr Sound."
             case .gainTable(let status): "Could not set the app levels in Whoprrr Sound (OSStatus \(status))."
+            case .volumeControl: "Could not connect Whoprrr Sound to this output’s macOS volume controls."
             case .watchdog: "Could not start the helper that restores your output."
             case .changedOutput: "Your output changed in macOS. Whoprrr Sound stopped."
             case .switchFailed: "macOS didn’t switch playback to Whoprrr Sound."
@@ -106,9 +107,10 @@ final class SoundSession {
         }
     }
 
-    let chain: TapChain
-    let output: AudioDeviceInfo
+    private(set) var chain: TapChain
+    private(set) var output: AudioDeviceInfo
     private(set) var settings: OutputEQSettings
+    let volumeBridge: SoundVolumeBridge
     private let sound: AudioDeviceInfo
     private let previous: AudioDeviceInfo
     private let guardProcess = Process()
@@ -116,43 +118,64 @@ final class SoundSession {
     private var closed = false
     private var switchedOutput = false
     private var gains: [String: Float]?
+    private var lastRendererRestart: DispatchTime?
     private static let gainSelector: AudioObjectPropertySelector = 0x7773676e // 'wsgn'
 
-    init(settings: OutputEQSettings, mix: MixSettings, rack: PluginRack, watchdog: URL) throws {
+    init(settings: OutputEQSettings, mix: MixSettings, apps: [MixApp] = [], rack: PluginRack, watchdog: URL) throws {
         guard let sound = HAL.device(uid: SoundOutput.uid) else { throw Problem.missingDriver }
         guard let previous = SoundOutput.current(), SoundOutput.physical(previous) else { throw Problem.missingOutput }
         let selected = settings.targetUID ?? previous.uid
         guard let output = HAL.device(uid: selected), SoundOutput.physical(output) else { throw Problem.missingOutput }
-        let rate = HAL.get(output.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 0
-        guard rate.isFinite, rate > 0 else { throw Problem.missingOutput }
-
-        let routing = try SoundLoopback(sound: sound, output: output)
         self.sound = sound
         self.output = output
         self.previous = previous
         self.settings = settings
-        let trace = MixerTrace(device: output.name, rate: rate, mix: mix)
-        chain = try TapChain(deviceUID: output.uid, sampleRate: rate, muted: true, renders: true,
-                             profile: settings.profile(for: output.uid), dynamics: settings.dynamics, rack: rack,
-                             trace: trace, reason: "start Whoprrr Sound", gapStart: nil, sound: routing)
+        self.volumeBridge = SoundVolumeBridge(deviceID: sound.objectID)
+        chain = try Self.makeRenderer(sound: sound, output: output, settings: settings, rack: rack)
         do {
-            try updateGains(mix)
-            rack.apply(slots: settings.plugins, sampleRate: rate)
-            try chain.start()
-            let deadline = DispatchTime.now() + .milliseconds(1250)
-            while chain.renderedAt == 0 && !chain.layoutFailed && DispatchTime.now() < deadline {
-                Thread.sleep(forTimeInterval: 0.010)
-            }
-            guard chain.renderedAt != 0, !chain.layoutFailed else { throw TapChain.BuildError.noRender }
+            try updateGains(mix.soundGains(for: apps))
+            try Self.startRenderer(chain)
             try launchGuard(watchdog)
+            guard SoundOutput.currentUID() == previous.uid else { throw Problem.changedOutput }
+            guard volumeBridge.attach(to: output) else { throw Problem.volumeControl }
             guard SoundOutput.currentUID() == previous.uid else { throw Problem.changedOutput }
             guard HAL.set(HAL.system, SoundOutput.defaultOutput, sound.objectID) == noErr else { throw Problem.switchFailed }
             switchedOutput = true
-            guard SoundOutput.currentUID() == SoundOutput.uid else { throw Problem.switchFailed }
+            let deadline = DispatchTime.now() + .milliseconds(350)
+            while true {
+                let current = SoundOutput.currentUID()
+                if current == SoundOutput.uid { break }
+                guard current == previous.uid || current == nil else { throw Problem.changedOutput }
+                guard DispatchTime.now() < deadline else { throw Problem.switchFailed }
+                Thread.sleep(forTimeInterval: 0.010)
+            }
+            MixerTrace.logger.notice("Sound started output=\(output.name, privacy: .private) hardware_input_channels=\(output.inputChannels)")
         } catch {
             stop()
             throw error
         }
+    }
+
+    private static func makeRenderer(sound: AudioDeviceInfo, output: AudioDeviceInfo, settings: OutputEQSettings,
+                                     rack: PluginRack, fadeIn: Bool = false) throws -> TapChain {
+        let rate = HAL.get(output.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 0
+        guard rate.isFinite, rate > 0 else { throw Problem.missingOutput }
+        let routing = try SoundLoopback(sound: sound, output: output)
+        let trace = MixerTrace(device: output.name, rate: rate, mix: MixSettings())
+        let renderer = try TapChain(deviceUID: output.uid, sampleRate: rate, muted: true, renders: true,
+                                    profile: settings.profile(for: output.uid), dynamics: settings.dynamics, rack: rack,
+                                    fadeIn: fadeIn, trace: trace, reason: "start Whoprrr Sound", gapStart: nil, sound: routing)
+        rack.apply(slots: settings.plugins, sampleRate: rate)
+        return renderer
+    }
+
+    private static func startRenderer(_ renderer: TapChain) throws {
+        try renderer.start()
+        let deadline = DispatchTime.now() + .milliseconds(1250)
+        while renderer.renderedAt == 0 && !renderer.layoutFailed && DispatchTime.now() < deadline {
+            Thread.sleep(forTimeInterval: 0.010)
+        }
+        guard renderer.renderedAt != 0, !renderer.layoutFailed else { throw TapChain.BuildError.noRender }
     }
 
     private func launchGuard(_ executable: URL) throws {
@@ -168,8 +191,7 @@ final class SoundSession {
         guard guardProcess.isRunning else { throw Problem.watchdog }
     }
 
-    func updateGains(_ mix: MixSettings) throws {
-        let next = mix.apps.mapValues(\.gain)
+    private func updateGains(_ next: [String: Float]) throws {
         guard next != gains else { return }
         let table = next as NSDictionary
         let status = HAL.set(sound.objectID, Self.gainSelector, Unmanaged.passUnretained(table))
@@ -177,8 +199,8 @@ final class SoundSession {
         gains = next
     }
 
-    func update(_ next: OutputEQSettings, mix: MixSettings) throws {
-        try updateGains(mix)
+    func update(_ next: OutputEQSettings, gains: [String: Float]) throws {
+        try updateGains(gains)
         if next.profile(for: output.uid) != settings.profile(for: output.uid) {
             chain.processor.update(next.profile(for: output.uid))
         }
@@ -190,8 +212,9 @@ final class SoundSession {
     func checkHealth(checkDevices: Bool = false) throws {
         guard guardProcess.isRunning else { throw Problem.watchdog }
         if checkDevices {
-            guard SoundOutput.currentUID() == SoundOutput.uid else { throw Problem.changedOutput }
-            guard HAL.get(output.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) == chain.sampleRate else {
+            if let current = SoundOutput.currentUID(), current != SoundOutput.uid { throw Problem.changedOutput }
+            if let rate = HAL.get(output.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)),
+               rate.isFinite, rate > 0, rate != chain.sampleRate {
                 throw Problem.stoppedRendering
             }
         }
@@ -199,16 +222,51 @@ final class SoundSession {
         guard !chain.layoutFailed, now - min(now, chain.renderedAt) < 1_500_000_000 else { throw Problem.stoppedRendering }
     }
 
+    /// Recover the renderer on the same physical output while clients stay on
+    /// the virtual device. Never take back an output the user changed in macOS.
+    func ensureHealthy(checkDevices: Bool = false, onReconnect: () -> Void = {}) throws -> Bool {
+        do { try checkHealth(checkDevices: checkDevices) }
+        catch Problem.stoppedRendering {
+            guard SoundOutput.currentUID() == SoundOutput.uid else { throw Problem.changedOutput }
+            let now = DispatchTime.now()
+            if let lastRendererRestart, now < lastRendererRestart + .seconds(3) { throw Problem.stoppedRendering }
+            guard let currentOutput = HAL.device(uid: output.uid), SoundOutput.physical(currentOutput) else {
+                throw Problem.missingOutput
+            }
+            lastRendererRestart = now
+            onReconnect()
+            MixerTrace.logger.notice("Sound renderer reconnecting")
+            let rack = chain.rack
+            chain.stop(reason: "reconnect Whoprrr Sound")
+            let replacement = try Self.makeRenderer(sound: sound, output: currentOutput, settings: settings, rack: rack, fadeIn: true)
+            try Self.startRenderer(replacement)
+            guard SoundOutput.currentUID() == SoundOutput.uid else { throw Problem.changedOutput }
+            if currentOutput.objectID != output.objectID, !volumeBridge.attach(to: currentOutput) {
+                throw Problem.volumeControl
+            }
+            chain = replacement
+            output = currentOutput
+            MixerTrace.logger.notice("Sound renderer reconnected")
+            return true
+        }
+        return false
+    }
+
     func stop() {
         guard !closed else { return }
         closed = true
-        if switchedOutput { SoundOutput.recover(previousUID: previous.uid) }
+        if switchedOutput {
+            volumeBridge.synchronize(output: output)
+            SoundOutput.recover(previousUID: previous.uid)
+            MixerTrace.logger.notice("Sound session ended")
+        }
+        volumeBridge.detach()
         // Once the default has left Sound, an old helper must not act on a later session.
         if let current = SoundOutput.currentUID(), current != SoundOutput.uid, guardProcess.isRunning {
             guardProcess.terminate()
         }
         try? guardPipe.fileHandleForWriting.close()
-        if gains != nil { try? updateGains(MixSettings()) }
+        if gains != nil { try? updateGains([:]) }
         chain.stop(reason: "stop Whoprrr Sound")
     }
 

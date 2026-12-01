@@ -2,7 +2,7 @@
 
 This branch integrates the native changes on top of beta 13 (`4928e0b`). The side-by-side QA app uses the bundle ID `gg.tico.whopper.qa.beta`, keeps its data in `Application Support/Whopper Beta QA`, and runs permission checks and enabled features when opened. Activate with your Whoprrr key to test backup ownership and Picklsss. Open the documents from Backups or Picklsss inside the beta. Set `WHOPPER_NO_START=1` when launching a screenshot or review fixture. Fixtures can use a temporary data directory. macOS sees the QA build as a separate app for privacy grants. The production bundle ID, update feed and data directory are used by the normal build.
 
-Build it with `WHOPRRR_QA=1 SIGN_IDENTITY=- scripts/build-app.sh`. For an EQ-only candidate, add `WHOPRRR_EQ_ONLY=1`. This preserves the mixer settings on disk and feeds an empty mixer configuration to the running EQ engine. The app starts with the Core Audio tap route. Whoprrr Sound is a session-only QA option under Audio.
+Build the optimized QA bundle with `WHOPRRR_QA=1 SIGN_IDENTITY=- scripts/build-app.sh`. Add `WHOPRRR_QA_DEBUG=1` for debug fixtures. For an EQ-only candidate, add `WHOPRRR_EQ_ONLY=1`. This preserves the mixer settings on disk and feeds an empty mixer configuration to the running EQ engine. The app starts with the Core Audio tap route. Whoprrr Sound is a session-only QA option under Audio.
 
 ## Audit coverage
 
@@ -46,3 +46,15 @@ Gain matching in this build uses the client bundle ID Core Audio reports. A brow
 Confirm which clients Core Audio identifies before mixing, including shared helper processes and apps pinned to another output. Run known signal levels through joins, exits, rapid restarts, device changes, sleep, crash, uninstall and recovery. Check for first-sample gain escape, silence, duplicate playback and feedback. Measure xruns and end-to-end latency and compare combined RSS and CPU across Whoprrr, coreaudiod and effect hosts. Keep hardware, sample rate, buffer size, app count and plug-ins identical for the A/B comparison.
 
 Run `Driver/build-driver.sh sound` and `Driver/build/driver_test Driver/build/WhopperSound.driver --sound --bench` after compiling the driver test as described in [Building](../building.md). In a fake host, five batches of 200,000 iterations took a median of 0.438 µs per 256 stereo frames with one attenuated client and loopback. The driver reserves 256 KiB for stereo samples and timestamp tags. These figures cover only driver work. Real playback measurements need the app, Core Audio, physical output and recovery helper.
+
+### Compare the playback routes
+
+Use the same optimized QA bundle, physical output, source, EQ, effects, dynamics, app levels, and microphone use in both captures. Let playback settle before starting each capture. The collector checks the default route and measures Whoprrr, Core Audio, the Sound guard when present, and any Audio Unit hosts. It leaves device selections and audio settings as set.
+
+```sh
+python3 scripts/sample-audio-resources.py "/Applications/Whoprrr Beta QA 3.app" standard standard.json
+# Enable Whoprrr Sound with the same physical output, then wait for playback to settle.
+python3 scripts/sample-audio-resources.py "/Applications/Whoprrr Beta QA 3.app" sound sound.json
+```
+
+Alternate routes for repeated captures. Compare the CPU of Whoprrr, Core Audio, and the guard together. Inspect Audio Unit hosts separately unless you can attribute them to Whoprrr. Report physical memory footprint by process. Verify playback continuity and first-sample attenuation alongside CPU before changing the default.

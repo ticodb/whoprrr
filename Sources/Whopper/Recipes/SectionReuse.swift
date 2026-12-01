@@ -168,7 +168,10 @@ struct SectionReuse {
             guard let eqData = RecipeJSON.encode(eq), let settings = JSONValue.parse(eqData) else { return nil }
             fields["outputSettings"] = settings
             return JSONValue.object(fields).encoded()
-        case "audio.mic": return RecipeJSON.encode(audio.mic)
+        case "audio.mic":
+            let mic = audio.mic
+            return RecipeJSON.encode(MicPresetPayload(gainDB: mic.gainDB, highPassEnabled: mic.highPassEnabled,
+                highPassHz: mic.highPassHz, eq: mic.eq, gate: mic.gate, compressor: mic.compressor, plugins: mic.plugins))
         case "audio.mix": return RecipeJSON.encode(audio.mix)
         case "audio.outputfx": return RecipeJSON.encode(OutputFXPayload(dynamics: audio.eq.dynamics, plugins: audio.eq.plugins))
         case "audio.inputPin": return RecipeJSON.encode(audio.inputPin)
@@ -206,10 +209,8 @@ struct SectionReuse {
                 audio.mic.eq = curve
             } else {
                 guard var mic = RecipeJSON.decode(MicSettings.self, from: source.data) else { return nil }
-                if JSONValue.parse(source.data)?["enabled"] == nil {
-                    mic.enabled = audio.mic.enabled
-                    mic.sourceUID = audio.mic.sourceUID
-                }
+                mic.enabled = audio.mic.enabled
+                mic.sourceUID = audio.mic.sourceUID
                 audio.mic = mic
             }
         case "audio.mix":
@@ -255,12 +256,36 @@ struct SectionReuse {
         } else {
             message = "Replaces the \(setting) on this Mac."
         }
+        if isAudioPreset, let current, let candidate {
+            message += "\n\nCurrent: \(summary(current))\n\nSaved: \(summary(candidate))"
+            if key == "audio.mic" { message += "\n\nKeeps the microphone source and processing switch." }
+            if key == "audio.outputfx" { message += "\n\nKeeps the equalizer, app levels and listening device." }
+        }
         if key == "input", let old = current.flatMap({ RecipeJSON.decode(InputSettings.self, from: $0) }),
            let new = candidate.flatMap({ RecipeJSON.decode(InputSettings.self, from: $0) }) {
             let diff = Self.describeRules(before: old.rules, after: new.rules)
             if !diff.isEmpty { message += " " + diff }
         }
         return message
+    }
+
+    var isAudioPreset: Bool { key == "audio.mic" || key == "audio.outputfx" }
+    var presetName: String { key == "audio.mic" ? "mic preset" : "chain" }
+
+    func summary(_ data: Data) -> String {
+        guard let audio = RecipeJSON.decode(AudioSettings.self, from: data) else { return "Unavailable" }
+        func effects(_ slots: [PluginSlot]) -> String {
+            slots.isEmpty ? "No Audio Units" : slots.map {
+                $0.name + ($0.enabled ? "" : " (bypassed)")
+            }.joined(separator: ", ")
+        }
+        if key == "audio.outputfx" {
+            let dynamics = audio.eq.dynamics
+            return effects(audio.eq.plugins) + ". Compressor \(dynamics.compressor.enabled ? "on" : "off"), limiter \(dynamics.limiterEnabled ? "on" : "off")."
+        }
+        let mic = audio.mic
+        let cutoff = mic.highPassEnabled ? "\(Int(mic.highPassHz)) Hz" : "off"
+        return "Gain \(mic.gainDB.formatted()) dB, rumble cut \(cutoff), EQ \(mic.eq.enabled ? "on" : "off"), gate \(mic.gate.enabled ? "on" : "off"), compressor \(mic.compressor.enabled ? "on" : "off"). " + effects(mic.plugins)
     }
 
     static func describeRules(before: [Rule], after: [Rule]) -> String {

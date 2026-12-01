@@ -5,6 +5,7 @@ import AppKit
 /// Version, how to report a problem, the privacy promise and who made what Whoprrr stands on.
 struct AboutView: View {
     @State private var copied = false
+    @State private var diagnostics: String?
     @ObservedObject private var updates = UpdateController.shared
 
     /// "Activated on this Mac until 25 December 2026 · Mac 2 of 3". Never the key: the app does not keep it.
@@ -48,7 +49,7 @@ struct AboutView: View {
                         case .failed: StatusChip(text: "Couldn’t check for updates", tone: .warn)
                         case .available: Text("An update is available.").font(Brand.callout)
                         }
-                        Button("Check now") { updates.checkForUpdates() }.buttonStyle(.brandQuiet).disabled(!updates.canCheck)
+                        Button("Check for updates") { updates.checkForUpdates() }.buttonStyle(.brandQuiet).disabled(!updates.canCheck)
                     }
                 }
             }
@@ -58,11 +59,14 @@ struct AboutView: View {
                 Text("Whoprrr is in public beta. It changes real things on your Mac: display brightness over DDC, key and mouse events, system audio. Please report anything odd, and keep Emergency off (⌃⌥⇧⌘⎋) in mind while you try the keys and mouse rules.")
                     .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Button("Report a problem") { DiagnosticsReport.copy(); copied = true; NSWorkspace.shared.open(AppInfo.issuesURL) }.buttonStyle(.brand)
-                    Button(copied ? "Copied" : "Copy redacted diagnostics") { DiagnosticsReport.copy(); copied = true }.buttonStyle(.brandQuiet)
+                    Button("Open issue form") { NSWorkspace.shared.open(AppInfo.issuesURL) }.buttonStyle(.brand)
+                    Button("Review redacted diagnostics") { diagnostics = DiagnosticsReport.make() }.buttonStyle(.brandQuiet)
                     Button("Open data folder") { NSWorkspace.shared.open(Self.dataFolder) }.buttonStyle(.brandQuiet)
                 }
-                Text("“Report a problem” copies a short diagnostics summary (versions, permission states, counts: no device names, clipboard contents or rules) and opens the issue form. Paste it in.")
+                if copied {
+                    Text("Redacted diagnostics copied.").font(Brand.caption).accessibilityAddTraits(.updatesFrequently)
+                }
+                Text("Diagnostics include versions, permission states and counts. You can read the report before copying it.")
                     .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 
@@ -101,6 +105,25 @@ struct AboutView: View {
 
             Text("\(AppInfo.name) is released under the \(AppInfo.licenseName). It is not affiliated with or endorsed by Apple, Samsung, Logitech, RØDE or any other company named here; all names are trademarks of their owners. Full notices: ACKNOWLEDGMENTS.md and THIRD_PARTY_LICENSES.md in the project.")
                 .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .sheet(isPresented: Binding(get: { diagnostics != nil }, set: { if !$0 { diagnostics = nil } })) {
+            if let diagnostics {
+                VStack(alignment: .leading, spacing: 12) {
+                    PanelHeader("Review redacted diagnostics", symbol: "doc.text")
+                    ScrollView {
+                        Text(diagnostics).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxHeight: 280)
+                    HStack {
+                        Spacer()
+                        Button("Cancel") { self.diagnostics = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                        Button("Copy report") {
+                            copied = DiagnosticsReport.copy(diagnostics)
+                            if copied { self.diagnostics = nil }
+                        }.buttonStyle(.brand)
+                    }
+                }.padding(22).frame(width: 475)
+            }
         }
         .onAppear { updates.lookQuietly() }
     }

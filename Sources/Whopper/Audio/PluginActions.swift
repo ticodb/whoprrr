@@ -14,6 +14,21 @@ extension AudioModel {
     private func rack(_ t: PluginTarget) -> PluginRack { t == .mic ? micEngine.rack : eqEngine.rack }
 
     func addPlugin(_ info: PluginInfo, to t: PluginTarget) { syncPluginStates(); setPlugins(t, plugins(t) + [info.makeSlot()]) }
+    func replacePlugin(_ id: UUID, with info: PluginInfo, in target: PluginTarget) {
+        syncPluginStates()
+        updatePlugin(id, in: target) { slot in
+            let oldID = slot.id
+            slot = info.makeSlot()
+            slot.id = oldID
+        }
+    }
+
+    func restorePluginState(_ data: Data, slot id: UUID, in target: PluginTarget) -> Bool {
+        guard plugins(target).contains(where: { $0.id == id }) else { return false }
+        updatePlugin(id, in: target) { $0.state = data }
+        return true
+    }
+
     func removePlugin(_ id: UUID, from t: PluginTarget) { setPlugins(t, plugins(t).filter { $0.id != id }) }
     func movePlugin(_ id: UUID, in t: PluginTarget, by delta: Int) {
         var list = plugins(t)

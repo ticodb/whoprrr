@@ -1,8 +1,11 @@
 import SwiftUI
+import AppKit
 import AudioCore
+import WhopperKit
 
 struct MicPanel: View {
     @EnvironmentObject var m: AudioModel
+    @State private var micTest: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -10,23 +13,41 @@ struct MicPanel: View {
             SectionControls("audio.mic", share: .microphone)
             MicrophoneInputSection()
             Divider()
-            driverSection
+            DisclosureRow("Driver settings") { driverSection.padding(.top, 5) }
+            BrandCard {
+                Label(m.microphoneCaptureTitle, systemImage: "mic").font(Brand.headline)
+                if m.settings.mic.enabled, m.micPermission == .granted {
+                    engineStatus
+                    if case .running = m.micState {
+                        meter.accessibilityHidden(true)
+                    }
+                    Button(micTest == nil ? "Test microphone" : "Stop microphone test") { toggleTest() }
+                        .buttonStyle(.brandQuiet)
+                        .disabled(!m.micLoaded || m.settings.mic.sourceUID == nil || (micTest == nil && (m.testingMic || microphoneIsInUse)))
+                } else if m.settings.mic.enabled { permissionStatus }
+                Text("Whoprrr processes mic audio on this Mac and doesn’t upload it. Your calling or recording app can send or save the processed audio.")
+                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             Divider()
             Toggle("Process my mic and send it to Whoprrr Mic", isOn: Binding(get: { m.settings.mic.enabled }, set: { m.enableMic($0) }))
                 .disabled(!m.micLoaded)
-            engineStatus
             if m.settings.mic.enabled {
                 Picker("Microphone source", selection: Binding(get: { m.settings.mic.sourceUID ?? "" }, set: { m.settings.mic.sourceUID = $0.isEmpty ? nil : $0 })) {
-                    Text("Choose…").tag("")
+                    Text("Choose a source").tag("")
+                    if let source = m.settings.mic.sourceUID, !m.inputDevices.contains(where: { $0.uid == source }) {
+                        Text("\(m.name(for: source)) (unavailable)").tag(source)
+                    }
                     ForEach(m.inputDevices) { Text($0.name).tag($0.uid) }
                 }
-                meter
-                Label("Choose Whoprrr Mic in your call or recording app to use the processed input.", systemImage: "arrow.turn.down.right")
-                    .font(Brand.caption).foregroundStyle(.secondary)
+                if let mic = m.micDevice {
+                    Label("Choose \(mic.name) in your call or recording app to use the processed input.", systemImage: "arrow.turn.down.right")
+                        .font(Brand.caption).foregroundStyle(.secondary)
+                }
                 slider("Gain", Binding(get: { m.settings.mic.gainDB }, set: { m.settings.mic.gainDB = $0 }), -12...24, "dB")
                 HStack {
                     Toggle("Cut rumble below", isOn: Binding(get: { m.settings.mic.highPassEnabled }, set: { m.settings.mic.highPassEnabled = $0 }))
-                    Slider(value: Binding(get: { m.settings.mic.highPassHz }, set: { m.settings.mic.highPassHz = $0 }), in: 40...200, step: 5)
+                    Slider(value: Binding(get: { m.settings.mic.highPassHz }, set: { m.settings.mic.highPassHz = $0 }), in: 40...200, step: 5).accessibilityLabel("Rumble cutoff frequency")
+                        .accessibilityValue("\(Int(m.settings.mic.highPassHz)) hertz")
                     Text("\(Int(m.settings.mic.highPassHz)) Hz").font(Brand.caption.monospacedDigit()).frame(width: 56, alignment: .trailing)
                 }
                 gate; compressor
@@ -41,6 +62,34 @@ struct MicPanel: View {
                 }
             }
         }
+        .onDisappear(perform: stopTest)
+        .onChange(of: m.micPermission) { _, permission in if permission != .granted { stopTest() } }
+        .onChange(of: m.settings.mic.enabled) { _, enabled in if !enabled { stopTest() } }
+        .onAppear(perform: m.refreshMicPermission)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            m.refreshMicPermission()
+        }
+    }
+
+    private var microphoneIsInUse: Bool {
+        if case .running = m.micState { return true }
+        return false
+    }
+
+    private func toggleTest() {
+        if micTest != nil { stopTest(); return }
+        m.beginMicTest()
+        micTest = Task {
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            stopTest()
+        }
+    }
+
+    private func stopTest() {
+        guard let test = micTest else { return }
+        micTest = nil
+        test.cancel()
+        m.endMicTest()
     }
 
     // MARK: Driver
@@ -50,16 +99,52 @@ struct MicPanel: View {
             HStack {
                 Image(systemName: m.micLoaded ? "checkmark.circle.fill" : (m.driverInstalled ? "arrow.triangle.2.circlepath" : "circle.dashed"))
                     .foregroundStyle(m.micLoaded ? .green : .secondary)
-                Text(m.micLoaded ? "Whoprrr Mic is installed and loaded" : m.driverInstalled ? "Installed; waiting for macOS to load it" : "Whoprrr Mic is not installed").font(Brand.callout)
+                Text(driverStatus).font(Brand.callout)
                 Spacer()
-                if m.driverInstalled { Button("Remove") { m.uninstallDriver() }.controlSize(.regular) }
-                else { Button("Install") { m.installDriver() }.controlSize(.regular).buttonStyle(.borderedProminent) }
+                if !m.driverInstalled || m.micDriverNeedsUpdate || !m.micLoaded {
+                    Button(installAction, action: confirmInstall).buttonStyle(.brandQuiet)
+                }
+                if m.driverInstalled {
+                    Button("Remove driver") {
+                        Shared.confirm("Remove the Whoprrr Mic driver?",
+                                       message: "macOS will ask for administrator approval and briefly interrupt audio.", action: "Remove") {
+                            m.uninstallDriver()
+                        }
+                    }.buttonStyle(.brandPlain)
+                }
+            }
+            if m.driverInstalled,
+               let version = DriverInstaller.version(at: URL(fileURLWithPath: WhopperMic.driverPath)) {
+                Text("Installed driver build \(version)").font(Brand.caption).foregroundStyle(.secondary)
             }
             if let msg = m.installMessage { Text(msg).font(Brand.caption).foregroundStyle(.orange) }
-            if !m.driverInstalled {
-                Text("Adds a virtual microphone so effects reach every app. Needs your administrator password once, and audio restarts for a second or two.")
-                    .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
+        }
+    }
+
+    private var driverStatus: String {
+        if let mic = m.micDevice { return "\(mic.name) is available" }
+        if m.driverInstalled { return "Waiting for macOS to load Whoprrr Mic" }
+        return "Install the virtual mic to send effects to other apps."
+    }
+
+    private var installAction: String {
+        if !m.driverInstalled { return "Install driver" }
+        if m.micDriverNeedsUpdate { return "Update driver" }
+        return "Reinstall driver"
+    }
+
+    private func confirmInstall() {
+        Shared.confirm("\(installAction) for Whoprrr Mic?",
+                       message: "macOS will ask for administrator approval and briefly interrupt audio.", action: installAction) {
+            m.installDriver()
+        }
+    }
+
+    private var permissionStatus: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Allow microphone access to start processing your input.").font(Brand.caption).foregroundStyle(.secondary)
+            Button("Open Microphone permission guide") { stopTest(); SetupController.shared.guideGrant(.microphone) }
+                .buttonStyle(.brandQuiet)
         }
     }
 
@@ -68,7 +153,9 @@ struct MicPanel: View {
         case .off: EmptyView()
         case .driverMissing: Text("Whoprrr Mic is not loaded.").font(Brand.caption).foregroundStyle(.orange)
         case .sourceMissing: Text("Choose a microphone to process.").font(Brand.caption).foregroundStyle(.orange)
-        case .running(let s): Text("Processing \(s) → Whoprrr Mic").font(Brand.caption).foregroundStyle(.green)
+        case .waiting: Text("The physical microphone opens when a call or recording app uses Whoprrr Mic.")
+            .font(Brand.caption).foregroundStyle(.secondary)
+        case .running: if m.testingMic { Text("The microphone closes when this test ends unless an app is using Whoprrr Mic.").font(Brand.caption) }
         case .failed(let w): Text(w).font(Brand.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -99,7 +186,8 @@ struct MicPanel: View {
     private func slider(_ label: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ unit: String) -> some View {
         HStack {
             Text(label).font(Brand.callout).frame(width: 90, alignment: .leading)
-            Slider(value: v, in: r, step: 0.5)
+            Slider(value: v, in: r, step: 0.5).accessibilityLabel(label)
+                .accessibilityValue(String(format: "%+.1f %@", v.wrappedValue, unit))
             Text(String(format: "%+.1f %@", v.wrappedValue, unit)).font(Brand.caption.monospacedDigit()).frame(width: 64, alignment: .trailing)
         }
     }

@@ -55,7 +55,7 @@ struct LicenseView: View {
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             HStack(spacing: 8) {
-                Button(license.busy ? "Checking…" : "Activate this Mac", action: activate).buttonStyle(.brand)
+                Button("Activate this Mac", action: activate).buttonStyle(.brand)
                     .disabled(license.busy || key.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button("Open my order page", action: openOrderPage).buttonStyle(.brandPlain)
             }
@@ -70,7 +70,7 @@ struct LicenseView: View {
             Text("Connect to the internet to keep Whoprrr unlocked").font(Brand.display(22, .semibold)).multilineTextAlignment(.center)
             Text("This Mac’s activation needs to be refreshed and the server could not be reached. Your settings are untouched.")
                 .font(Brand.body).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-            Button(license.busy ? "Trying…" : "Try again") { Task { await license.renewIfDue(force: true) } }.buttonStyle(.brand).disabled(license.busy)
+            Button("Try again") { Task { await license.renewIfDue(force: true) } }.buttonStyle(.brand).disabled(license.busy)
         }
     }
 

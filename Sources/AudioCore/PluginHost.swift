@@ -77,21 +77,43 @@ public enum PluginStatus: Equatable, Sendable {
     case loading, ready, failed(String)
 }
 
-public struct PluginParameter: Identifiable, Sendable {
+public struct PluginParameter: Identifiable, Equatable, Sendable {
     public let id: UInt64
     public let name: String
     public let range: ClosedRange<Float>
     public let value: Float
-    public let valueText: String
+    public let unitName: String?
+    public let vendorValueText: String
+    public let groups: [String]
     public let kind: Kind
 
-    public enum Kind: Sendable {
-        case toggle, choices([String]), slider(logarithmic: Bool)
+    public enum Kind: Equatable, Sendable {
+        case toggle, choices([String]), slider(logarithmic: Bool, indexed: Bool), readOnly
+    }
+
+    public var valueText: String {
+        let exact = numericText(value)
+        let withUnit = unitName.map { exact + " " + $0 } ?? exact
+        return vendorValueText.isEmpty ? withUnit : vendorValueText
+    }
+
+    public func numericText(_ value: Float, locale: Locale = .current) -> String {
+        let raw = String(value)
+        let shortened = raw.hasSuffix(".0") ? String(raw.dropLast(2)) : raw
+        return shortened.replacingOccurrences(of: ".", with: locale.decimalSeparator ?? ".")
+    }
+
+    public func numericValue(_ text: String, locale: Locale = .current) -> Float? {
+        let raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: locale.decimalSeparator ?? ".", with: ".")
+        guard case .slider(_, let indexed) = kind, let number = Float(raw), number.isFinite,
+              range.contains(number), !indexed || number == number.rounded() else { return nil }
+        return number
     }
 }
 
-public struct PluginControls: Sendable {
-    public struct Preset: Identifiable, Sendable {
+public struct PluginControls: Equatable, Sendable {
+    public struct Preset: Identifiable, Equatable, Sendable {
         public let id: Int
         public let name: String
     }
@@ -99,6 +121,11 @@ public struct PluginControls: Sendable {
     public let parameters: [PluginParameter]
     public let presets: [Preset]
     public let selectedPreset: Int?
+
+    /// An Audio Unit can report a user preset number or a stale number that has no factory row.
+    public var selectedFactoryPreset: Int? {
+        selectedPreset.flatMap { number in presets.contains { $0.id == number } ? number : nil }
+    }
 }
 
 /// A live plugin instance: an Audio Unit node, ready to be wired into the rack's engine.
@@ -296,27 +323,43 @@ public final class PluginRack: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 guard let au = hosted[id]?.au else { continuation.resume(returning: nil); return }
-                let parameters = (au.parameterTree?.allParameters ?? []).compactMap { parameter -> PluginParameter? in
-                    let flags = parameter.flags
-                    let low = parameter.minValue, high = parameter.maxValue, value = parameter.value
-                    guard flags.contains(.flag_IsWritable), flags.contains(.flag_IsReadable),
-                          low.isFinite, high.isFinite, value.isFinite, low < high else { return nil }
-                    let kind: PluginParameter.Kind
-                    if parameter.unit == .boolean {
-                        kind = .toggle
-                    } else if parameter.unit == .indexed, let names = parameter.valueStrings,
-                              (2...64).contains(names.count), high - low == Float(names.count - 1) {
-                        kind = .choices(names)
-                    } else {
-                        kind = .slider(logarithmic: low > 0 && flags.contains(.flag_DisplayLogarithmic))
-                    }
-                    return PluginParameter(id: parameter.address, name: parameter.displayName, range: low...high,
-                                           value: value, valueText: parameter.string(fromValue: nil), kind: kind)
-                }
+                let parameters = Self.parameters(au.parameterTree?.children ?? [])
                 continuation.resume(returning: PluginControls(parameters: parameters,
                     presets: (au.factoryPresets ?? []).map { .init(id: $0.number, name: $0.name) },
                     selectedPreset: au.currentPreset?.number))
             }
+        }
+    }
+
+    private static func parameters(_ nodes: [AUParameterNode], groups: [String] = []) -> [PluginParameter] {
+        nodes.flatMap { node -> [PluginParameter] in
+            if let group = node as? AUParameterGroup {
+                return parameters(group.children, groups: groups + [group.displayName])
+            }
+            guard let parameter = node as? AUParameter else { return [] }
+            let flags = parameter.flags
+            let low = parameter.minValue, high = parameter.maxValue
+            var value = parameter.value
+            guard flags.contains(.flag_IsReadable), low.isFinite, high.isFinite,
+                  value.isFinite, low <= high else { return [] }
+
+            let kind: PluginParameter.Kind
+            if !flags.contains(.flag_IsWritable) || low == high {
+                kind = .readOnly
+            } else if parameter.unit == .boolean {
+                kind = .toggle
+            } else if parameter.unit == .indexed, let names = parameter.valueStrings,
+                      names.count > 1, high - low == Float(names.count - 1) {
+                kind = .choices(names)
+            } else {
+                let indexed = parameter.unit == .indexed
+                kind = .slider(logarithmic: !indexed && low > 0 && flags.contains(.flag_DisplayLogarithmic), indexed: indexed)
+            }
+
+            let text = parameter.string(fromValue: &value).trimmingCharacters(in: .whitespacesAndNewlines)
+            let unit = parameter.unitName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return [PluginParameter(id: parameter.address, name: parameter.displayName, range: low...high, value: value,
+                                    unitName: unit.flatMap { $0.isEmpty ? nil : $0 }, vendorValueText: text, groups: groups, kind: kind)]
         }
     }
 

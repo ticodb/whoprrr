@@ -172,6 +172,14 @@ private struct ReviewStep: View {
             } else {
                 PanelHeader("What will change", symbol: "list.bullet.rectangle", subtitle: "Review the parts you want to add to your recipes")
             }
+            Text(s.isFile ? "Source: Shared setup file" : "Source: Picklsss · \(s.handle)")
+                .font(Brand.caption).foregroundStyle(.secondary)
+            if !s.isUpdate {
+                Text(s.singleSection != nil ? "Save a new recipe or choose an existing one after reviewing these changes." :
+                     s.savesForLater ? "Destination: Your recipes. The current setup stays in use." :
+                        "Destination: A new recipe on this Mac. You can save it for later or apply it now.")
+                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if let plan = s.plan { GroupedLines(s: s, plan: plan, editable: true) }
             if s.showLock { LockCard(headline: s.isFile ? "Taking a setup from someone else" : "Taking a picklsss", detail: s.isFile ? "Shared setups, fitted to your gear." : "Each one is fitted to your gear before it touches your Mac.", onUnlocked: { s.unlocked() }) }
             if let m = s.message { Text(m).font(Brand.subheadline).foregroundStyle(Brand.accentText).fixedSize(horizontal: false, vertical: true).textSelection(.enabled) }
@@ -185,10 +193,17 @@ private struct ReviewStep: View {
             Button("Keep mine") { if case .update(_, let n) = s.source { c.dismissNotice(n.id) }; c.close() }.buttonStyle(.brandQuiet)
         } else {
             if s.singleSection != nil {
-                Button("Choose a recipe") { s.requestApply() }.buttonStyle(.brand).disabled(!s.canSaveSection || !s.canTake)
+                Button("Save as a recipe") { s.requestApply(saveWhole: true) }
+                    .buttonStyle(.brand).disabled(!s.canTake || s.busy)
+                Button("Add to an existing recipe") { s.requestApply() }
+                    .buttonStyle(.brandQuiet).disabled(!s.canSaveSection || !s.canTake || s.busy)
             } else {
-                Button(s.savesForLater ? "Save it for later" : "Apply as “\(s.title)”") { s.requestApply() }
-                    .buttonStyle(.brand).disabled(!s.canTake)
+                Button("Save as a recipe") { s.requestApply(saveWhole: true) }
+                    .buttonStyle(.brand).disabled(!s.canTake || s.busy)
+                if s.grouping?.nothingCanGoOn != true {
+                    Button("Apply now") { s.requestApply() }
+                        .buttonStyle(.brandQuiet).disabled(!s.canTake || s.busy)
+                }
             }
             Button("Back") { s.stage = .match }.buttonStyle(.brandPlain)
             Button("Not now") { c.close() }.buttonStyle(.brandPlain)
@@ -296,18 +311,24 @@ private struct DoneStep: View {
             if let a = s.applied {
                 PanelHeader("\(a.name) is \(a.updated ? "updated" : a.savedOnly ? "saved for later" : "on")", symbol: "checkmark.circle", subtitle: s.isFile ? "Saved in your recipes, from a file" : "Saved in your recipes, from \(s.handle)")
                 BrandCard {
-                    Text(a.savedOnly ? "Nothing went on this Mac. Every line is waiting for gear or a plugin it does not have yet." : PicklsssWords.partList(a.parts)).font(Brand.subheadline)
+                    Text(a.savedOnly ? "Your current recipe is still active. Switch to this recipe when you want to use it." : PicklsssWords.partList(a.parts)).font(Brand.subheadline)
                     Text("It is an ordinary recipe of yours now, so your changes to it save by themselves. Its menu under Recipes has two ways back: the version before your own last save, and the author’s original as fitted to your gear.")
                         .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if !a.failed.isEmpty { Text("Not applied: \(a.failed.joined(separator: ", ")).").font(Brand.caption).foregroundStyle(Brand.accentText) }
                     ForEach(a.notes, id: \.self) { Text($0).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                }
+                if let message = s.message {
+                    Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 WaitingCards(s: s)
                 if let requirements = s.reviewRequirements { ReviewNeeds(requirements: requirements) }
                 if !s.isFile && !a.updated && !a.savedOnly { didItWork }
                 HStack(spacing: 8) {
                     Button("See it in Recipes") { c.close(); nav.page = .recipes }.buttonStyle(.brand)
-                    if !a.updated { Button("Put everything back") { s.putEverythingBack() }.buttonStyle(.brandQuiet) }
+                    if !a.updated {
+                        Button(a.savedOnly ? "Remove saved recipe" : "Put everything back") { s.putEverythingBack() }.buttonStyle(.brandQuiet)
+                    }
                     Button("Back to the shelf") { c.close() }.buttonStyle(.brandPlain)
                 }
             }

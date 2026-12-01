@@ -50,6 +50,7 @@ final class PickerPanel: NSPanel {
 final class PickerModel: ObservableObject {
     private let store: ClipStore
     private unowned let controller: ClipboardController
+    var destination: String { controller.pickerDestination }
     @Published var query = "" { didSet { if query != oldValue { reload(debounce: true) } } }
     @Published var filter: ClipListFilter = .all { didSet { if filter != oldValue { reload() } } }
     @Published private(set) var items: [ClipItem] = []

@@ -34,7 +34,7 @@ struct SetupDrawerSummary: View {
     }
     private var actionTitle: String {
         if setup.tasteStarted { return setup.checking ? "Stop checks and continue" : "Continue" }
-        if let grant = setup.currentGrant { return "Set up \(grant.title)…" }
+        if let grant = setup.currentGrant { return "Set up \(grant.title)" }
         if setup.step == .orderUp { return "Open Recipes" }
         if setup.step == .complete || setup.step == .permissions { return "Continue" }
         return "Open setup window"

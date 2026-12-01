@@ -37,8 +37,8 @@ static OSStatus get(AudioObjectID o, AudioObjectPropertySelector sel, AudioObjec
 
 static int cfEq(CFStringRef s, const char* c) { CFStringRef t = CFStringCreateWithCString(NULL, c, kCFStringEncodingUTF8); int r = CFEqual(s, t); CFRelease(t); return r; }
 
-static OSStatus setGain(AudioObjectID device, Float32 gain) {
-    const void* key = CFSTR("test.whoprrr.player");
+static OSStatus setGainForKey(AudioObjectID device, CFStringRef gainKey, Float32 gain) {
+    const void* key = gainKey;
     CFNumberRef level = CFNumberCreate(NULL, kCFNumberFloat32Type, &gain);
     const void* value = level;
     CFPropertyListRef table = CFDictionaryCreate(NULL, &key, &value, 1,
@@ -50,13 +50,95 @@ static OSStatus setGain(AudioObjectID device, Float32 gain) {
     return status;
 }
 
+static OSStatus setGain(AudioObjectID device, Float32 gain) {
+    return setGainForKey(device, CFSTR("test.whoprrr.player"), gain);
+}
+
+static OSStatus setProperty(AudioObjectID object, AudioObjectPropertySelector selector, UInt32 size, const void* value) {
+    AudioObjectPropertyAddress address = { selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    return I->SetPropertyData(drv, object, 0, &address, 0, NULL, size, value);
+}
+
+static OSStatus mirrorVolume(AudioObjectID device, Float32 scalar, SInt64 mute, SInt64 volumeRev, SInt64 muteRev) {
+    const void* values[] = {
+        CFNumberCreate(NULL, kCFNumberFloat32Type, &scalar),
+        CFNumberCreate(NULL, kCFNumberSInt64Type, &mute),
+        CFNumberCreate(NULL, kCFNumberSInt64Type, &volumeRev),
+        CFNumberCreate(NULL, kCFNumberSInt64Type, &muteRev),
+    };
+    CFArrayRef state = CFArrayCreate(NULL, values, 4, &kCFTypeArrayCallBacks);
+    OSStatus status = setProperty(device, 'wsvc', sizeof state, &state);
+    CFRelease(state);
+    for (size_t i = 0; i < 4; i++) CFRelease(values[i]);
+    return status;
+}
+
+static void checkVolumeState(AudioObjectID device, Float32 scalar, SInt64 mute, SInt64 volumeRev, SInt64 muteRev, const char* message) {
+    CFArrayRef state = NULL;
+    OSStatus status = get(device, 'wsvc', kAudioObjectPropertyScopeGlobal, 0, NULL, &state, sizeof state, NULL);
+    Float32 actualScalar = -2;
+    SInt64 actualMute = -2, actualVolumeRev = -1, actualMuteRev = -1;
+    if (status == noErr && state && CFArrayGetCount(state) == 4) {
+        CFNumberGetValue(CFArrayGetValueAtIndex(state, 0), kCFNumberFloat32Type, &actualScalar);
+        CFNumberGetValue(CFArrayGetValueAtIndex(state, 1), kCFNumberSInt64Type, &actualMute);
+        CFNumberGetValue(CFArrayGetValueAtIndex(state, 2), kCFNumberSInt64Type, &actualVolumeRev);
+        CFNumberGetValue(CFArrayGetValueAtIndex(state, 3), kCFNumberSInt64Type, &actualMuteRev);
+    }
+    CHECK(actualScalar == scalar && actualMute == mute && actualVolumeRev == volumeRev && actualMuteRev == muteRev, message);
+    if (state) CFRelease(state);
+}
+
+static void testNativeControls(AudioObjectID device, AudioObjectID output) {
+    AudioObjectID controls[2] = {0};
+    UInt32 size = 0;
+    const AudioObjectPropertySelector list = kAudioObjectPropertyControlList;
+    OSStatus status = get(device, list, kAudioObjectPropertyScopeGlobal, 0, NULL, controls, sizeof controls, &size);
+    CHECK(status == noErr && size == 0, "does not invent volume or mute controls for a fixed output");
+    CHECK(mirrorVolume(device, 0.35f, 1, 0, 0) == noErr, "mirrors physical startup volume and mute");
+    status = get(device, list, kAudioObjectPropertyScopeGlobal, 0, NULL, controls, sizeof controls, &size);
+    CHECK(status == noErr && size == sizeof controls && controls[0] != controls[1], "advertises two native output controls");
+    AudioClassID volumeClass = 0, muteClass = 0;
+    get(controls[0], kAudioObjectPropertyClass, kAudioObjectPropertyScopeGlobal, 0, NULL, &volumeClass, sizeof volumeClass, NULL);
+    get(controls[1], kAudioObjectPropertyClass, kAudioObjectPropertyScopeGlobal, 0, NULL, &muteClass, sizeof muteClass, NULL);
+    CHECK(volumeClass == kAudioVolumeControlClassID && muteClass == kAudioMuteControlClassID, "uses native HAL control classes");
+    Float32 scalar = 0;
+    UInt32 mute = 0;
+    OSStatus volumeStatus = get(controls[0], kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal,
+                                0, NULL, &scalar, sizeof scalar, NULL);
+    OSStatus muteStatus = get(controls[1], kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal,
+                              0, NULL, &mute, sizeof mute, NULL);
+    CHECK(volumeStatus == noErr && muteStatus == noErr && scalar == 0.35f && mute == 1,
+          "native control values start at the physical device's values");
+    checkVolumeState(device, 0.35f, 1, 0, 0, "mirroring never issues a hardware request");
+
+    AudioServerPlugInIOCycleInfo cycle = {0};
+    Float32 samples[] = {0.8f, -0.8f};
+    I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, samples, NULL);
+    CHECK(samples[0] == 0.8f && samples[1] == -0.8f, "virtual master volume and mute never apply digital gain");
+
+    scalar = 0.2f;
+    CHECK(setProperty(controls[0], kAudioLevelControlPropertyScalarValue, sizeof scalar, &scalar) == noErr, "accepts a native volume change");
+    checkVolumeState(device, 0.2f, 1, 1, 0, "volume changes leave mute alone");
+    CHECK(mirrorVolume(device, 0.35f, 1, 0, 0) == kAudioHardwareNotReadyError, "stale physical readback cannot overwrite a macOS request");
+    mute = 0;
+    CHECK(setProperty(controls[1], kAudioBooleanControlPropertyValue, sizeof mute, &mute) == noErr, "accepts a native mute change");
+    checkVolumeState(device, 0.2f, 0, 1, 1, "mute changes leave volume alone");
+    CHECK(mirrorVolume(device, 0.19f, 0, 1, 1) == noErr, "accepts physical readback for the latest request");
+    checkVolumeState(device, 0.19f, 0, 1, 1, "hardware adjustments are displayed without creating a feedback loop");
+    CHECK(mirrorVolume(device, -1, -1, 1, 1) == noErr, "can return to a fixed-output device");
+    status = get(device, list, kAudioObjectPropertyScopeGlobal, 0, NULL, controls, sizeof controls, &size);
+    CHECK(status == noErr && size == 0, "removes controls when the physical device has none");
+}
+
 static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID output) {
-    AudioServerPlugInCustomPropertyInfo custom;
+    AudioServerPlugInCustomPropertyInfo custom[2];
     OSStatus status = get(device, kAudioObjectPropertyCustomPropertyInfoList, kAudioObjectPropertyScopeGlobal,
                           0, NULL, &custom, sizeof custom, NULL);
-    CHECK(status == noErr && custom.mSelector == 'wsgn' &&
-          custom.mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
-          "registers the gain table for HAL property-list transport");
+    CHECK(status == noErr && custom[0].mSelector == 'wsgn' && custom[1].mSelector == 'wsvc' &&
+          custom[0].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList &&
+          custom[1].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
+          "registers gain and volume state for HAL property-list transport");
+    testNativeControls(device, output);
     CHECK(setGain(device, 0.25) == noErr, "saved gains can be armed before any player joins");
     CHECK(setGain(device, 2) != noErr, "rejects out-of-range settings");
 
@@ -82,6 +164,21 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID o
     CHECK(second[0] == 0.4f && second[1] == -0.4f, "a reused HAL client ID does not inherit gain");
     I->RemoveDeviceClient(drv, device, &replacement);
     I->RemoveDeviceClient(drv, device, &other);
+
+    CHECK(setGainForKey(device, CFSTR(":pid:200:com.apple.WebKit.GPU"), 0.25) == noErr,
+          "sets a gain for a positively attributed browser helper before it joins");
+    AudioServerPlugInClientInfo helper = { .mClientID = 21, .mProcessID = 200, .mBundleID = CFSTR("com.apple.WebKit.GPU") };
+    AudioServerPlugInClientInfo unrelated = { .mClientID = 22, .mProcessID = 201, .mBundleID = CFSTR("com.apple.WebKit.GPU") };
+    I->AddDeviceClient(drv, device, &helper);
+    I->AddDeviceClient(drv, device, &unrelated);
+    first[0] = second[0] = 0.8f;
+    first[1] = second[1] = -0.8f;
+    I->DoIOOperation(drv, device, output, helper.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, first, NULL);
+    I->DoIOOperation(drv, device, output, unrelated.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
+    CHECK(first[0] == 0.2f && first[1] == -0.2f, "attributed helper's first sample uses its owner's gain");
+    CHECK(second[0] == 0.8f && second[1] == -0.8f, "the same helper bundle in another browser keeps its own gain");
+    I->RemoveDeviceClient(drv, device, &helper);
+    I->RemoveDeviceClient(drv, device, &unrelated);
 
     I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 1, &cycle, second, NULL);
     cycle.mInputTime.mSampleTime += 16384;

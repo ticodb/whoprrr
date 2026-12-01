@@ -5,94 +5,132 @@ import WhopperKit
 struct AudioPanel: View {
     @EnvironmentObject var m: AudioModel
     @EnvironmentObject private var features: FeatureStore
+    @EnvironmentObject private var nav: WindowNav
+    @Environment(\.isMainWindow) private var isMainWindow
     @State private var soundDetails = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            PanelHeader("Audio", symbol: "slider.vertical.3", subtitle: "Equalizer, effects, routing") {
+            PanelHeader(isMainWindow ? nav.audioSection.title : "Audio", symbol: "slider.vertical.3",
+                        subtitle: isMainWindow ? nav.audioSection.detail : "Playback, app volumes and effects") {
                 ShareSectionButton(section: .audio)
             }
-            if AppInfo.mixerEnabled {
-                MixerSection()
-            } else {
-                BrandCard {
-                    Label("This build includes the equalizer. Per-app mixer settings are kept for a later build.", systemImage: "info.circle")
-                        .font(Brand.caption).foregroundStyle(.secondary)
+            if !isMainWindow {
+                Picker("Audio section", selection: $nav.audioSection) {
+                    ForEach(AudioSection.allCases.filter { ($0 != .sound || AppInfo.soundEnabled) && ($0 != .mixer || AppInfo.mixerEnabled) }) {
+                        Text($0.title).tag($0)
+                    }
                 }
+                .pickerStyle(.menu)
             }
-            eqSection
-            if AppInfo.soundEnabled { soundSection }
-            if m.settings.eq.enabled {
-                Divider()
-                SectionLabel("System effects")
+            switch nav.audioSection {
+            case .sound: if AppInfo.soundEnabled { soundSection } else { eqSection }
+            case .mixer:
+                if AppInfo.mixerEnabled { MixerSection() }
+                else { Text("This build keeps per-app levels for a later build.").font(Brand.caption) }
+            case .equalizer: eqSection
+            case .effects:
                 SectionControls("audio.outputfx")
-                OutputDynamicsView()
+                Text("Equalizer → Audio Units → Compressor and limiter → Physical output")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+                if !m.settings.eq.enabled {
+                    Text("Effects are saved. Turn on the equalizer to use them.").font(Brand.caption)
+                    Button("Open Equalizer") { nav.audioSection = .equalizer }.buttonStyle(.brandQuiet)
+                }
                 PluginRackView(target: .output)
+                DisclosureRow("Output dynamics") { OutputDynamicsView().padding(.top, 5) }
+            case .routing:
+                PlaybackReadout()
+                outputPicker
+                if !features.isEnabled(.microphone) {
+                    MicrophoneInputSection()
+                    Button("Set up Whoprrr Mic") {
+                        features.setEnabled(.microphone, true)
+                        if isMainWindow { nav.page = .feature(.microphone) }
+                        else { Shared.openSection(.feature(.microphone)) }
+                    }.buttonStyle(.brandQuiet)
+                }
+                keepAliveSection
             }
-            if !features.isEnabled(.microphone) {
-                Divider()
-                MicrophoneInputSection()
-            }
-            Divider()
-            keepAliveSection
         }
     }
 
     private var soundSection: some View {
-        BrandCard {
-            HStack {
-                SectionLabel("Whoprrr Sound")
-                Spacer(minLength: 0)
-                StatusChip(text: "Beta", tone: .neutral)
+        VStack(alignment: .leading, spacing: 10) {
+            PlaybackReadout(showPrivacy: true)
+            ViewThatFits(in: .horizontal) {
+                HStack { playbackActions }
+                VStack(alignment: .leading, spacing: 7) { playbackActions }
             }
-            switch m.soundState {
-            case .off:
-                Text("Try a new route for Mac playback. Whoprrr applies app volumes and mutes before sounds are mixed together.")
-                    .font(Brand.caption).foregroundStyle(.secondary)
-            case .starting:
-                Label("Checking the playback route…", systemImage: "waveform")
-                    .font(Brand.caption)
-            case .running(let output, _):
-                Label("Playing through \(output)", systemImage: "speaker.wave.2")
-                    .font(Brand.subheadline.weight(.semibold)).foregroundStyle(StatusChip.Tone.good.text)
-            case .failed(let message):
-                Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
-            }
-            HStack {
-                switch m.soundState {
-                case .starting: EmptyView()
-                case .running:
-                    Button("Return to standard playback") { m.stopSound() }.buttonStyle(.brandQuiet)
-                case .off, .failed:
-                    if m.soundDriverInstalled {
-                        Button("Try Whoprrr Sound") { m.startSound() }
-                            .buttonStyle(.brandQuiet).disabled(!m.canStartSound)
-                        Button("Remove driver…") { changeSoundDriver(install: false) }.buttonStyle(.brandPlain)
-                    } else {
-                        Button("Install driver…") { changeSoundDriver(install: true) }.buttonStyle(.brandQuiet)
-                    }
+            Text("Use your Mac volume keys for listening level. App volumes balances individual apps before the mix.")
+                .font(Brand.caption).foregroundStyle(.secondary)
+            if let transition = m.lastSoundTransition {
+                DisclosureRow("Last playback change") {
+                    Text(transition).font(Brand.caption).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
                 }
             }
-            if let message = m.soundDriverMessage {
-                Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
-            }
-            if m.soundDriverInstalled && !m.settings.eq.enabled {
-                Text("Turn on the equalizer to try Sound.").font(Brand.caption).foregroundStyle(.secondary)
-            }
-            DisclosureRow("How Sound routes playback", isExpanded: $soundDetails) {
-                Text("Sound processes apps using your Mac’s default output. Apps sent to a specific device play there directly. Some browser audio can appear under a helper process. Whoprrr returns playback to your previous output when you stop Sound.")
-                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 5)
+            DisclosureRow("Driver settings", isExpanded: $soundDetails) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(driverStatus).font(Brand.caption)
+                    if let version = DriverInstaller.version(at: URL(fileURLWithPath: SoundOutput.driverPath)) {
+                        Text("Installed driver build \(version)").font(Brand.caption).foregroundStyle(.secondary)
+                    }
+                    if let message = m.soundDriverMessage {
+                        Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                    }
+                    switch m.soundState {
+                    case .running, .reconnecting, .starting:
+                        Text("Return to standard playback to change the driver.").font(Brand.caption).foregroundStyle(.secondary)
+                    case .off, .failed:
+                        HStack {
+                            if m.soundDriver != .ready {
+                                Button(m.soundDriver == .missing ? "Install driver" : "Update driver") {
+                                    changeSoundDriver(install: true)
+                                }.buttonStyle(.brandQuiet)
+                            }
+                            if m.soundDriver != .missing {
+                                Button("Remove driver") { changeSoundDriver(install: false) }.buttonStyle(.brandPlain)
+                            }
+                        }
+                    }
+                }.padding(.top, 5)
             }
         }
     }
 
+    @ViewBuilder private var playbackActions: some View {
+        switch m.soundState {
+        case .starting, .running, .reconnecting:
+            Button("Return to standard playback") { m.stopSound() }.buttonStyle(.brandQuiet)
+        case .off, .failed:
+            if m.soundDriver != .ready {
+                Button("Open driver settings") { soundDetails = true }.buttonStyle(.brandQuiet)
+            } else if !m.settings.eq.enabled {
+                Button("Open Equalizer") { nav.audioSection = .equalizer }.buttonStyle(.brandQuiet)
+            } else {
+                Button(m.lastSoundTransition == nil ? "Try Whoprrr Sound" : "Retry Whoprrr Sound") { m.startSound() }
+                    .buttonStyle(.brandQuiet).disabled(!m.canStartSound)
+            }
+        }
+        Button("Choose output") { nav.audioSection = .routing }.buttonStyle(.brandPlain)
+        if AppInfo.mixerEnabled { Button("Open Mixer") { nav.audioSection = .mixer }.buttonStyle(.brandPlain) }
+    }
+
+    private var driverStatus: String {
+        switch m.soundDriver {
+        case .missing: return "Whoprrr Sound driver is not installed."
+        case .needsUpdate: return "Whoprrr Sound driver update available."
+        case .ready: return "Whoprrr Sound driver installed."
+        }
+    }
+
     private func changeSoundDriver(install: Bool) {
-        Shared.confirm(install ? "Install the Whoprrr Sound driver?" : "Remove the Whoprrr Sound driver?",
+        let action = install ? (m.soundDriver == .needsUpdate ? "Update" : "Install") : "Remove"
+        Shared.confirm("\(action) the Whoprrr Sound driver?",
                        message: install
-                        ? "macOS asks for administrator approval and briefly interrupts playback during installation. You can try Sound from Audio once it’s installed."
+                        ? "macOS asks for administrator approval. Playback briefly stops while macOS loads the driver."
                         : "macOS asks for administrator approval and briefly interrupts playback while removing the driver.",
-                       action: install ? "Install" : "Remove") {
+                       action: action) {
             m.changeSoundDriver(install: install)
         }
     }
@@ -109,18 +147,23 @@ struct AudioPanel: View {
             SectionControls("audio.eq")
             eqStatus
             if m.settings.eq.enabled || m.eqProfile != .flat {
-                HStack {
-                    Picker("Output", selection: Binding(get: { m.settings.eq.targetUID ?? "" }, set: { m.settings.eq.targetUID = $0.isEmpty ? nil : $0 })) {
-                        Text("Follow default output").tag("")
-                        ForEach(m.outputDevices.filter { $0.transport != .virtual }) { Text($0.name).tag($0.uid) }
-                    }.labelsHidden()
-                }
+                outputPicker
                 if let uid = m.eqDeviceUID {
                     Toggle("Separate settings for \(m.name(for: uid))", isOn: Binding(get: { m.eqPerDevice }, set: { m.setEQPerDevice($0) }))
                         .font(Brand.caption)
                 }
                 EQBandsView(profile: Binding(get: { m.eqProfile }, set: { m.eqProfile = $0 }))
             }
+        }
+    }
+
+    private var outputPicker: some View {
+        Picker("Processing output", selection: Binding(get: { m.settings.eq.targetUID ?? "" }, set: { m.settings.eq.targetUID = $0.isEmpty ? nil : $0 })) {
+            Text("Follow default output").tag("")
+            if let uid = m.settings.eq.targetUID, !m.outputDevices.contains(where: { $0.uid == uid }) {
+                Text("\(m.name(for: uid)) (disconnected)").tag(uid)
+            }
+            ForEach(m.outputDevices) { Text($0.name).tag($0.uid) }
         }
     }
 
@@ -133,7 +176,7 @@ struct AudioPanel: View {
         case .unavailable(let why): Text(why).font(Brand.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         case .failed(let why):
             Text(why).font(Brand.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            Button("Open System Audio Recording settings") { NSWorkspace.shared.open(Permission.systemAudio.settingsURL) }.buttonStyle(.link).font(Brand.caption)
+            Button("Check System Audio Recording") { SetupController.shared.guideGrant(.systemAudio) }.buttonStyle(.link).font(Brand.caption)
         }
     }
 
@@ -159,6 +202,53 @@ struct AudioPanel: View {
                 ForEach(offline, id: \.self) { uid in
                     KeepAliveRow(uid: uid, name: m.name(for: uid), connected: false, bluetooth: false)
                 }
+            }
+        }
+    }
+}
+
+enum AudioSection: String, CaseIterable, Identifiable {
+    case sound = "Whoprrr Sound", mixer = "Mixer", equalizer = "Equalizer", effects = "System effects", routing = "Routing"
+    var title: String {
+        switch self {
+        case .sound: "Playback"
+        case .mixer: "App volumes"
+        case .routing: "Audio devices"
+        default: rawValue
+        }
+    }
+    var detail: String {
+        switch self {
+        case .sound: "Choose how sound reaches your listening device."
+        case .mixer: "Balance the apps playing on this Mac."
+        case .equalizer: "Adjust the tone for your listening device."
+        case .effects: "Effects change the sound from all your apps."
+        case .routing: "Choose your speakers or headphones."
+        }
+    }
+
+    var id: String { rawValue }
+}
+
+struct PlaybackReadout: View {
+    @EnvironmentObject private var audio: AudioModel
+    var showPrivacy = false
+
+    var body: some View {
+        BrandCard {
+            Label(audio.playbackRoute, systemImage: "speaker.wave.2").font(Brand.headline)
+            Text("Physical output: \(audio.playbackOutputName)").font(Brand.callout)
+            if case .failed(let reason) = audio.soundState {
+                Text(reason).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+            }
+            if audio.settings.eq.enabled && AppInfo.mixerEnabled {
+                Text(audio.appLevelsAreActive ? "App levels are active for captured audio." : "App levels are saved. They’ll apply when audio processing resumes.")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+            }
+            if showPrivacy, case .running = audio.soundState {
+                Divider()
+                Text("macOS may show the orange microphone indicator while Sound uses its virtual playback input. This route does not open your physical microphone. Whoprrr processes playback on this Mac.")
+                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -210,7 +300,7 @@ struct KeepAliveRow: View {
     private func tuner(_ label: String, value: Binding<Double>, range: ClosedRange<Double>, step: Double, unit: String) -> some View {
         HStack {
             Text(label).font(Brand.caption).frame(width: 78, alignment: .leading)
-            Slider(value: value, in: range, step: step)
+            Slider(value: value, in: range, step: step).accessibilityLabel(label)
             Text(unit == "continuous" ? unit : "\(Int(value.wrappedValue)) \(unit)").font(Brand.caption.monospacedDigit()).frame(width: 82, alignment: .trailing)
         }
     }
@@ -228,13 +318,15 @@ struct EQBandsView: View {
                     VStack(spacing: 2) {
                         Text(String(format: "%+.0f", profile.bands[i].gainDB)).font(.system(size: 9).monospacedDigit()).foregroundStyle(.secondary)
                         VSlider(value: Binding(get: { profile.bands[i].gainDB }, set: { profile.bands[i].gainDB = $0 }), range: -12...12)
+                            .accessibilityLabel("\(Int(profile.bands[i].freq)) hertz gain")
                         Text(label(profile.bands[i].freq)).font(Brand.caption2).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity)
                 }
             }
             HStack {
                 Text("Preamp").font(Brand.caption)
-                Slider(value: $profile.preampDB, in: -12...6, step: 0.5)
+                Slider(value: $profile.preampDB, in: -12...6, step: 0.5).accessibilityLabel("Preamp")
+                    .accessibilityValue(String(format: "%+.1f dB", profile.preampDB))
                 Text(String(format: "%+.1f dB", profile.preampDB)).font(Brand.caption.monospacedDigit()).frame(width: 56, alignment: .trailing)
                 Button("Auto") { profile.preampDB = profile.autoPreampDB }.controlSize(.regular).help("Lower the preamp by the largest boost so nothing clips")
             }
@@ -266,5 +358,21 @@ struct VSlider: View {
             })
             .onTapGesture(count: 2) { value = 0 }
         }.frame(width: 22, height: height)
+            .focusable()
+            .onKeyPress(.upArrow) { adjust(by: 0.5); return .handled }
+            .onKeyPress(.downArrow) { adjust(by: -0.5); return .handled }
+            .accessibilityElement(children: .ignore)
+            .accessibilityValue(String(format: "%+.1f dB", value))
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: adjust(by: 0.5)
+                case .decrement: adjust(by: -0.5)
+                @unknown default: break
+                }
+            }
+    }
+
+    private func adjust(by step: Double) {
+        value = min(max(value + step, range.lowerBound), range.upperBound)
     }
 }

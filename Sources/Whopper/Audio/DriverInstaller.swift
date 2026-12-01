@@ -8,6 +8,14 @@ enum DriverInstaller {
     static let target = "/Library/Audio/Plug-Ins/HAL/WhopperMic.driver"
     static var bundled: URL? { Bundle.main.resourceURL?.appendingPathComponent("WhopperMic.driver") }
 
+    static func version(at driver: URL) -> Int? {
+        let plist = driver.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plist),
+              let info = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let text = info["CFBundleVersion"] as? String else { return nil }
+        return Int(text)
+    }
+
     private static func shq(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
     /// Returns an error message, or nil on success.

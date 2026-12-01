@@ -52,6 +52,10 @@ enum DebugDriver {
         switch name {
         case "wait": try? await Task.sleep(nanoseconds: UInt64((s["secs"] as? Double ?? 1) * 1e9))
         case "page": Shared.nav.page = AppPage(name: str("name")) ?? .recipes
+        case "audio-section":
+            guard env["WHOPPER_NO_START"] == "1", let section = AudioSection(rawValue: str("name")) else { return }
+            Shared.nav.audioSection = section
+            Shared.nav.page = .feature(.audio)
         case "shot": shot(str("name"))
         case "window": Shared.showWindow()   // the real window, with its title bar
         case "drawer-fit":

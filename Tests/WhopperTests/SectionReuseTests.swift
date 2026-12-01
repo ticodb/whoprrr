@@ -37,6 +37,34 @@ final class SectionReuseTests: XCTestCase {
     }
 
     @MainActor
+    func testMicPresetKeepsTheCurrentSourceAndEnabledStateIncludingLegacyCopies() throws {
+        let reuse = SectionReuse("audio.mic")
+        var saved = AudioSettings()
+        saved.mic.sourceUID = "old input"
+        saved.mic.enabled = false
+        saved.mic.gainDB = 9
+        saved.mic.gate.enabled = true
+        var live = AudioSettings()
+        live.mic.sourceUID = "current input"
+        live.mic.enabled = true
+        let snapshot = try XCTUnwrap(RecipeJSON.encode(saved))
+        let scoped = try XCTUnwrap(reuse.personalData(snapshot))
+        XCTAssertNil(JSONValue.parse(scoped)?["sourceUID"])
+        XCTAssertNil(JSONValue.parse(scoped)?["enabled"])
+        let full = try XCTUnwrap(RecipeJSON.encode(saved.mic))
+        let current = try XCTUnwrap(RecipeJSON.encode(live))
+        for data in [scoped, full] {
+            let source = SectionReuse.Source(id: "mic", name: "Voice", data: data, kind: .savedCopy)
+            let applied = try XCTUnwrap(reuse.replacing(current, with: source))
+            let mic = try XCTUnwrap(RecipeJSON.decode(AudioSettings.self, from: applied)).mic
+            XCTAssertEqual(mic.sourceUID, live.mic.sourceUID)
+            XCTAssertEqual(mic.enabled, live.mic.enabled)
+            XCTAssertEqual(mic.gainDB, saved.mic.gainDB)
+            XCTAssertEqual(mic.gate, saved.mic.gate)
+        }
+    }
+
+    @MainActor
     func testRoutingCopiesApplyOnlyTheSettingFromTheirPage() throws {
         var source = AudioSettings()
         source.inputPin = InputPinPolicy(enabled: true, preferredUIDs: ["usb-mic"])

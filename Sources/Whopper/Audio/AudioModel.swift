@@ -1,7 +1,6 @@
 import SwiftUI
 import Combine
 import AudioCore
-import AVFoundation
 import WhopperKit
 
 @MainActor
@@ -16,7 +15,7 @@ final class AudioModel: ObservableObject {
     private var audioActive = false
     private var micActive = false
     private var testingEQ = false
-    private var testingMic = false
+    @Published private(set) var testingMic = false
     private(set) var processedPeak: Float = 0
     private(set) var latestMicSignal: Float = 0
 
@@ -27,19 +26,23 @@ final class AudioModel: ObservableObject {
     @Published private(set) var pinStatus: InputPinner.Status?
     @Published private(set) var keepAliveStatus: [String: KeepAliveEngine.DeviceStatus] = [:]
     @Published private(set) var eqState: OutputEQEngine.State = .off
+    @Published private(set) var lastSoundTransition: String?
     @Published private(set) var soundState: OutputEQEngine.SoundState = .off
-    @Published private(set) var soundDriverInstalled = FileManager.default.fileExists(atPath: SoundOutput.driverPath)
+    enum SoundDriverState { case missing, needsUpdate, ready }
+    @Published private(set) var soundDriver = AudioModel.readSoundDriver()
     @Published private(set) var soundDriverMessage: String?
     private var soundRequested = false
-    @Published private(set) var eqLevel: Float = 0
     @Published private(set) var mixApps: [MixApp] = []
     @Published private(set) var mixFailures: Set<String> = []
     @Published private(set) var defaultOutputUID: String?
     @Published private(set) var micState: MicEngine.State = .off
     @Published private(set) var micLevels: (input: Float, output: Float) = (0, 0)
     @Published private(set) var driverInstalled = WhopperMic.isInstalled
+    @Published private(set) var micDriverNeedsUpdate = AudioModel.readMicDriverUpdate()
+    @Published private(set) var micPermission = LivePermissionChecker().status(.microphone)
     @Published var installMessage: String?
     /// Load state of every effect plugin on the mic and the system output, by slot id.
+    @Published var lastAppliedPresets: [String: String] = [:]
     @Published private(set) var pluginStatus: [UUID: PluginStatus] = [:]
 
     init(system: CoreAudioSystem = .shared, store: JSONStore<AudioSettings> = JSONStore(name: "audio")) {
@@ -61,15 +64,21 @@ final class AudioModel: ObservableObject {
         eqEngine.onSoundState = { [weak self] state in
             Task { @MainActor in
                 guard let self else { return }
+                if case .running = state, case .reconnecting = self.soundState {
+                    self.lastSoundTransition = "Whoprrr Sound reconnected to the physical output."
+                }
                 self.soundState = state
-                if case .failed = state { self.soundRequested = false; self.watchForAudioGrant() }
+                if case .failed(let reason) = state {
+                    self.lastSoundTransition = reason
+                    self.soundRequested = false
+                    self.watchForAudioGrant()
+                }
             }
         }
         eqEngine.onMixApps = { [weak self] apps in Task { @MainActor in self?.updateMixApps(apps) } }
         eqEngine.onMixFailures = { [weak self] ids in
             Task { @MainActor in if let self, self.audioActive { self.mixFailures = ids } }
         }
-        eqEngine.onLevel = { [weak self] l in Task { @MainActor in self?.eqLevel = l } }
         eqEngine.onProcessedLevel = { [weak self] level in
             Task { @MainActor in
                 if let self, self.testingEQ { self.processedPeak = max(self.processedPeak, level) }
@@ -88,9 +97,9 @@ final class AudioModel: ObservableObject {
         }
     }
 
-    /// Physical inputs only: the virtual mic is the destination, never a source.
-    var inputDevices: [AudioDeviceInfo] { devices.filter { $0.hasInput && $0.uid != WhopperMic.uid }.sorted { $0.name < $1.name } }
-    var micLoaded: Bool { devices.contains { $0.uid == WhopperMic.uid } }
+    var inputDevices: [AudioDeviceInfo] { devices.filter(WhopperMic.canUseSource).sorted { $0.name < $1.name } }
+    var micDevice: AudioDeviceInfo? { devices.first { $0.uid == WhopperMic.uid && $0.hasInput } }
+    var micLoaded: Bool { micDevice != nil }
     /// Real speakers and headsets first; our own and virtual loopbacks are not keep-alive targets.
     var outputDevices: [AudioDeviceInfo] {
         devices.filter { $0.hasOutput && $0.transport != .virtual && $0.transport != .aggregate }
@@ -162,13 +171,13 @@ final class AudioModel: ObservableObject {
     func beginMicTest() {
         latestMicSignal = 0
         testingMic = true
-        applySettings()
+        applyMicSettings()
     }
 
     func endMicTest() {
         guard testingMic else { return }
         testingMic = false
-        applySettings()
+        applyMicSettings()
     }
 
     private var pendingMixSave: Task<Void, Never>?
@@ -218,11 +227,15 @@ final class AudioModel: ObservableObject {
             test.plugins = []
             applyEQ(test)
         } else if audioActive { applyEQ(settings.eq, mix: settings.mix) } else { stopEQ() }
+        applyMicSettings()
+    }
+
+    private func applyMicSettings() {
         if testingMic {
             var test = settings.mic
             test.enabled = true
             test.plugins = []
-            applyMic(test)
+            applyMic(test, preview: true)
         } else if micActive, LivePermissionChecker().status(.microphone) == .granted {
             applyMic(settings.mic)
         } else { stopMic() }
@@ -267,7 +280,10 @@ final class AudioModel: ObservableObject {
         let engine = eqEngine
         let enabledMix = AppInfo.mixerEnabled ? mix : MixSettings()
         let watchdog = soundRequested ? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/WhoprrrSoundGuard") : nil
-        engineControl.async { engine.apply(s, mix: enabledMix, soundWatchdog: watchdog) }
+        let measuresProcessedPeak = testingEQ
+        engineControl.async {
+            engine.apply(s, mix: enabledMix, soundWatchdog: watchdog, measuresProcessedPeak: measuresProcessedPeak)
+        }
     }
 
     func stopEQ() {
@@ -280,7 +296,58 @@ final class AudioModel: ObservableObject {
         engineControl.async { engine.stop() }
     }
 
-    var canStartSound: Bool { audioActive && settings.eq.enabled && !testingEQ && soundDriverInstalled }
+    var playbackOutputName: String {
+        switch soundState {
+        case .running(let name, _), .reconnecting(let name, _): return name
+        default: return defaultOutputUID.map(name(for:)) ?? "No output selected"
+        }
+    }
+
+    var playbackRoute: String {
+        switch soundState {
+        case .starting: return "Starting Whoprrr Sound"
+        case .reconnecting: return "Reconnecting Whoprrr Sound"
+        case .running: return "Whoprrr Sound"
+        case .failed, .off: return "Standard playback"
+        }
+    }
+
+    var appLevelsAreActive: Bool {
+        guard settings.eq.enabled else { return false }
+        if case .reconnecting = soundState { return false }
+        if case .starting = soundState { return false }
+        if case .running(_, true) = eqState { return true }
+        return false
+    }
+
+    var microphoneCaptureTitle: String {
+        if testingMic { return "Testing microphone" }
+        if !micLoaded { return driverInstalled ? "Whoprrr Mic is loading" : "Driver not installed" }
+        if !settings.mic.enabled { return "Whoprrr Mic is off" }
+        if micPermission != .granted { return "Microphone access needed" }
+        switch micState {
+        case .waiting: return "Microphone idle"
+        case .running(let source): return "Processing \(source)"
+        case .sourceMissing: return "Microphone source unavailable"
+        case .failed: return "Microphone processing failed"
+        case .driverMissing: return "Driver not loaded"
+        case .off: return "Microphone idle"
+        }
+    }
+
+    var canStartSound: Bool { audioActive && settings.eq.enabled && !testingEQ && soundDriver == .ready }
+
+    private static func readSoundDriver() -> SoundDriverState {
+        let installed = URL(fileURLWithPath: SoundOutput.driverPath, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: installed.path) else { return .missing }
+        return (DriverInstaller.version(at: installed) ?? 0) >= 3 ? .ready : .needsUpdate
+    }
+
+    private static func readMicDriverUpdate() -> Bool {
+        guard WhopperMic.isInstalled else { return false }
+        let installed = URL(fileURLWithPath: WhopperMic.driverPath, isDirectory: true)
+        return (DriverInstaller.version(at: installed) ?? 0) < 2
+    }
 
     func startSound() {
         guard AppInfo.soundEnabled, canStartSound, !soundRequested else { return }
@@ -292,12 +359,15 @@ final class AudioModel: ObservableObject {
             soundState = .failed("Close the other copy of Whoprrr, then try again. Both copies can compete for the same output.")
             return
         }
+        lastSoundTransition = nil
         soundRequested = true
         soundState = .starting
         applyEQ(settings.eq, mix: settings.mix)
     }
 
     func stopSound() {
+        lastSoundTransition = "You returned to standard playback."
+        if case .starting = soundState { soundState = .off }
         soundRequested = false
         applySettings()
     }
@@ -309,13 +379,13 @@ final class AudioModel: ObservableObject {
                                       to: SoundOutput.driverPath)
             : DriverInstaller.uninstall(at: SoundOutput.driverPath)
         soundDriverMessage = message
-        soundDriverInstalled = FileManager.default.fileExists(atPath: SoundOutput.driverPath)
+        soundDriver = Self.readSoundDriver()
     }
 
-    private func applyMic(_ s: MicSettings) {
+    private func applyMic(_ s: MicSettings, preview: Bool = false) {
         micRunning = true
         let engine = micEngine
-        engineControl.async { engine.apply(s) }
+        engineControl.async { engine.apply(s, preview: preview) }
     }
 
     private func stopMic() {
@@ -325,13 +395,17 @@ final class AudioModel: ObservableObject {
         engineControl.async { engine.stop() }
     }
 
-    /// While the mic engine runs, the system input is Whoprrr Mic (falling back to the physical mic if it stops).
+    /// Make the virtual input available to apps before they request capture.
     private func updatePin() {
         guard audioActive || micActive else { pinner.stop(); pinStatus = nil; return }
         var policy = settings.inputPin
-        if micActive, settings.mic.enabled, case .running = micState {
-            policy.enabled = true
-            policy.preferredUIDs = [WhopperMic.uid] + policy.preferredUIDs
+        if micActive, settings.mic.enabled {
+            switch micState {
+            case .waiting, .running:
+                policy.enabled = true
+                policy.preferredUIDs = [WhopperMic.uid] + policy.preferredUIDs
+            default: break
+            }
         }
         pinner.start(policy: policy)
     }
@@ -345,12 +419,16 @@ final class AudioModel: ObservableObject {
 
     func installDriver() {
         installMessage = DriverInstaller.install()
-        driverInstalled = WhopperMic.isInstalled
-        refreshDevices()
+        refreshMicDriver()
     }
     func uninstallDriver() {
         installMessage = DriverInstaller.uninstall()
+        refreshMicDriver()
+    }
+
+    private func refreshMicDriver() {
         driverInstalled = WhopperMic.isInstalled
+        micDriverNeedsUpdate = Self.readMicDriverUpdate()
         refreshDevices()
     }
 
@@ -422,13 +500,22 @@ final class AudioModel: ObservableObject {
 
     var pinnedUID: String? { settings.inputPin.preferredUIDs.first }
     func enableMic(_ on: Bool) {
-        if on, settings.mic.sourceUID == nil { settings.mic.sourceUID = pinnedUID ?? inputDevices.first { $0.transport == .usb }?.uid ?? inputDevices.first?.uid }
-        settings.mic.enabled = on
-        if on && micActive && LivePermissionChecker().status(.microphone) == .notDetermined {
-            Task {
-                if await AVCaptureDevice.requestAccess(for: .audio) { applySettings() }
-            }
+        if !on { endMicTest() }
+        var settings = self.settings
+        if on, settings.mic.sourceUID == nil || settings.mic.sourceUID == SoundOutput.uid || settings.mic.sourceUID == WhopperMic.uid {
+            let inputs = inputDevices
+            settings.mic.sourceUID = inputs.first { $0.uid == pinnedUID }?.uid
+                ?? inputs.first { $0.transport == .usb }?.uid ?? inputs.first?.uid
         }
+        settings.mic.enabled = on
+        self.settings = settings
+    }
+
+    func refreshMicPermission() {
+        let current = LivePermissionChecker().status(.microphone)
+        guard current != micPermission else { return }
+        micPermission = current
+        if micActive && settings.mic.enabled && !testingMic { applyMicSettings() }
     }
 
     func setPinned(_ uid: String?) {

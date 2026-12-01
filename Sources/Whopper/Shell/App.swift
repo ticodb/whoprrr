@@ -245,6 +245,12 @@ final class MainWindow: NSWindow {
             return super.performKeyEquivalent(with: event)
         }
         switch event.charactersIgnoringModifiers?.lowercased() {
+        case "k":
+            guard LicenseController.shared.isLicensed, !SetupController.shared.showsSetup else {
+                return super.performKeyEquivalent(with: event)
+            }
+            Shared.nav.showsSettingsFinder = true
+            return true
         case "s":
             Shared.saveBar.save()
             return true

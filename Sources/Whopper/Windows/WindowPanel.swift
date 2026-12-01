@@ -17,7 +17,7 @@ struct WindowPanel: View {
                 Toggle("Repeat left/right half to cycle ½ → ⅔ → ⅓", isOn: bind(\.cycleHalves))
                 HStack {
                     Text("Gap").frame(width: 40, alignment: .leading)
-                    Slider(value: bind(\.gap), in: 0...30, step: 1)
+                    Slider(value: bind(\.gap), in: 0...30, step: 1).accessibilityLabel("Window gap")
                     Text("\(Int(m.settings.gap)) pt").font(Brand.caption.monospacedDigit()).frame(width: 44, alignment: .trailing)
                 }
             }
@@ -48,9 +48,9 @@ struct WindowPanel: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Whoprrr needs Accessibility to move windows.").font(Brand.caption)
                 HStack {
-                    Button("Grant") { PermissionRequester.request(.accessibility); DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { m.refreshTrust() } }
+                    Button("Open Accessibility guide") { SetupController.shared.guideGrant(.accessibility) }
                         .controlSize(.regular)
-                    Button("Open pane") { NSWorkspace.shared.open(Permission.accessibility.settingsURL) }.buttonStyle(.link).font(Brand.caption)
+                    Button("Check access again") { m.refreshTrust() }.buttonStyle(.link).font(Brand.caption)
                 }
             }
         }
@@ -82,7 +82,21 @@ struct WindowPanel: View {
 
     @ViewBuilder private func status(_ a: WindowAction) -> some View {
         if m.conflicts.contains(a) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("Same shortcut as another action")
+            let shortcut = m.shortcut(a)
+            let others = WindowAction.allCases.filter { $0 != a && m.shortcut($0) == shortcut }
+            Menu {
+                ForEach(others) { Text($0.title) }
+                Button("Keep shortcut for \(a.title)") {
+                    Shared.confirm("Keep shortcut for \(a.title)?", message: "Clears this shortcut from \(others.map(\.title).joined(separator: ", ")).",
+                                   action: "Keep shortcut") {
+                        guard let shortcut, m.shortcut(a) == shortcut else { return }
+                        var settings = m.settings
+                        for other in others where m.shortcut(other) == shortcut { settings.disabled.insert(other.rawValue) }
+                        m.settings = settings
+                    }
+                }
+            } label: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+                .menuStyle(.borderlessButton).accessibilityLabel("Shortcut conflict for \(a.title)")
         } else if m.registrations[a] == .inUse {
             Image(systemName: "lock.fill").foregroundStyle(.orange).help("Another app (Rectangle?) already owns this shortcut")
         }

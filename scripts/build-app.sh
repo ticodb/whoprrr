@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Builds build/Whoprrr.app (arm64, menu bar only).
+# Builds build/Whoprrr.app (arm64, menu bar only). QA also uses release optimization.
+# Set WHOPRRR_QA_DEBUG=1 with WHOPRRR_QA=1 for the debug fixture runner.
 #
 # Signing, chosen by SIGN_IDENTITY:
 #   unset            the local identity "Whopper Local Signing" if it exists (scripts/make-signing-identity.sh), else ad-hoc.
@@ -10,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 LOCAL_IDENTITY="Whopper Local Signing"
 VERSION="$(cat VERSION)"
-LABEL="${RELEASE_LABEL-beta 14}"
+LABEL="${RELEASE_LABEL-beta 15}"
 CONFIG=release
 APP_NAME=Whoprrr
 BUNDLE_ID=gg.tico.whopper
@@ -18,7 +19,7 @@ QA=false
 MIXER=true
 SOUND=true
 if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then
-  CONFIG=debug
+  if [[ "${WHOPRRR_QA_DEBUG:-0}" == 1 ]]; then CONFIG=debug; fi
   APP_NAME="Whoprrr Beta QA"
   BUNDLE_ID=gg.tico.whopper.qa.beta
   LABEL="1.0 beta QA"
@@ -91,7 +92,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Tico Ituarte. MIT License.</string>
   <key>NSCameraUsageDescription</key><string>Whoprrr uses a camera that sees both screens to match their brightness and color. Frames are analysed locally and never saved or sent anywhere.</string>
   <key>NSAudioCaptureUsageDescription</key><string>Whoprrr captures the system sound so its equalizer and effects can process it. Audio is processed live and never recorded or sent anywhere.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Whoprrr reads your microphone so it can apply effects and route it to the virtual mic. Audio is processed live and never recorded or sent anywhere.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Whoprrr Mic opens your microphone when an app uses the virtual mic or when you test it in setup. Whoprrr processes the audio on this Mac and does not upload it.</string>
   <key>NSCameraUseContinuityCameraDeviceType</key><true/>
   <key>NSHighResolutionCapable</key><true/>
   <key>CFBundleURLTypes</key><array><dict>

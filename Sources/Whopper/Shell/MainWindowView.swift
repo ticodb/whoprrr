@@ -24,6 +24,19 @@ struct MainWindowView: View {
     @ObservedObject private var license = LicenseController.shared
     @ObservedObject private var backups = Shared.backups
     @ObservedObject private var picklsss = PicklsssController.shared
+    @AppStorage("whoprrr.pinnedSettings") private var pinnedSettings = ""
+    @State private var recent: [String] = []
+    @State private var showsContextHelp = false
+    @State private var showsRestoreHistory = false
+    @FocusState private var finderButtonFocused: Bool
+
+    private var pins: [SettingsDestination] {
+        pinnedSettings.split(separator: ",").compactMap { token in SettingsDestination.available.first { $0.id == token } }
+    }
+
+    private var destination: SettingsDestination? {
+        SettingsDestination.current(page: nav.page, audio: nav.audioSection)
+    }
 
     var body: some View {
         if license.isLicensed && !setup.showsSetup { app }
@@ -35,28 +48,41 @@ struct MainWindowView: View {
         HStack(spacing: 0) {
             if !inDrawer {
                 ScrollView { sidebar }
-                    .frame(width: 232)
+                    .frame(width: 203)
                     .background(Color.primary.opacity(0.035))
                 Divider()
             }
             VStack(spacing: 0) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HandoverNotice()
-                        NoticesBar()
-                        if case .feature(let feature) = nav.page, let finding = setup.progress.parked[feature] {
-                            BrandCard {
-                                Text(finding.detail).font(Brand.body)
-                                Button(setup.ordered(finding.grants).first.map { "Grant \($0.title)" } ?? "Continue setup") {
-                                    setup.continueParked([feature])
-                                }.buttonStyle(.brand)
-                            }
-                            PageContent(page: nav.page).disabled(true)
-                        } else { PageContent(page: nav.page) }
+                if !inDrawer {
+                    headerBar
+                    Divider()
+                }
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            HandoverNotice()
+                            NoticesBar()
+                            if case .feature(let feature) = nav.page, !features.isEnabled(feature) {
+                                FeatureOffView(feature: feature)
+                            } else if case .feature(let feature) = nav.page, let finding = setup.progress.parked[feature] {
+                                BrandCard {
+                                    Text(finding.detail).font(Brand.body)
+                                    Button(setup.ordered(finding.grants).first.map { "Grant \($0.title)" } ?? "Continue setup") {
+                                        setup.continueParked([feature])
+                                    }.buttonStyle(.brand)
+                                }
+                                PageContent(page: nav.page).disabled(true)
+                            } else if nav.page == .quick {
+                                QuickSettingsView(pins: pins)
+                            } else { PageContent(page: nav.page) }
+                            if !inDrawer, let destination { contextualActions(destination) }
+                        }
+                        .id("page-top")
+                        .padding(24)
+                        .frame(maxWidth: inDrawer ? .infinity : 680, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
-                    .padding(28)
-                    .frame(maxWidth: inDrawer ? .infinity : 680, alignment: .topLeading)
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .onChange(of: destination?.id) { _, _ in reader.scrollTo("page-top", anchor: .top) }
                 }
                 .overlay(alignment: .top) {
                     if let milestone = picklsss.milestone {
@@ -100,34 +126,76 @@ struct MainWindowView: View {
         } message: {
             Text(saveBar.problem ?? "")
         }
-        .onChange(of: features.enabled) { _, _ in
-            if case .feature(let f) = nav.page, !features.isEnabled(f) { nav.page = .features }
+        .sheet(isPresented: Binding(get: { !inDrawer && nav.showsSettingsFinder }, set: {
+            if !inDrawer { nav.showsSettingsFinder = $0 }
+        }), onDismiss: {
+            if !inDrawer { finderButtonFocused = true }
+        }) {
+            SettingsFinder(current: destination, recent: recent, pinned: pins)
+        }
+        .sheet(isPresented: $showsContextHelp) {
+            if let destination { SettingsGuideSheet(destination: destination) }
+        }
+        .sheet(isPresented: $showsRestoreHistory) { RestoreHistorySheet(controller: backups) }
+        .onChange(of: destination?.id) { _, id in
+            guard !inDrawer, let id else { return }
+            recent.removeAll { $0 == id }
+            recent.insert(id, at: 0)
+            if recent.count > 5 { recent.removeLast() }
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                nav.showsSettingsFinder = true
+            } label: {
+                Label("Find settings", systemImage: "magnifyingglass")
+            }
+            .buttonStyle(.brandQuiet)
+            .focused($finderButtonFocused)
+            .help("Find settings and help (Command–K)")
+            Button("Recent restores") { showsRestoreHistory = true }.buttonStyle(.brandPlain)
+            Spacer(minLength: 0)
+            Button("Quick controls") { nav.page = .quick }.buttonStyle(.brandPlain)
+        }
+        .padding(.horizontal, 24).padding(.vertical, 8)
+    }
+
+    private func contextualActions(_ destination: SettingsDestination) -> some View {
+        let pinned = pins.contains(destination)
+        return VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            HStack {
+                Button("Help with \(destination.title)") { showsContextHelp = true }.buttonStyle(.brandPlain)
+                Spacer(minLength: 0)
+                if destination.page != .quick {
+                    Button(pinned ? "Unpin from Quick controls" : "Pin to Quick controls") {
+                        var ids = pins.map(\.id)
+                        if pinned { ids.removeAll { $0 == destination.id } }
+                        else { ids.append(destination.id) }
+                        pinnedSettings = ids.joined(separator: ",")
+                    }.buttonStyle(.brandPlain)
+                }
+            }
         }
     }
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                LogoMark(size: 40).shadow(color: Brand.violetDeep.opacity(0.35), radius: 4, y: 2)
-                Wordmark(size: 24)
-                if AppInfo.isBeta { Text("BETA").font(.system(size: 10, weight: .bold, design: .rounded)).tracking(0.8).padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Brand.violet.opacity(0.2), in: Capsule()).foregroundStyle(Brand.accentText) }
+            HStack(spacing: 8) {
+                LogoMark(size: 35)
+                Wordmark(size: 22)
             }
-            .padding(.bottom, 14)
-            row(.recipes, symbol: "fork.knife", title: "Recipes")
-            row(.picklsss, symbol: "books.vertical", title: "Picklsss", caption: "shared setups")
-            row(.backups, symbol: "archivebox", title: "Backups").padding(.bottom, 8)
-            SectionLabel("Features").padding(.leading, 10).padding(.bottom, 2)
-            ForEach(features.enabledInOrder) { f in row(.feature(f), symbol: f.symbol, title: f.shortTitle) }
-            Spacer(minLength: 12)
-            SectionLabel("Whoprrr").padding(.leading, 10).padding(.bottom, 2)
-            row(.extras, symbol: "plus.rectangle.on.rectangle", title: "Extras")
-            row(.features, symbol: "square.grid.2x2", title: "Features")
-            row(.permissions, symbol: "lock.shield", title: "Permissions")
-            row(.about, symbol: "info.circle", title: "About")
+            .padding(.bottom, 12)
+            ForEach(SettingsDestination.Group.allCases) { group in
+                SectionLabel(group.rawValue).padding(.leading, 10).padding(.top, 5)
+                ForEach(SettingsDestination.available.filter { $0.group == group }) { item in
+                    row(item)
+                }
+            }
             HStack { overallStatus; Spacer() }.padding(.top, 10).padding(.horizontal, 6)
-        }
-        .padding(16)
+        }.padding(13)
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
@@ -140,23 +208,24 @@ struct MainWindowView: View {
         }
     }
 
-    private func row(_ p: AppPage, symbol: String, title: String, caption: String? = nil) -> some View {
-        let on = nav.page == p
-        return Button { nav.page = p } label: {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).font(.system(size: 16, weight: .medium)).frame(width: 24)
-                // A menu name never stands without its plain meaning beside it.
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(title).font(.system(size: 15, weight: on ? .semibold : .regular, design: .rounded)).lineLimit(1)
-                    if let caption { Text(caption).font(.system(size: 11, weight: .regular)).foregroundStyle(.secondary).lineLimit(1) }
-                }
+    private func row(_ item: SettingsDestination) -> some View {
+        let selected = destination == item
+        let off: Bool = if case .feature(let feature) = item.page { !features.isEnabled(feature) } else { false }
+        return Button { item.open(in: nav) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: item.symbol).font(.system(size: 13, weight: .medium)).frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(item.title).font(Brand.subheadline.weight(selected ? .semibold : .regular))
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
+                if off { Text("Off").font(Brand.caption2).foregroundStyle(.secondary) }
             }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .foregroundStyle(on ? Brand.accentText : Color.primary)
-            .background(on ? AnyShapeStyle(Brand.violet.opacity(0.16)) : AnyShapeStyle(Color.clear), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .foregroundStyle(selected ? Brand.accentText : Color.primary)
+            .background(selected ? Brand.violet.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

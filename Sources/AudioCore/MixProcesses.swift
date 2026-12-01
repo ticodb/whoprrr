@@ -2,6 +2,13 @@ import AppKit
 import CoreAudio
 import Darwin
 
+struct SoundClientAddress: Equatable, Sendable {
+    let pid: Int32
+    let bundleID: String
+
+    var gainKey: String { ":pid:\(pid):\(bundleID)" }
+}
+
 public struct MixApp: Identifiable, Equatable, Sendable {
     /// The id earlier versions gave to everything that is not an app (alert and system sounds). It is never a fader now:
     /// those sounds follow the system's own volume.
@@ -13,6 +20,7 @@ public struct MixApp: Identifiable, Equatable, Sendable {
     /// Remains true after playback pauses, until the app quits or monitoring stops.
     public let hasPlayedAudio: Bool
     public let processIDs: [UInt32]
+    var soundClients: [SoundClientAddress] = []
 
     public init(id: String, name: String, bundleURL: URL? = nil, isPlaying: Bool, processIDs: [UInt32] = [], hasPlayedAudio: Bool = false) {
         self.id = id
@@ -65,10 +73,16 @@ func groupMixProcesses(_ processes: [MixProcess], apps: [MixRunningApp], ownPID:
         let fallback = owner == nil ? process.unownedApp : nil
         guard let id = owner?.id ?? fallback?.id else { continue }
         let existing = groups[id]
-        groups[id] = MixApp(id: id, name: existing?.name ?? owner?.name ?? fallback?.name ?? id,
-                            bundleURL: existing?.bundleURL ?? owner?.url ?? fallback?.url,
-                            isPlaying: process.isPlaying || existing?.isPlaying == true,
-                            processIDs: (existing?.processIDs ?? []) + [process.objectID])
+        var group = MixApp(id: id, name: existing?.name ?? owner?.name ?? fallback?.name ?? id,
+                           bundleURL: existing?.bundleURL ?? owner?.url ?? fallback?.url,
+                           isPlaying: process.isPlaying || existing?.isPlaying == true,
+                           processIDs: (existing?.processIDs ?? []) + [process.objectID])
+        group.soundClients = existing?.soundClients ?? []
+        if let owner, let bundleID = process.bundleID,
+           bundleID.hasPrefix("com.apple.WebKit.") || bundleID.hasPrefix(owner.id + ".") {
+            group.soundClients.append(SoundClientAddress(pid: process.pid, bundleID: bundleID))
+        }
+        groups[id] = group
     }
     return groups.values.sorted { $0.id < $1.id }
 }
@@ -81,9 +95,11 @@ struct MixPlaybackHistory {
     mutating func update(_ apps: [MixApp]) -> [MixApp] {
         heard.formIntersection(apps.map(\.id))
         heard.formUnion(apps.filter(\.isPlaying).map(\.id))
-        return apps.map {
-            MixApp(id: $0.id, name: $0.name, bundleURL: $0.bundleURL, isPlaying: $0.isPlaying,
-                   processIDs: $0.processIDs, hasPlayedAudio: heard.contains($0.id))
+        return apps.map { app in
+            var copy = MixApp(id: app.id, name: app.name, bundleURL: app.bundleURL, isPlaying: app.isPlaying,
+                              processIDs: app.processIDs, hasPlayedAudio: heard.contains(app.id))
+            copy.soundClients = app.soundClients
+            return copy
         }
     }
 }
@@ -99,6 +115,13 @@ struct MixTapPlan: Equatable {
 
     func adjusted(by mix: MixSettings) -> MixTapPlan {
         MixTapPlan(apps: apps.filter { mix.apps[$0.id] != nil })
+    }
+
+    /// An unadjusted newcomer can play through an existing shared stream while
+    /// the dedicated streams keep running. Give it a tap if its fader is set.
+    func preservingTaps(from previous: MixTapPlan, mix: MixSettings) -> MixTapPlan {
+        let existing = Set(previous.apps.map(\.id))
+        return MixTapPlan(apps: apps.filter { existing.contains($0.id) || mix.apps[$0.id] != nil })
     }
 
     init(mix: MixSettings, live: [MixApp]) {

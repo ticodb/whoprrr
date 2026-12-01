@@ -44,6 +44,8 @@ uint32_t whoprrr_mixer_sum(WhoprrrMixer *mixer, const AudioBufferList *input,
 void whoprrr_mixer_finish(WhoprrrMixer *mixer, float *left, float *right, uint32_t frames);
 bool whoprrr_mixer_measure(WhoprrrMixer *mixer, const float *left, const float *right, uint32_t frames);
 float whoprrr_mixer_take_peak(WhoprrrMixer *mixer);
+void whoprrr_mixer_set_output_meter(WhoprrrMixer *mixer, bool enabled);
+bool whoprrr_mixer_output_meter(const WhoprrrMixer *mixer);
 void whoprrr_mixer_measure_output(WhoprrrMixer *mixer, const float *left, const float *right, uint32_t frames);
 float whoprrr_mixer_take_output_peak(WhoprrrMixer *mixer);
 

@@ -122,7 +122,7 @@ struct ExtrasView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("Already paid?").font(Brand.subheadline)
-                Button(c.checkStatus == .checking ? "Checking…" : "Check now") { Task { await c.checkNow() } }.buttonStyle(.brandQuiet).disabled(c.checkStatus == .checking)
+                Button(c.checkStatus == .checking ? "Checking" : "Check for updates") { Task { await c.checkNow() } }.buttonStyle(.brandQuiet).disabled(c.checkStatus == .checking)
             }
             switch c.checkStatus {
             case .notYet: Text(PurchaseWords.notYet).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

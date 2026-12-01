@@ -1,3 +1,4 @@
+import AudioCore
 import SwiftUI
 import WhopperKit
 
@@ -25,13 +26,26 @@ struct SectionControls: View {
 
     var body: some View {
         let recipe = recipes.active.flatMap { $0.sections[reuse.section.recipePart] == nil ? nil : $0 }
-        HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
+            if reuse.isAudioPreset {
+                HStack {
+                    Button("Save \(reuse.presetName)") { Shared.presentSheet { SaveSectionCopy(reuse: reuse) } }
+                        .buttonStyle(.brandQuiet).disabled(!canSaveCopy)
+                    Menu(reuse.key == "audio.mic" ? "Saved mic presets" : "Saved chains") {
+                        choices("Saved by you", reuse.savedCopies(in: library))
+                    }
+                    if let applied = audio.lastAppliedPresets[reuse.key] {
+                        Text("Last applied: \(applied)").font(Brand.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            HStack(spacing: 8) {
             Text(recipe.map { "Saved in \($0.name)" } ?? "Not in a recipe")
                 .font(Brand.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
             Spacer(minLength: 0)
             Menu("Copy from") {
                 choices("Other recipes", reuse.otherRecipes(in: recipes))
-                choices("Saved by you", reuse.savedCopies(in: library))
+                if !reuse.isAudioPreset { choices("Saved by you", reuse.savedCopies(in: library)) }
                 let builtIns = reuse.builtIns(in: library)
                 if !builtIns.isEmpty { choices(reuse.key == "input" ? "Built-in rules" : "Built-in curves", builtIns) }
                 Section("From the shelf") {
@@ -41,12 +55,14 @@ struct SectionControls: View {
             .fixedSize()
             if let sharedSection { ShareSectionButton(section: sharedSection) }
             Menu {
-                Button("Save a copy to reuse") { Shared.presentSheet { SaveSectionCopy(reuse: reuse) } }.disabled(!canSaveCopy)
+                if !reuse.isAudioPreset {
+                    Button("Save a copy to reuse") { Shared.presentSheet { SaveSectionCopy(reuse: reuse) } }.disabled(!canSaveCopy)
+                }
                 let copies = reuse.savedCopies(in: library)
                 if let recent = copies.first(where: { reuse.canUpdate($0, in: library) }) {
                     Button("Update “\(recent.name)”") { confirmReplacement(recent) }.disabled(!canSaveCopy)
                 }
-                Button("Replace a saved copy…") {
+                Button(reuse.isAudioPreset ? "Update \(reuse.presetName)" : "Replace a saved copy") {
                     Shared.presentSheet { ReplaceSectionCopy(reuse: reuse) }
                 }.disabled(copies.isEmpty || !canSaveCopy)
                 if recipes.active == nil {
@@ -54,9 +70,10 @@ struct SectionControls: View {
                         Shared.newRecipe()
                     }
                 }
-            } label: { Image(systemName: "ellipsis.circle") }
+            } label: { Label("Preset actions", systemImage: "slider.horizontal.3") }
                 .menuStyle(.borderlessButton).fixedSize()
-                .accessibilityLabel("More actions for \(reuse.section.title)")
+                .accessibilityLabel("Preset actions for \(reuse.section.title)")
+            }
         }
     }
 
@@ -98,7 +115,24 @@ struct SectionControls: View {
         let selection = CopyRequest(source: source, recipeID: recipes.activeID,
                                     title: "Use “\(source.name)” in \(destination ?? "your settings")?",
                                     message: message, device: device)
-        Shared.confirm(selection.title, message: selection.message, action: "Use it") { apply(selection) }
+        if reuse.isAudioPreset, let candidate,
+           let settings = RecipeJSON.decode(AudioSettings.self, from: candidate) {
+            let slots = reuse.key == "audio.mic" ? settings.mic.plugins : settings.eq.plugins
+            guard !slots.isEmpty else { confirmRecall(selection); return }
+            Task {
+                let available = await Task.detached { PluginCatalog.effects() }.value
+                let missing = slots.filter { slot in
+                    !available.contains { $0.type == slot.type && $0.subtype == slot.subtype && $0.manufacturerCode == slot.manufacturerCode }
+                }.map(\.name)
+                confirmRecall(selection, missing: Array(Set(missing)).sorted())
+            }
+        } else { confirmRecall(selection) }
+    }
+
+    private func confirmRecall(_ request: CopyRequest, missing: [String] = []) {
+        let note = missing.isEmpty ? "" : "\n\nUnavailable Audio Units: \(missing.joined(separator: ", ")). Playback skips them and keeps their slots."
+        Shared.confirm(request.title, message: request.message + note,
+                       action: missing.isEmpty ? "Apply" : "Apply with unavailable effects") { apply(request) }
     }
 
     private func apply(_ selection: CopyRequest) {
@@ -106,6 +140,7 @@ struct SectionControls: View {
             reuse.replacing($0, with: selection.source, equalizerDevice: selection.device)
         }) {
             reuse.remember(selection.source, in: library)
+            if reuse.isAudioPreset { audio.lastAppliedPresets[reuse.key] = selection.source.name }
         } else {
             bar.problem = "Could not copy \(reuse.section.title.lowercased()). Open Copy from and try again."
         }
@@ -123,7 +158,7 @@ struct ReplaceSectionCopy: View {
         let copies = reuse.savedCopies(in: library)
         let selected = copies.first { $0.id == selectedID }
         VStack(alignment: .leading, spacing: 12) {
-            Text("Replace a saved copy").font(Brand.display(20, .semibold))
+            Text(reuse.isAudioPreset ? "Update \(reuse.presetName)" : "Replace a saved copy").font(Brand.display(20, .semibold))
                 .accessibilityAddTraits(.isHeader)
             Text("Choose which saved copy to replace with your current \(reuse.section.title.lowercased()) settings.")
                 .font(Brand.subheadline).foregroundStyle(.secondary)
@@ -131,15 +166,21 @@ struct ReplaceSectionCopy: View {
                 Text("Choose a saved copy").tag(nil as String?)
                 ForEach(copies) { copy in Text(copy.name).tag(Optional(copy.id)) }
             }
+            if reuse.isAudioPreset, let selected,
+               let current = Shared.recipes.snapshot([reuse.section.recipePart], sync: false)[reuse.section.recipePart],
+               let saved = reuse.replacing(current, with: selected) {
+                Text("Currently saved: \(reuse.summary(saved))").font(Brand.caption).foregroundStyle(.secondary)
+                Text("Replace with: \(reuse.summary(current))").font(Brand.caption)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
-                Button("Replace") {
+                Button(selected.map { "Update “\($0.name)”" } ?? "Update") {
                     guard let selected else { return }
                     reuse.replaceCopy(selected, in: library, bar: bar)
                     dismiss()
                 }
-                .buttonStyle(.brand).keyboardShortcut(.defaultAction)
+                .buttonStyle(.brand)
                 .disabled(selected == nil)
             }
         }
@@ -157,7 +198,7 @@ private struct SaveSectionCopy: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Save a copy to reuse").font(Brand.display(20, .semibold))
+            Text(reuse.isAudioPreset ? "Save \(reuse.presetName)" : "Save a copy to reuse").font(Brand.display(20, .semibold))
             TextField("Name", text: $name).textFieldStyle(.roundedBorder)
             if reuse.key == "display" { TextField("Notes (optional)", text: $notes).textFieldStyle(.roundedBorder) }
             if nameTaken { Text("A saved copy already has that name. Choose another name.").font(Brand.caption) }

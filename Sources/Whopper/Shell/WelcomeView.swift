@@ -145,7 +145,7 @@ struct WelcomeView: View {
             }
             HStack(spacing: 8) {
                 if sent != .yes {
-                    Button(sent == .sending ? "Sending…" : "Send report") { send() }.buttonStyle(.brand).disabled(sent == .sending)
+                    Button(sent == .sending ? "Sending report" : "Send report") { send() }.buttonStyle(.brand).disabled(sent == .sending)
                     Button(copied ? "Copied" : "Copy") {
                         NSPasteboard.general.clearContents(); NSPasteboard.general.setString(reportText, forType: .string); copied = true
                     }.buttonStyle(.brandQuiet)

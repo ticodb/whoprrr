@@ -42,7 +42,7 @@ struct PickerView: View {
             }
             Divider()
             HStack(spacing: 14) {
-                hint("↩", "paste"); hint("⇧↩", "plain text"); hint("⌘P", "pin"); hint("⌘⌫", "delete"); hint("⌥⇥", "filter"); hint("⌘1–9", "quick")
+                hint("↩", model.destination); hint("⇧↩", "plain text"); hint("⌘P", "pin"); hint("⌘⌫", "delete"); hint("⌥⇥", "filter"); hint("⌘1–9", "quick")
                 Spacer()
             }
             .font(Brand.caption).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 7)

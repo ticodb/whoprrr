@@ -17,6 +17,7 @@ if [[ "$NAME" == WhopperSound ]]; then
   sed -e 's/WhopperMic/WhopperSound/g' -e 's/gg.tico.whopper.mic/gg.tico.whopper.sound/g' \
     -e 's/8F4A1B2C-5D3E-4F60-9A7B-2C1D0E9F8A71/92701478-DBD2-44D8-8C47-0CBFB4022534/g' \
     WhopperMic/Info.plist > "$OUT/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 3' "$OUT/Contents/Info.plist"
 else
   cp WhopperMic/Info.plist "$OUT/Contents/Info.plist"
 fi

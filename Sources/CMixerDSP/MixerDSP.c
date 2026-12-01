@@ -47,6 +47,7 @@ struct WhoprrrMixer {
     _Atomic(float) masterTarget;
     _Atomic(float) peak;
     _Atomic(float) outputPeak;
+    atomic_bool measuresOutputPeak;
     atomic_bool faded;
     atomic_bool badLayout;
     atomic_bool suspended;
@@ -67,6 +68,7 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->masterTarget, 1);
     atomic_init(&mixer->peak, 0);
     atomic_init(&mixer->outputPeak, 0);
+    atomic_init(&mixer->measuresOutputPeak, false);
     atomic_init(&mixer->faded, false);
     atomic_init(&mixer->badLayout, false);
     atomic_init(&mixer->suspended, false);
@@ -229,6 +231,15 @@ static bool measure_peak(_Atomic(float) *meter, const float *left, const float *
 
 bool whoprrr_mixer_measure(WhoprrrMixer *mixer, const float *left, const float *right, uint32_t frames) {
     return measure_peak(&mixer->peak, left, right, frames);
+}
+
+void whoprrr_mixer_set_output_meter(WhoprrrMixer *mixer, bool enabled) {
+    if (atomic_exchange_explicit(&mixer->measuresOutputPeak, enabled, memory_order_relaxed) != enabled)
+        atomic_store_explicit(&mixer->outputPeak, 0, memory_order_relaxed);
+}
+
+bool whoprrr_mixer_output_meter(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->measuresOutputPeak, memory_order_relaxed);
 }
 
 void whoprrr_mixer_measure_output(WhoprrrMixer *mixer, const float *left, const float *right, uint32_t frames) {

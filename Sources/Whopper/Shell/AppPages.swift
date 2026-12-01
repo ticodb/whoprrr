@@ -3,10 +3,11 @@ import WhopperKit
 
 /// The pages of the main window.
 enum AppPage: Hashable {
-    case feature(Feature), features, permissions, recipes, backups, about, welcome, picklsss, extras
+    case quick, feature(Feature), features, permissions, recipes, backups, about, welcome, picklsss, extras
 
     var storageName: String {
         switch self {
+        case .quick: return "quick"
         case .feature(let feature): return feature.rawValue
         case .features: return "features"
         case .permissions: return "permissions"
@@ -21,6 +22,7 @@ enum AppPage: Hashable {
 
     init?(name: String) {
         switch name {
+        case "quick": self = .quick
         case "features": self = .features
         case "permissions": self = .permissions
         case "recipes": self = .recipes
@@ -66,6 +68,8 @@ final class WindowNav: ObservableObject {
     }
 
     @Published var userSheet: UserSheet?
+    @Published var showsSettingsFinder = false
+    @Published var audioSection: AudioSection = AppInfo.soundEnabled ? .sound : .equalizer
     @Published var selectedRecipe: UUID?
     /// Questions that belong to the main window wait until it is on screen.
     @Published var windowOpen = false
@@ -79,7 +83,7 @@ final class WindowNav: ObservableObject {
 
     func returnToOverview() { drawerPage = nil }
 
-    @Published var page: AppPage = AppPage(name: ProcessInfo.processInfo.environment["WHOPPER_PAGE"] ?? "") ?? .feature(.display) {
+    @Published var page: AppPage = AppPage(name: ProcessInfo.processInfo.environment["WHOPPER_PAGE"] ?? "") ?? .quick {
         didSet { if oldValue == .recipes, page != .recipes { selectedRecipe = nil } }
     }
 }
@@ -89,6 +93,7 @@ struct PageContent: View {
     var page: AppPage
     var body: some View {
         switch page {
+        case .quick: QuickSettingsView()
         case .feature(.display): DisplayPanel()
         case .feature(.audio): AudioPanel()
         case .feature(.windows): WindowPanel()

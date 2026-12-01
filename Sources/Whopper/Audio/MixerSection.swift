@@ -32,7 +32,8 @@ struct MixerSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionLabel("Mixer")
+            PlaybackReadout()
+            SectionLabel("App levels")
             SectionControls("audio.mix")
             content
             if model.mixSaveFailed {
@@ -45,8 +46,7 @@ struct MixerSection: View {
     }
 
     private var captureIsActive: Bool {
-        if model.settings.eq.enabled, case .running(_, true) = model.eqState { return true }
-        return false
+        model.appLevelsAreActive
     }
 
     @ViewBuilder private var content: some View {
@@ -130,7 +130,7 @@ struct MixerSection: View {
                             Button("Reset") { model.settings.mix.reset(row.id) }
                                 .accessibilityLabel("Reset \(row.name) volume")
                         } label: {
-                            Image(systemName: "ellipsis").frame(width: 22)
+                            Image(systemName: "gearshape").frame(width: 22)
                         }
                         .menuStyle(.borderlessButton)
                         .menuIndicator(.hidden)

@@ -18,6 +18,7 @@ enum DiagnosticsReport {
         let a = Shared.audio
         let audioState: String
         switch (a.soundState, a.eqState) {
+        case (.reconnecting, _): audioState = "Sound reconnecting"
         case (.running, _): audioState = "Whoprrr Sound"
         case (_, .off): audioState = "off"
         case (_, .running(_, let muted)): audioState = muted ? "capturing" : "waiting for signal"
@@ -45,8 +46,8 @@ enum DiagnosticsReport {
         switch s { case .granted: "granted"; case .denied: "denied"; case .notDetermined: "not asked"; case .unknown: "unknown" }
     }
 
-    static func copy() {
+    @discardableResult static func copy(_ report: String? = nil) -> Bool {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(make(), forType: .string)
+        return NSPasteboard.general.setString(report ?? make(), forType: .string)
     }
 }

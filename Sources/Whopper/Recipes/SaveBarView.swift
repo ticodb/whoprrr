@@ -66,7 +66,7 @@ struct RecipeSaveMark: View {
     }
     private var label: String {
         if bar.saveFailed { return "Not saved" }
-        if bar.pending { return "Cookin'…" }
+        if bar.pending { return "Saving" }
         if let confirmation = bar.confirmation { return confirmation.message }
         if !bar.startupParts.isEmpty { return "\(name) · Review changes" }
         if let section = bar.unaddedSections.first { return "\(recipes.title(forPart: section.recipePart)) isn't in \(name)" }

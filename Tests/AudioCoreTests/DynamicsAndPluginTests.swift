@@ -7,6 +7,14 @@ final class DynamicsTests: XCTestCase {
     }
     func peak(_ x: [Float], from: Int = 0) -> Float { x[from...].map { abs($0) }.max() ?? 0 }
 
+    func testSelectionOnlyMatchesAnAvailableFactoryPreset() {
+        let presets = [PluginControls.Preset(id: 7, name: "Factory")]
+        for unknown in [-1, 8] {
+            XCTAssertNil(PluginControls(parameters: [], presets: presets, selectedPreset: unknown).selectedFactoryPreset)
+        }
+        XCTAssertEqual(PluginControls(parameters: [], presets: presets, selectedPreset: 7).selectedFactoryPreset, 7)
+    }
+
     func testDisabledPassesAudioUntouched() {
         let d = StereoDynamics(sampleRate: 48000)
         var l = sine(4800, amp: 0.5), r = l
@@ -38,6 +46,65 @@ final class DynamicsTests: XCTestCase {
         let loud = run(0.9), quiet = run(0.02)
         XCTAssertLessThan(loud, 0.6)                       // 0.9 is ~ -1 dB, well over the threshold
         XCTAssertEqual(quiet, 0.02, accuracy: 0.002)       // -34 dB: below the threshold, untouched
+    }
+
+    func testCompressorFastPathMatchesOriginalCurveAcrossBuffersAndSettingsChanges() {
+        for rate in [44100.0, 48000.0] {
+            var settings = OutputDynamicsSettings()
+            settings.compressor.enabled = true
+            settings.compressor.thresholdDB = -20
+            settings.compressor.attackMs = 1
+            settings.compressor.releaseMs = 30
+            settings.compressor.makeupDB = 6
+            settings.limiterEnabled = true
+            settings.ceilingDB = -4
+
+            let dynamics = StereoDynamics(sampleRate: rate)
+            var envelope = 0.0, limitingGain = 1.0
+            dynamics.update(settings)
+            for block in 0..<18 {
+                if block == 8 {
+                    settings.compressor.thresholdDB = -12
+                    dynamics.update(settings)
+                }
+                if block == 12 {
+                    settings.compressor.ratio = 1
+                    dynamics.update(settings)
+                }
+                let amp: Float = (4...9).contains(block) ? 0.7 : 0.025
+                var left = sine(256, amp: amp, sr: rate)
+                var right = left.map { -0.45 * $0 }
+                let comp = settings.compressor
+                func coefficient(_ ms: Double) -> Double { exp(-1 / (max(ms, 0.1) * 0.001 * rate)) }
+                let attack = coefficient(comp.attackMs), release = coefficient(comp.releaseMs)
+                let limiterRelease = coefficient(settings.limiterReleaseMs)
+                let makeup = pow(10, comp.makeupDB / 20), ceiling = pow(10, settings.ceilingDB / 20)
+                let expected = zip(left, right).map { (leftSample, rightSample) -> (Float, Float) in
+                    var l = Double(leftSample), r = Double(rightSample)
+                    let level = max(abs(l), abs(r))
+                    let smoothing = level > envelope ? attack : release
+                    envelope = smoothing * envelope + (1 - smoothing) * level
+                    let above = 20 * log10(max(envelope, 1e-9)) - comp.thresholdDB
+                    let reduction = above > 0 ? above * (1 - 1 / max(comp.ratio, 1)) : 0
+                    let gain = pow(10, -reduction / 20) * makeup
+                    l *= gain; r *= gain
+                    let peak = max(abs(l), abs(r))
+                    let needed = peak > ceiling ? ceiling / peak : 1
+                    limitingGain = needed < limitingGain ? needed : limiterRelease * limitingGain + (1 - limiterRelease) * needed
+                    return (Float(min(max(l * limitingGain, -ceiling), ceiling)),
+                            Float(min(max(r * limitingGain, -ceiling), ceiling)))
+                }
+                left.withUnsafeMutableBufferPointer { l in
+                    right.withUnsafeMutableBufferPointer { r in
+                        dynamics.process(left: l.baseAddress!, right: r.baseAddress!, frames: l.count)
+                    }
+                }
+                let error = zip(zip(left, right), expected).reduce(Float(0)) { error, samples in
+                    max(error, abs(samples.0.0 - samples.1.0), abs(samples.0.1 - samples.1.1))
+                }
+                XCTAssertLessThanOrEqual(error, 1e-6, "Sample rate \(rate), buffer \(block)")
+            }
+        }
     }
 
     func testStereoLinkedSoPanDoesNotShift() {
@@ -96,6 +163,35 @@ final class PluginHostTests: XCTestCase {
         defer { restored.clear() }
         let reloaded = try await load(restored, slot)
         XCTAssertEqual(try XCTUnwrap(reloaded.parameters.first { $0.id == cutoff.id }).value, next, accuracy: 0.1)
+    }
+
+    func testMultibandCompressorHasAllNamedControlsAndExactValues() async throws {
+        guard let info = PluginCatalog.effects().first(where: {
+            $0.isApple && $0.name.localizedCaseInsensitiveContains("multiband")
+        }) else { throw XCTSkip("Apple Multiband Compressor is unavailable") }
+        let slot = info.makeSlot()
+        let rack = PluginRack()
+        defer { rack.clear() }
+        rack.apply(slots: [slot], sampleRate: 48000)
+        for _ in 0..<100 {
+            if rack.status[slot.id] == .ready, let controls = await rack.controls(for: slot.id) {
+                XCTAssertEqual(controls.parameters.filter { $0.kind != .readOnly }.count, 19)
+                XCTAssertEqual(controls.parameters.filter { $0.kind == .readOnly }.count, 12)
+                XCTAssertTrue(controls.parameters.allSatisfy { !$0.valueText.isEmpty && $0.unitName != nil })
+                let attack = try XCTUnwrap(controls.parameters.first { $0.name == "Attack Time" })
+                XCTAssertEqual(attack.groups.last, "Gain")
+                let german = Locale(identifier: "de_DE")
+                XCTAssertNil(attack.numericValue("1,5", locale: german))
+                XCTAssertNil(attack.numericValue("inf"))
+                let exact = try XCTUnwrap(attack.numericValue("0,0567", locale: german))
+                rack.setParameter(attack.id, value: exact, in: slot.id)
+                let edited = await rack.controls(for: slot.id)
+                XCTAssertEqual(try XCTUnwrap(edited?.parameters.first { $0.id == attack.id }).value, exact, accuracy: 0.000001)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw XCTSkip("Could not host Apple Multiband Compressor in this environment")
     }
 
     /// Hosts a real Apple limiter/compressor Audio Unit and checks it processes audio through the rack.

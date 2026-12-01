@@ -55,6 +55,7 @@ final class TakeSession: ObservableObject, Identifiable {
     @Published var openGroups: Set<String> = []
     private var pendingPart: (part: String, tryNow: Bool)?
     private var destination: UUID?
+    private var saveWholeOnly = false
     private var undoSection: (() -> Bool)?
 
     init(controller: PicklsssController, card: ShelfCard) { self.controller = controller; source = .shelf(card) }
@@ -142,7 +143,7 @@ final class TakeSession: ObservableObject, Identifiable {
     var reviewRequirements: ReviewRequirements? { grouping.map { ReviewRequirements(rows: requirements, stays: $0.stays) } }
 
     /// Nothing can go on: the main button says "Save it for later" and the recipe is saved with every line waiting, not applied.
-    var savesForLater: Bool { !isUpdate && (grouping?.nothingCanGoOn ?? false) }
+    var savesForLater: Bool { !isUpdate && (saveWholeOnly || (grouping?.nothingCanGoOn ?? false)) }
     var partsOnStage: [String] { setup?.parts ?? [] }
 
     // MARK: Loading
@@ -215,11 +216,13 @@ final class TakeSession: ObservableObject, Identifiable {
 
     /// Applying is the first action that changes the Mac. Without the extra the lock card shows; with it, the first take asks
     /// whether to count what the person keeps.
-    func requestApply() {
+    func requestApply(saveWhole: Bool = false) {
+        guard !busy else { return }
+        saveWholeOnly = saveWhole && !isUpdate
         Shared.showWindow(page: .picklsss)
         pendingPart = nil
         destination = nil
-        if singleSection != nil { stage = .destination; message = nil }
+        if singleSection != nil && !saveWholeOnly { stage = .destination; message = nil }
         else { gate() }
     }
 
@@ -268,6 +271,7 @@ final class TakeSession: ObservableObject, Identifiable {
         busy = true
         defer { busy = false }
         let selectedRecipe = destination
+        let saveOnly = savesForLater
         let section = sectionTake
         if let selectedRecipe {
             guard canSaveSection, controller.recipes.recipe(selectedRecipe) != nil else {
@@ -305,20 +309,21 @@ final class TakeSession: ObservableObject, Identifiable {
             return
         }
 
-        // Cookin': each part its own beat, about a second in all. Then the Mac changes.
         let parts = setup.parts.filter { p in plan.lines.contains { $0.part == p && !$0.state.isOff } }
-        cookinParts = parts; cookinDone = 0; stage = .cookin
-        for beat in CookinBeats.beats(parts: parts.count) {
-            try? await Task.sleep(nanoseconds: UInt64(beat * 1_000_000_000))
-            cookinDone += 1
+        if !saveOnly {
+            cookinParts = parts; cookinDone = 0; stage = .cookin
+            for beat in CookinBeats.beats(parts: parts.count) {
+                try? await Task.sleep(nanoseconds: UInt64(beat * 1_000_000_000))
+                cookinDone += 1
+            }
         }
-        guard savesForLater && !isUpdate || Shared.saveBar.flush() else {
+        guard saveOnly || Shared.saveBar.flush() else {
             message = "Could not save the current recipe. Try again before applying this setup."
             stage = .review
             return
         }
         if isUpdate { Shared.backups.before(.picklsss) }
-        let result = applyWhole(setup: setup, plan: plan, receipt: receipt, parts: parts, saveOnly: savesForLater)
+        let result = applyWhole(setup: setup, plan: plan, receipt: receipt, parts: parts, saveOnly: saveOnly)
         guard let result else { stage = .review; return }
         applied = result
         stage = .done
@@ -330,9 +335,11 @@ final class TakeSession: ObservableObject, Identifiable {
         let madeBy: String = isFile ? (fileMadeBy ?? "a file") : (handle.isEmpty ? nil : handle) ?? "the shelf"
         var fit = SharedSetupFit.fit(setup, plan: plan, for: env, madeBy: madeBy)
         var notes: [String] = []
+        var displayCopy: (name: String, key: String)?
         if let dp = fit.displayPreset {
             let key = plan.matches.first { ShelfRanking.normalizedRole($0.author.role) == "display" }?.receiver?.key
             if let key, let saved = Shared.model.addSharedPreset(name: dp.name, displayKey: key, values: dp.values) {
+                displayCopy = (saved, key)
                 let data = JSONValue.object(["preset": .string(saved)]).encoded()
                 fit.recipe.sections["display"] = data; fit.recipe.authorsOriginal?.fittedSections["display"] = data
             } else {
@@ -341,8 +348,8 @@ final class TakeSession: ObservableObject, Identifiable {
             }
         }
         let keys = Set(fit.recipe.sections.keys)
-        let before = recipes.snapshot(keys)
-        for p in parts { if let f = Self.feature(p), !Shared.features.isEnabled(f) { notes.append("\(PicklsssWords.partTitle(p)) is switched off under Features, so you will not see its page until you turn it on.") } }
+        let before = saveOnly ? [:] : recipes.snapshot(keys)
+        for p in parts { if let f = Self.feature(p), !Shared.features.isEnabled(f) { notes.append("\(PicklsssWords.partTitle(p)) is switched off. Its settings are available from the sidebar.") } }
         let beforeParts = keys.map { recipes.title(forPart: $0) }.sorted()
 
         if case .update(let t, _) = source, let rid = t.recipeID, let old = recipes.recipe(rid) {
@@ -354,6 +361,7 @@ final class TakeSession: ObservableObject, Identifiable {
             r.previous = RecipeVersion(sections: old.sections, savedAt: old.updatedAt, replacedAt: Date(), isNewer: false)
             r.updatedAt = Date()
             guard recipes.replaceTaken(r) else {
+                if let displayCopy { Shared.model.removeSharedPreset(named: displayCopy.name, displayKey: displayCopy.key) }
                 message = "Could not save the update. Your copy is still available."
                 return nil
             }
@@ -368,7 +376,12 @@ final class TakeSession: ObservableObject, Identifiable {
 
         fit.recipe.name = StarterRecipes.uniqueName(setup.title, existing: recipes.recipes.map(\.name))
         let added = recipes.addTaken(fit.recipe)
-        // "Save it for later": every line is waiting, so there is nothing to put on this Mac. The recipe is saved the same way and is not applied.
+        guard recipes.recipe(added.id) != nil else {
+            if let displayCopy { Shared.model.removeSharedPreset(named: displayCopy.name, displayKey: displayCopy.key) }
+            message = "Couldn’t save this recipe. Check that your data folder is writable and try again."
+            return nil
+        }
+        // A saved recipe is available in Recipes without changing the one currently in use.
         let inputBefore = Shared.typingLanguage.currentID
         let failed = saveOnly ? [] : recipes.apply(added.id)
         let inputAfter = Shared.typingLanguage.currentID
@@ -403,6 +416,10 @@ final class TakeSession: ObservableObject, Identifiable {
     /// One button puts everything back: the parts the take changed go back to how they were, and the copy is removed.
     func putEverythingBack() {
         guard let a = applied, !a.updated, let id = a.recipeID else { return }
+        if a.savedOnly && (controller.recipes.activeID == id || controller.recipes.hasChangedTakenCopy(id)) {
+            message = "This recipe has been applied or edited since it was saved. Manage it from Recipes."
+            return
+        }
         guard controller.recipes.restoreBeforeTake(a.before, removing: id, beforeRestore: {
             if controller.recipes.activeID == id, let typing = a.typingChange {
                 Shared.typingLanguage.undoTake(before: typing.before, after: typing.after)

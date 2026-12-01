@@ -56,14 +56,17 @@ static UInt64 gTimestampSeed = 1;
 static Float32 gRing[kRingFrames * kChannels];
 
 #ifdef WHOPRRR_SOUND
+#include "SoundVolume.h"
 enum { kSoundGainTable = 'wsgn', kSoundClientCount = 128, kSoundMaxGains = 512 };
-static const AudioServerPlugInCustomPropertyInfo kSoundGainInfo = {
-    kSoundGainTable, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone
+static const AudioServerPlugInCustomPropertyInfo kSoundCustomInfo[] = {
+    { kSoundGainTable, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
+    { kSoundVolumeState, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
 };
 static CFDictionaryRef gGainTable;
 static struct {
     UInt32 id;
     CFStringRef bundleID;
+    CFStringRef attributedClient;
     // The IO callback sees the client ID and gain as one atomic value.
     _Atomic UInt64 gain;
 } gClients[kSoundClientCount];
@@ -73,8 +76,10 @@ static UInt64 gSampleTags[kRingFrames];
 static void PublishClientGain(size_t slot) {
     Float32 gain = 1;
     CFStringRef bundleID = gClients[slot].bundleID;
-    if (bundleID && gGainTable) {
-        CFNumberRef value = CFDictionaryGetValue(gGainTable, bundleID);
+    if (gGainTable) {
+        CFStringRef client = gClients[slot].attributedClient;
+        CFNumberRef value = client ? CFDictionaryGetValue(gGainTable, client) : NULL;
+        if (!value && bundleID) value = CFDictionaryGetValue(gGainTable, bundleID);
         if (value) CFNumberGetValue(value, kCFNumberFloat32Type, &gain);
     }
     UInt32 bits;
@@ -216,6 +221,9 @@ static OSStatus Q_AddDeviceClient(AudioServerPlugInDriverRef d, AudioObjectID o,
         if (gClients[i].id) continue;
         gClients[i].id = c->mClientID;
         gClients[i].bundleID = c->mBundleID ? CFRetain(c->mBundleID) : NULL;
+        if (c->mProcessID > 0 && c->mBundleID) {
+            gClients[i].attributedClient = CFStringCreateWithFormat(NULL, NULL, CFSTR(":pid:%d:%@"), c->mProcessID, c->mBundleID);
+        }
         PublishClientGain(i);
         break;
     }
@@ -232,6 +240,8 @@ static OSStatus Q_RemoveDeviceClient(AudioServerPlugInDriverRef d, AudioObjectID
         if (gClients[i].id != c->mClientID) continue;
         if (gClients[i].bundleID) CFRelease(gClients[i].bundleID);
         gClients[i].bundleID = NULL;
+        if (gClients[i].attributedClient) CFRelease(gClients[i].attributedClient);
+        gClients[i].attributedClient = NULL;
         gClients[i].id = 0;
         PublishClientGain(i);
         break;
@@ -283,7 +293,7 @@ static Boolean HasProp(AudioObjectID obj, const AudioObjectPropertyAddress* a) {
         if (HasCommon(a)) return true;
         switch (a->mSelector) {
 #ifdef WHOPRRR_SOUND
-            case kAudioObjectPropertyCustomPropertyInfoList: case kSoundGainTable: return true;
+            case kAudioObjectPropertyCustomPropertyInfoList: case kSoundGainTable: case kSoundVolumeState: return true;
 #endif
             case kAudioObjectPropertyName: case kAudioObjectPropertyManufacturer:
             case kAudioDevicePropertyDeviceUID: case kAudioDevicePropertyModelUID: case kAudioDevicePropertyTransportType:
@@ -295,6 +305,21 @@ static Boolean HasProp(AudioObjectID obj, const AudioObjectPropertyAddress* a) {
             case kAudioDevicePropertyPreferredChannelsForStereo: case kAudioDevicePropertyZeroTimeStampPeriod: return true;
         }
         return false;
+#ifdef WHOPRRR_SOUND
+    case kObjectID_Volume:
+        if (ReadSoundVolume().volume < 0) return false;
+        if (HasCommon(a)) return true;
+        switch (a->mSelector) {
+            case kAudioControlPropertyScope: case kAudioControlPropertyElement:
+            case kAudioLevelControlPropertyScalarValue: case kAudioLevelControlPropertyDecibelValue:
+            case kAudioLevelControlPropertyDecibelRange: case kAudioLevelControlPropertyConvertScalarToDecibels:
+            case kAudioLevelControlPropertyConvertDecibelsToScalar: return true;
+        }
+        return false;
+    case kObjectID_Mute:
+        return ReadSoundVolume().mute >= 0 && (HasCommon(a) || a->mSelector == kAudioControlPropertyScope ||
+            a->mSelector == kAudioControlPropertyElement || a->mSelector == kAudioBooleanControlPropertyValue);
+#endif
     case kObjectID_Stream_Input: case kObjectID_Stream_Output:
         if (HasCommon(a)) return true;
         switch (a->mSelector) {
@@ -318,7 +343,9 @@ static OSStatus Q_IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID
     if (!HasProp(o, a)) return kAudioHardwareUnknownPropertyError;
     *out = false;
 #ifdef WHOPRRR_SOUND
-    if (o == kObjectID_Device && a->mSelector == kSoundGainTable) *out = true;
+    if ((o == kObjectID_Device && (a->mSelector == kSoundGainTable || a->mSelector == kSoundVolumeState)) ||
+        (o == kObjectID_Volume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+        (o == kObjectID_Mute && a->mSelector == kAudioBooleanControlPropertyValue)) *out = true;
 #endif
     if (o == kObjectID_Device && a->mSelector == kAudioDevicePropertyNominalSampleRate) *out = true;
     if ((o == kObjectID_Stream_Input || o == kObjectID_Stream_Output) &&
@@ -338,7 +365,35 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
 
     switch (a->mSelector) {
 #ifdef WHOPRRR_SOUND
-    case kAudioObjectPropertyCustomPropertyInfoList: PUT(AudioServerPlugInCustomPropertyInfo, kSoundGainInfo, 1);
+    case kAudioObjectPropertyCustomPropertyInfoList:
+        *outSize = sizeof(kSoundCustomInfo);
+        if (wantData) {
+            if (inSize < *outSize) return kAudioHardwareBadPropertySizeError;
+            memcpy(out, kSoundCustomInfo, *outSize);
+        }
+        return noErr;
+    case kSoundVolumeState:
+        if (!wantData) { *outSize = sizeof(CFPropertyListRef); return noErr; }
+        if (inSize < sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
+        PUT(CFPropertyListRef, CopySoundVolume(), 1);
+    case kAudioControlPropertyScope: PUT(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput, 1);
+    case kAudioControlPropertyElement: PUT(AudioObjectPropertyElement, kAudioObjectPropertyElementMain, 1);
+    case kAudioBooleanControlPropertyValue: PUT(UInt32, ReadSoundVolume().mute > 0, 1);
+    case kAudioLevelControlPropertyScalarValue: PUT(Float32, ReadSoundVolume().volume, 1);
+    case kAudioLevelControlPropertyDecibelValue: PUT(Float32, SoundScalarToDB(ReadSoundVolume().volume), 1);
+    case kAudioLevelControlPropertyDecibelRange: {
+        AudioValueRange range = { kMinControlDB, 0 };
+        PUT(AudioValueRange, range, 1);
+    }
+    case kAudioLevelControlPropertyConvertScalarToDecibels:
+    case kAudioLevelControlPropertyConvertDecibelsToScalar: {
+        if (!wantData) { *outSize = sizeof(Float32); return noErr; }
+        if (inSize < sizeof(Float32)) return kAudioHardwareBadPropertySizeError;
+        Float32 value = *(Float32*)out;
+        if (!isfinite(value)) return kAudioHardwareIllegalOperationError;
+        PUT(Float32, a->mSelector == kAudioLevelControlPropertyConvertScalarToDecibels
+            ? SoundScalarToDB(fminf(fmaxf(value, 0), 1)) : SoundDBToScalar(value), 1);
+    }
     case kSoundGainTable: {
         if (!wantData) { *outSize = sizeof(CFPropertyListRef); return noErr; }
         if (inSize < sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
@@ -350,10 +405,18 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
     }
 #endif
     case kAudioObjectPropertyBaseClass:
+#ifdef WHOPRRR_SOUND
+        if (obj == kObjectID_Volume) PUT(AudioClassID, kAudioLevelControlClassID, 1);
+        if (obj == kObjectID_Mute) PUT(AudioClassID, kAudioBooleanControlClassID, 1);
+#endif
         if (obj == kObjectID_PlugIn) PUT(AudioClassID, kAudioObjectClassID, 1);
         if (obj == kObjectID_Device) PUT(AudioClassID, kAudioObjectClassID, 1);
         PUT(AudioClassID, kAudioObjectClassID, 1);
     case kAudioObjectPropertyClass:
+#ifdef WHOPRRR_SOUND
+        if (obj == kObjectID_Volume) PUT(AudioClassID, kAudioVolumeControlClassID, 1);
+        if (obj == kObjectID_Mute) PUT(AudioClassID, kAudioMuteControlClassID, 1);
+#endif
         if (obj == kObjectID_PlugIn) PUT(AudioClassID, kAudioPlugInClassID, 1);
         if (obj == kObjectID_Device) PUT(AudioClassID, kAudioDeviceClassID, 1);
         PUT(AudioClassID, kAudioStreamClassID, 1);
@@ -368,7 +431,20 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         PUT_CF(kWhopperOutputName);
     case kAudioObjectPropertyOwnedObjects:
         if (obj == kObjectID_PlugIn) { AudioObjectID ids[] = { kObjectID_Device }; PUT_IDS(ids, 1); }
-        if (obj == kObjectID_Device) { AudioObjectID ids[] = { kObjectID_Stream_Input, kObjectID_Stream_Output }; PUT_IDS(ids, 2); }
+        if (obj == kObjectID_Device) {
+            AudioObjectID ids[4];
+            UInt32 count = 0;
+            if (a->mScope != kAudioObjectPropertyScopeOutput) ids[count++] = kObjectID_Stream_Input;
+            if (a->mScope != kAudioObjectPropertyScopeInput) {
+                ids[count++] = kObjectID_Stream_Output;
+#ifdef WHOPRRR_SOUND
+                SoundVolumeState state = ReadSoundVolume();
+                if (state.volume >= 0) ids[count++] = kObjectID_Volume;
+                if (state.mute >= 0) ids[count++] = kObjectID_Mute;
+#endif
+            }
+            PUT_IDS(ids, count);
+        }
         *outSize = 0; return kAudioHardwareNoError;
     case kAudioPlugInPropertyDeviceList: { AudioObjectID ids[] = { kObjectID_Device }; PUT_IDS(ids, 1); }
     case kAudioPlugInPropertyTranslateUIDToDevice: {
@@ -399,7 +475,18 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         if (a->mScope == kAudioObjectPropertyScopeOutput) { AudioObjectID ids[] = { kObjectID_Stream_Output }; PUT_IDS(ids, 1); }
         AudioObjectID ids[] = { kObjectID_Stream_Input, kObjectID_Stream_Output }; PUT_IDS(ids, 2);
     }
-    case kAudioObjectPropertyControlList: *outSize = 0; return kAudioHardwareNoError;
+    case kAudioObjectPropertyControlList:
+#ifdef WHOPRRR_SOUND
+        if (a->mScope != kAudioObjectPropertyScopeInput) {
+            AudioObjectID ids[2];
+            UInt32 count = 0;
+            SoundVolumeState state = ReadSoundVolume();
+            if (state.volume >= 0) ids[count++] = kObjectID_Volume;
+            if (state.mute >= 0) ids[count++] = kObjectID_Mute;
+            PUT_IDS(ids, count);
+        }
+#endif
+        *outSize = 0; return kAudioHardwareNoError;
     case kAudioDevicePropertySafetyOffset: PUT(UInt32, 0, 1);
     case kAudioDevicePropertyNominalSampleRate: { pthread_mutex_lock(&gMutex); Float64 r = gSampleRate; pthread_mutex_unlock(&gMutex); PUT(Float64, r, 1); }
     case kAudioDevicePropertyAvailableNominalSampleRates: {
@@ -473,6 +560,11 @@ static OSStatus Q_SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o,
         if (size != sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
         return SetGainTable(*(const CFPropertyListRef*)data);
     }
+    if (o == kObjectID_Device && a->mSelector == kSoundVolumeState) {
+        if (size != sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
+        return MirrorSoundVolume(*(const CFPropertyListRef*)data);
+    }
+    if (o == kObjectID_Volume || o == kObjectID_Mute) return RequestSoundVolume(o, a->mSelector, size, data);
 #endif
     Float64 want = 0;
     if (o == kObjectID_Device && a->mSelector == kAudioDevicePropertyNominalSampleRate) {
