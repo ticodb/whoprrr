@@ -4,6 +4,18 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 16: simpler effect presets
+
+### System effects
+
+- **One place for effect presets.** Open Audio, choose System effects, then select **Effect presets** to save your current effects or apply a saved preset.
+- **Update any saved preset.** Review the saved and current effects before replacing the preset. Use **Undo** to restore the previous version.
+- Each effect preset saves the Audio Units, compressor, and limiter. You can also copy effects from another recipe.
+
+### Beta notes
+
+- Pause playback before updating. The app is ad hoc signed while Apple notarization is pending. macOS may ask you to renew permissions after updating.
+
 ## 0.9.0 beta 15: playback and microphone
 
 ### Audio
