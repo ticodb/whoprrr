@@ -30,7 +30,7 @@ struct SectionControls: View {
             if reuse.key == "audio.mic" {
                 HStack {
                     Button("Save \(reuse.presetName)") { Shared.presentSheet { SaveSectionCopy(reuse: reuse) } }
-                        .buttonStyle(.brandQuiet).disabled(!canSaveCopy)
+                        .buttonStyle(.brand).disabled(!canSaveCopy)
                     Menu("Saved mic presets") {
                         choices("Saved by you", reuse.savedCopies(in: library))
                     }
@@ -52,7 +52,7 @@ struct SectionControls: View {
                     Button("Browse Picklsss") { PicklsssController.shared.browse(section: shelfSection) }
                 }
             }
-            .fixedSize()
+            .menuStyle(.button).buttonStyle(.brandOutlined).fixedSize()
             if let sharedSection { ShareSectionButton(section: sharedSection) }
             Menu {
                 if !reuse.isAudioPreset {
@@ -71,7 +71,7 @@ struct SectionControls: View {
                     }
                 }
             } label: { Label("Preset actions", systemImage: "slider.horizontal.3") }
-                .menuStyle(.borderlessButton).fixedSize()
+                .menuStyle(.button).buttonStyle(.brandText).fixedSize()
                 .accessibilityLabel("Preset actions for \(reuse.section.title)")
             }
         }

@@ -9,7 +9,7 @@ struct ShareChoices: View {
         Menu("Share") {
             Button("Publicly on Picklsss") { start(.share) }
             Button("As a file") { start(.file) }
-        }.fixedSize()
+        }.menuStyle(.button).buttonStyle(.brandOutlined).fixedSize()
     }
 }
 
