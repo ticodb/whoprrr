@@ -255,7 +255,7 @@ struct MineView: View {
             if newer { Text("Your copy is newer than the shared one. Saving a recipe never shares it; this is a separate step.").font(Brand.caption).foregroundStyle(Brand.accentText) }
             HStack(spacing: 8) {
                 if newer, let rec, let rid = rec.recipeID, let recipe = c.recipes.recipe(rid), st == .public {
-                    Button("Share the update") { c.presentShare(ShareSession(controller: c, recipe: recipe, mode: .update(rec))) }.buttonStyle(.brand)
+                    Button("Share the update") { c.presentShare(ShareSession(controller: c, recipe: recipe, mode: .update(rec))) }.buttonStyle(.brandOutlined)
                 }
                 if st == .held || st == .checking || st == .refused { Button("See the private preview") { Task { await c.openOwn(k) } }.buttonStyle(.brandQuiet) }
                 if st != .removed { Button("Take it down") { Shared.presentSheet { TakeDownSheet(card: k) { Task { await c.refreshMine() } } } }.buttonStyle(.brandQuiet) }

@@ -54,7 +54,7 @@ struct AudioUnitPresetControls: View {
                 }
                 HStack {
                     Spacer()
-                    Button("Cancel") { editing = false }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                    Button("Cancel") { editing = false }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                     Button(replacement == nil ? "Save effect preset" : "Update effect preset", action: save)
                         .buttonStyle(.brand)
                         .disabled(replacement == nil && (cleanName.isEmpty || nameTaken))

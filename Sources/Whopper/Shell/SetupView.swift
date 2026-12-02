@@ -203,9 +203,9 @@ struct SetupView: View {
                     Text(result.detail).font(Brand.body)
                     HStack {
                         if let grant = setup.ordered(result.grants).first, result.result == .needsCheck {
-                            Button("Check \(grant.title)") { setup.retry(grant, reset: false) }.buttonStyle(.brand)
+                            Button("Check \(grant.title)") { setup.retry(grant, reset: false) }.buttonStyle(.brandOutlined)
                         } else if let grant = setup.ordered(result.grants).first, !setup.isGranted(grant), setup.canReset(grant) {
-                            Button("Repair permission") { setup.retry(grant, reset: true) }.buttonStyle(.brand)
+                            Button("Repair permission") { setup.retry(grant, reset: true) }.buttonStyle(.brandOutlined)
                         } else {
                             Button("Try once more") { setup.runTaste(force: true) }.buttonStyle(.brandQuiet)
                             Button("Copy diagnostics") { DiagnosticsReport.copy() }.buttonStyle(.brandPlain)

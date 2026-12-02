@@ -110,7 +110,7 @@ struct ExtrasView: View {
             Text("whoprrr.app opened in your browser. Pay there; this window updates by itself when you come back.").font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button("Open it again") { Task { await c.openBuyPage() } }.buttonStyle(.brandQuiet).disabled(c.makingLink)
-                Button("Cancel") { c.stopWaiting() }.buttonStyle(.brandQuiet)
+                Button("Cancel") { c.stopWaiting() }.buttonStyle(.brandPlain)
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -138,7 +138,7 @@ struct ExtrasView: View {
             Text("Your key is in your receipt email. Entering a key from another order activates this Mac on that order too.").font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 TextField("WHOP-XXXX-XXXX-XXXX-XXXX", text: $key).textFieldStyle(.roundedBorder).font(.system(size: 14, design: .monospaced)).frame(maxWidth: 300).onSubmit(activate).accessibilityLabel("Your key")
-                Button("Use this key", action: activate).buttonStyle(.brand).disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || license.busy)
+                Button("Use this key", action: activate).buttonStyle(.brandOutlined).disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || license.busy)
             }
             if let n = license.notice { Text(n).font(Brand.caption).foregroundStyle(Brand.accentText).fixedSize(horizontal: false, vertical: true) }
         }

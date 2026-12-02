@@ -54,7 +54,7 @@ struct BackupReviewSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { controller.review = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                Button("Cancel") { controller.review = nil }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                 Button(buttonTitle, action: proceed).buttonStyle(.brand)
                     .disabled(item.action == .restore && (picked.isEmpty || controller.reviewNeedsRefresh))
             }
@@ -252,7 +252,7 @@ struct RestorePointsView: View {
         return VStack(alignment: .leading, spacing: 12) {
             PanelHeader(RecipeWording.restorePointDate(review.point.date), symbol: "clock.arrow.circlepath",
                         subtitle: "Choose which changes to restore.") {
-                Button("Back") { self.review = nil }.buttonStyle(.brandQuiet)
+                Button("Back") { self.review = nil }.buttonStyle(.brandPlain)
             }
             ForEach(lines) { line in
                 BrandCard {

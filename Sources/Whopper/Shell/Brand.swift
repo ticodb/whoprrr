@@ -194,23 +194,44 @@ struct StatusChip: View {
 }
 
 struct BrandButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, plain }
-    var kind: Kind = .secondary
+    enum Kind { case primary, outlined, text, plain }
+    var kind: Kind = .outlined
     @Environment(\.isEnabled) private var enabled
+
+    private var foreground: Color {
+        switch kind {
+        case .primary: .white
+        case .text: Brand.accentText
+        case .outlined, .plain: .primary
+        }
+    }
+
+    private var background: Color {
+        switch kind {
+        case .primary: Brand.violet
+        case .plain: Color.primary.opacity(0.12)
+        case .outlined, .text: .clear
+        }
+    }
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 14, weight: .semibold, design: .rounded))
-            .padding(.horizontal, 13).padding(.vertical, 6)
-            .foregroundStyle(kind == .plain ? Color.primary : Color.white)
-            // Primary is the deeper violet, quiet is the "on switch" violet: both solid with white text, so neither reads as dimmed.
-            // Plain is for the ways out of a step (Back, Not now, Cancel): neutral, so the step's own action is the one that stands out.
-            .background(kind == .plain ? AnyShapeStyle(Color.primary.opacity(0.12)) : AnyShapeStyle(kind == .primary ? Brand.violet : Brand.violetBright), in: Capsule())
+            .padding(.horizontal, kind == .text ? 4 : 13).padding(.vertical, 6)
+            .foregroundStyle(foreground)
+            .background(background, in: Capsule())
+            .overlay {
+                if kind == .outlined { Capsule().strokeBorder(Color.primary.opacity(0.24), lineWidth: 1) }
+            }
+            .contentShape(Capsule())
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
     }
 }
 extension ButtonStyle where Self == BrandButtonStyle {
     static var brand: BrandButtonStyle { BrandButtonStyle(kind: .primary) }
-    static var brandQuiet: BrandButtonStyle { BrandButtonStyle(kind: .secondary) }
+    static var brandOutlined: BrandButtonStyle { BrandButtonStyle(kind: .outlined) }
+    static var brandText: BrandButtonStyle { BrandButtonStyle(kind: .text) }
+    static var brandQuiet: BrandButtonStyle { .brandOutlined }
     static var brandPlain: BrandButtonStyle { BrandButtonStyle(kind: .plain) }
 }
 

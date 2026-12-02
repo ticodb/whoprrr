@@ -171,7 +171,7 @@ struct ReplaceSectionCopy: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                 Button(selected.map { "Update “\($0.name)”" } ?? "Update") {
                     guard let selected else { return }
                     reuse.replaceCopy(selected, in: library, bar: bar)
@@ -201,7 +201,7 @@ private struct SaveSectionCopy: View {
             if nameTaken { Text("A saved copy already has that name. Choose another name.").font(Brand.caption) }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                 Button("Save", action: save).buttonStyle(.brand).keyboardShortcut(.defaultAction)
                     .disabled(cleanName.isEmpty || nameTaken)
             }

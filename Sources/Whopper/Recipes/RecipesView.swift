@@ -363,7 +363,7 @@ struct NewRecipeSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet)
+                Button("Cancel") { dismiss() }.buttonStyle(.brandPlain)
                 Button("Save recipe") {
                     guard Shared.saveBar.flush() else { return }
                     recipes.create(name: name.trimmingCharacters(in: .whitespaces), symbol: symbol, includes: includes,
@@ -402,7 +402,7 @@ struct RenameRecipeSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet)
+                Button("Cancel") { dismiss() }.buttonStyle(.brandPlain)
                 Button("Save") { recipes.rename(recipe.id, to: name.trimmingCharacters(in: .whitespaces), symbol: symbol); dismiss() }
                     .buttonStyle(.brand).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).keyboardShortcut(.defaultAction)
             }

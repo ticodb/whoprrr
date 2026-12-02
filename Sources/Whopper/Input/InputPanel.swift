@@ -85,7 +85,7 @@ struct InputPanel: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(text).font(Brand.caption)
                     HStack {
-                        Button("Grant") { PermissionRequester.request(p) }.buttonStyle(.brand)
+                        Button("Grant") { PermissionRequester.request(p) }.buttonStyle(.brandOutlined)
                         Button("Open pane") { NSWorkspace.shared.open(p.settingsURL) }.buttonStyle(.link).font(Brand.caption)
                     }
                 }
@@ -411,7 +411,7 @@ struct RuleEditor: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") { stopLearning(); onCancel() }.buttonStyle(.brandQuiet)
+                Button("Cancel") { stopLearning(); onCancel() }.buttonStyle(.brandPlain)
                 Button("Save") { stopLearning(); var r = rule; r.hold = dual ? holdOut : nil; onSave(r) }.keyboardShortcut(.defaultAction).buttonStyle(.brand).disabled(saveDisabled)
             }
         }
