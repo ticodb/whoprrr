@@ -4,6 +4,10 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 20
+
+- Whoprrr uses much less CPU while it sits in the menu bar. The menu bar panel no longer keeps redrawing after you close it, which mattered most with the microphone on.
+
 ## 0.9.0 beta 19: new prices in Extras
 
 ### Extras
