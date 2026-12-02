@@ -60,12 +60,34 @@ struct QuickView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }
     }
 
-    // Keep the last known update visible through a recheck.
-    @ViewBuilder private var updateLine: some View {
-        if let version = updates.newerVersion {
+    // Keep a single line of space as Sparkle moves through its check states.
+    private var updateLine: some View {
+        Text("Check for updates")
+            .font(Brand.subheadline)
+            .hidden()
+            .accessibilityHidden(true)
+            .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+            .overlay(alignment: .leading) { updateStatus }
+    }
+
+    @ViewBuilder private var updateStatus: some View {
+        switch updates.status {
+        case .available(let version):
             Button { Shared.openSection(.about) } label: { Label("Update to \(version)", systemImage: "arrow.down.circle.fill") }
                 .buttonStyle(.plain).font(Brand.subheadline.weight(.semibold)).foregroundStyle(Brand.accentText)
                 .help("A newer Whoprrr is ready. Click to see what is new and install it.")
+        case .checking:
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Checking for updates…") }
+                .font(Brand.subheadline).foregroundStyle(.secondary)
+        case .upToDate:
+            Button { updates.look(force: true) } label: { Label("Up to date", systemImage: "checkmark.circle") }
+                .buttonStyle(.plain).font(Brand.subheadline).foregroundStyle(.secondary).help("Click to check again")
+        case .failed:
+            Button { updates.look(force: true) } label: { Label("Could not check. Try again", systemImage: "exclamationmark.circle") }
+                .buttonStyle(.plain).font(Brand.subheadline).foregroundStyle(.secondary)
+        case .unknown:
+            Button("Check for updates") { updates.look(force: true) }.buttonStyle(.plain).font(Brand.subheadline).foregroundStyle(.secondary)
+                .disabled(!updates.canCheck)
         }
     }
 
@@ -256,7 +278,7 @@ struct QuickView: View {
                 Button("Quit") { NSApp.terminate(nil) }
                     .buttonStyle(.plain).font(Brand.subheadline).foregroundStyle(.secondary).keyboardShortcut("q")
             }
-            updateLine
+            if updates.isAvailable { updateLine }
         }
         .padding(.top, 2)
     }
