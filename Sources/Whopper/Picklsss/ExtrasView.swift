@@ -14,6 +14,7 @@ struct ExtrasView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHeader("Extras", symbol: "plus.rectangle.on.rectangle", subtitle: "Your order and what can be added to it")
+            if !license.hasPicklsss { alreadyPaid }
             if c.awaitingPurchase && !license.hasPicklsss { waiting }
             BuyLinkProblem()
             if c.checkStatus == .found {
@@ -39,16 +40,24 @@ struct ExtrasView: View {
                     }
                 }
             }
-            if !license.hasPicklsss { alreadyPaid }
             SectionLabel("Devices").padding(.top, 4)
             BrandCard {
-                Text(deviceLine).font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
+                GroupedRow(title: "This Mac", detail: deviceLine) {
+                    if pass?.mac == true {
+                        StatusChip(text: "Connected", tone: .good).fixedSize()
+                    }
+                }
+                if pass?.tv == true {
+                    Divider()
+                    GroupedRow(title: "Whoprrr TV", detail: "") {
+                        Button("Connect") { Shared.presentSheet { AddTVView() } }
+                            .buttonStyle(.brand).accessibilityLabel("Connect Whoprrr TV")
+                    }
+                }
+                Divider()
                 HStack(spacing: 8) {
                     Button("Manage devices") { c.openPersonalPage() }.buttonStyle(.brandQuiet)
                     Button("I have a key") { enteringKey.toggle() }.buttonStyle(.brandQuiet)
-                    if pass?.tv == true {
-                        Button("Add a TV") { Shared.presentSheet { AddTVView() } }.buttonStyle(.brand)
-                    }
                 }
                 if enteringKey { keyEntry }
             }
@@ -118,7 +127,7 @@ struct ExtrasView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("Already paid?").font(Brand.subheadline)
-                Button(c.checkStatus == .checking ? "Checking" : "Check for updates") { Task { await c.checkNow() } }.buttonStyle(.brandQuiet).disabled(c.checkStatus == .checking)
+                Button(c.checkStatus == .checking ? "Checking" : "Check for updates") { Task { await c.checkNow() } }.buttonStyle(.brandOutlined).disabled(c.checkStatus == .checking)
             }
             switch c.checkStatus {
             case .notYet: Text(PurchaseWords.notYet).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
