@@ -17,7 +17,7 @@ struct QuickView: View {
     @ObservedObject private var typingLanguage = Shared.typingLanguage
     @ObservedObject private var setup = SetupController.shared
     @ObservedObject private var updates = UpdateController.shared
-    @State private var missing: [Permission] = []
+    @State private var missing: [Permission]?
     private let checker: PermissionChecking = LivePermissionChecker()
 
     var body: some View {
@@ -25,7 +25,10 @@ struct QuickView: View {
             header
             recipeRow
             if setup.progress.step != .complete || !setup.parkedFeatures.isEmpty { setupReminder }
-            else if !missing.isEmpty { permissionBanner }
+            else {
+                let blocked = blockedPermissions
+                if !blocked.isEmpty { permissionBanner(blocked) }
+            }
             if setup.updateOK { Text("Updated to \(AppInfo.version). Everything was checked and still works.").font(Brand.caption).foregroundStyle(.secondary) }
             else if setup.updateCheckIncomplete {
                 Text("Updated to \(AppInfo.version). The check could not finish; features started as before.").font(Brand.caption).foregroundStyle(.secondary)
@@ -57,25 +60,12 @@ struct QuickView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }
     }
 
-    /// The update line says what it knows: it looks when the panel opens, then reads "Up to date" or names the new version.
+    // Keep the last known update visible through a recheck.
     @ViewBuilder private var updateLine: some View {
-        switch updates.status {
-        case .available(let version):
+        if let version = updates.newerVersion {
             Button { Shared.openSection(.about) } label: { Label("Update to \(version)", systemImage: "arrow.down.circle.fill") }
                 .buttonStyle(.plain).font(Brand.subheadline.weight(.semibold)).foregroundStyle(Brand.accentText)
                 .help("A newer Whoprrr is ready. Click to see what is new and install it.")
-        case .checking:
-            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Checking for updates…") }
-                .font(Brand.subheadline).foregroundStyle(.secondary)
-        case .upToDate:
-            Button { updates.look(force: true) } label: { Label("Up to date", systemImage: "checkmark.circle") }
-                .buttonStyle(.plain).font(Brand.subheadline).foregroundStyle(.secondary).help("Click to check again")
-        case .failed:
-            Button { updates.look(force: true) } label: { Label("Could not check. Try again", systemImage: "exclamationmark.circle") }
-                .buttonStyle(.plain).font(Brand.subheadline).foregroundStyle(.secondary)
-        case .unknown:
-            Button("Check for updates") { updates.look(force: true) }.buttonStyle(.plain).font(Brand.subheadline).foregroundStyle(.secondary)
-                .disabled(!updates.canCheck)
         }
     }
 
@@ -104,7 +94,7 @@ struct QuickView: View {
         }
     }
 
-    private var permissionBanner: some View {
+    private func permissionBanner(_ missing: [Permission]) -> some View {
         BrandCard {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.system(size: 16))
@@ -266,16 +256,23 @@ struct QuickView: View {
                 Button("Quit") { NSApp.terminate(nil) }
                     .buttonStyle(.plain).font(Brand.subheadline).foregroundStyle(.secondary).keyboardShortcut("q")
             }
-            if updates.isAvailable { updateLine }
+            updateLine
         }
         .padding(.top, 2)
     }
 
+    private var blockedPermissions: [Permission] { missing ?? readBlockedPermissions() }
+
     private func refreshPermissions() {
+        let next = readBlockedPermissions()
+        if missing != next { missing = next }
+    }
+
+    private func readBlockedPermissions() -> [Permission] {
         // Camera and Microphone ask by themselves the first time they are used, and Paste can ask each time,
         // so "not asked yet" is a problem only for grants that never ask on their own.
         let grants = Set(setup.requirements(for: features.enabled).values.flatMap { $0 })
-        missing = grants.sorted { $0.title < $1.title }.filter { TasteTest.definitelyBlocked($0, checker.status($0)) }
+        return grants.sorted { $0.title < $1.title }.filter { TasteTest.definitelyBlocked($0, checker.status($0)) }
     }
 }
 
@@ -314,95 +311,6 @@ struct QuickRow<Trailing: View>: View {
         .contentShape(Rectangle())
     }
 }
-
-/// Tracks the content bounds and refits when AppKit reuses the window.
-struct DrawerWindowReader: NSViewRepresentable {
-    func makeNSView(context: Context) -> Reader { Reader() }
-    func updateNSView(_ nsView: Reader, context: Context) { nsView.requestFit() }
-
-    final class Reader: NSView {
-        struct OpeningPlacement {
-            let topRight: NSPoint
-            let screen: NSScreen?
-        }
-
-        private var opening: OpeningPlacement?
-        private var fitQueued = false
-        private var applyingFrame = false
-
-        func captureOpeningPlacement() -> OpeningPlacement? {
-            guard let window, window.isVisible else {
-                opening = nil
-                return nil
-            }
-            if let opening { return opening }
-            let frame = window.frame
-            let placement = OpeningPlacement(topRight: NSPoint(x: frame.maxX, y: frame.maxY), screen: window.screen)
-            opening = placement
-            return placement
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            super.viewWillMove(toWindow: newWindow)
-            NotificationCenter.default.removeObserver(self)
-            if Shared.drawerReader === self { Shared.drawerReader = nil }
-            opening = nil
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard let window else { return }
-            Shared.drawerReader = self
-            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification,
-                         NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification,
-                         NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
-                NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)), name: name, object: window)
-            }
-            requestFit()
-        }
-
-        override func setFrameSize(_ newSize: NSSize) {
-            super.setFrameSize(newSize)
-            requestFit()
-        }
-
-        @objc private func windowChanged(_ notification: Notification) {
-            guard !applyingFrame else { return }
-            if notification.name == NSWindow.willCloseNotification || window?.isVisible == false { opening = nil }
-            requestFit()
-        }
-
-        func requestFit() {
-            guard !fitQueued else { return }
-            fitQueued = true
-            // SwiftUI and AppKit may still be laying out or ordering the window.
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                fitQueued = false
-                fit()
-            }
-        }
-
-        private func fit() {
-            guard let window, Shared.drawerReader === self, bounds.width > 0, bounds.height > 0 else { return }
-            let current = window.frame
-            let topRight = captureOpeningPlacement()?.topRight ?? NSPoint(x: current.maxX, y: current.maxY)
-            let size = window.frameRect(forContentRect: NSRect(origin: .zero, size: bounds.size)).size
-            guard let frame = PanelPlacement.drawerFrame(current: current, size: size, anchoredAt: topRight) else { return }
-            // A move-only correction avoids another resize that would make MenuBarExtra position itself again.
-            applyingFrame = true
-            defer { applyingFrame = false }
-            if current.size == frame.size {
-                window.setFrameOrigin(frame.origin)
-            } else {
-                window.setFrame(frame, display: window.isVisible)
-                // Catch a synchronous native reposition during setFrame with one move-only follow-up.
-                if window.frame.size == frame.size && window.frame.origin != frame.origin { requestFit() }
-            }
-        }
-    }
-}
-
 
 /// A little screen with one zone filled in: where a window will go.
 struct ZoneGlyph: View {

@@ -32,69 +32,125 @@ enum Shared {
             .environmentObject(clipboard).environmentObject(input).environmentObject(nav).environmentObject(recipes).environmentObject(saveBar).environmentObject(presets)
     }
 
-    weak static var drawerReader: DrawerWindowReader.Reader?
-    private static var drawerWindow: NSWindow? { drawerReader?.window }
+    static let drawer = DrawerPanel()
 
     static var windowIsKey: Bool { window?.isKeyWindow == true && NSApp.isActive }
 
     static func openSection(_ page: AppPage) {
-        // Capture the corner before SwiftUI changes the drawer's content and frame.
-        guard drawerReader?.captureOpeningPlacement() != nil else { showWindow(page: page); return }
+        guard let placement = drawer.visiblePlacement else { showWindow(page: page); return }
+        if nav.drawerPage == nil { drawer.resizeForSection(placement.sectionSize) }
         nav.openDrawerSection(page)
     }
+
+    static func closeDrawerSection() {
+        drawer.resizeForOverview()
+        nav.returnToOverview()
+    }
+
+    private static var handoffInProgress = false
+    private static var handoffActivates = false
 
     /// Use the drawer's opening corner when it is on screen. Otherwise use the window's saved placement.
     /// `activate: false` shows the window without taking keyboard focus.
     static func showWindow(page: AppPage? = nil, activate: Bool = true) {
         if SetupController.shared.hasPermissionAssistant { SetupController.shared.showPermissionAssistant(); return }
-        let drawer = drawerReader?.captureOpeningPlacement()
-        SetupController.shared.refreshGrants()
-        SetupController.shared.reconcileSetupGrants()
+        if handoffInProgress {
+            if let page { nav.page = page }
+            handoffActivates = handoffActivates || activate
+            return
+        }
+
+        let placement = drawer.visiblePlacement
         let wasVisible = window?.isVisible == true
         let movesSpace = wasVisible && window?.isOnActiveSpace == false
-        if activate || drawer != nil {
-            nav.drawerOpen = false
-            nav.returnToOverview()
-            drawerWindow?.orderOut(nil)
-        }
         if movesSpace { window?.orderOut(nil) }
         if let page { nav.page = page }
-        if !wasVisible && drawer == nil { saveBar.noteLeaving() }
+        if !wasVisible && placement == nil { saveBar.noteLeaving() }
         nav.windowOpen = true
-        backups.beginEditingVisit()
-        NSApp.setActivationPolicy(.regular)
-        let w: NSWindow
-        if let existing = window { w = existing } else {
-            w = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 700), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
-                         backing: .buffered, defer: false)
-            w.title = "Whoprrr"
-            w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-            w.titlebarAppearsTransparent = true
-            w.contentView = NSHostingView(rootView: wrap(MainWindowView()))
-            let accessory = NSTitlebarAccessoryViewController()
-            accessory.layoutAttribute = .right
-            let mark = NSHostingView(rootView: wrap(RecipeSaveMark(arrowEdge: .trailing).frame(width: 270, height: 26, alignment: .trailing).padding(.trailing, 12)))
-            mark.frame.size = NSSize(width: 282, height: 26)
-            accessory.view = mark
-            w.addTitlebarAccessoryViewController(accessory)
-            w.isReleasedWhenClosed = false
-            w.delegate = windowDelegate
-            w.setFrameAutosaveName("WhoprrrMainWindow")
-            if !w.setFrameUsingName("WhoprrrMainWindow") { w.center() }
-            window = w
-        }
+
+        let w = prepareMainWindow()
         if activate, w.isMiniaturized { w.deminiaturize(nil) }
-        if let drawer, let screen = drawer.screen ?? NSScreen.main {
-            let frame = PanelPlacement.frame(anchoredAt: drawer.topRight, size: w.frame.size, visible: screen.visibleFrame)
+        if let placement {
+            let frame = PanelPlacement.frame(anchoredAt: placement.topRight, size: w.frame.size, visible: placement.visible)
             if w.frame != frame { w.setFrame(frame, display: true) }
         }
-        if activate {
+
+        if placement != nil {
+            handoffInProgress = true
+            handoffActivates = activate
+            drawer.beginHandoff()
+            if !wasVisible || movesSpace { w.alphaValue = 0 }
             w.orderFrontRegardless()
-            NSApp.activate(ignoringOtherApps: true)
-            w.makeKeyAndOrderFront(nil)
+            w.displayIfNeeded()
+            // Order and draw the transparent window before starting its alpha animation.
+            DispatchQueue.main.async {
+                NSAnimationContext.runAnimationGroup { context in
+                    Motion.windowHandoff.configure(context)
+                    w.animator().alphaValue = 1
+                    drawer.animator().alphaValue = 0
+                } completionHandler: {
+                    MainActor.assumeIsolated {
+                        drawer.endHandoff()
+                        nav.returnToOverview()
+                        handoffInProgress = false
+                        if nav.windowOpen {
+                            finishShowingMainWindow(w, activate: handoffActivates)
+                            refreshVisibleMainWindow()
+                        }
+                    }
+                }
+            }
         } else {
-            w.orderFrontRegardless()
+            if activate {
+                nav.drawerOpen = false
+                nav.returnToOverview()
+            }
+            finishShowingMainWindow(w, activate: activate)
+            refreshVisibleMainWindow()
         }
+    }
+
+    private static func refreshVisibleMainWindow() {
+        DispatchQueue.main.async {
+            guard nav.windowOpen else { return }
+            let setup = SetupController.shared
+            setup.refreshGrants()
+            setup.reconcileSetupGrants()
+            backups.beginEditingVisit()
+        }
+    }
+
+    private static func finishShowingMainWindow(_ window: NSWindow, activate: Bool) {
+        NSApp.setActivationPolicy(.regular)
+        window.orderFrontRegardless()
+        if activate {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    fileprivate static func prepareMainWindow() -> NSWindow {
+        if let window { return window }
+        let w = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 700),
+                           styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                           backing: .buffered, defer: false)
+        w.title = "Whoprrr"
+        w.animationBehavior = .none
+        w.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        w.titlebarAppearsTransparent = true
+        w.contentView = NSHostingView(rootView: wrap(MainWindowView()))
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .right
+        let mark = NSHostingView(rootView: wrap(RecipeSaveMark(arrowEdge: .trailing).frame(width: 270, height: 26, alignment: .trailing).padding(.trailing, 12)))
+        mark.frame.size = NSSize(width: 282, height: 26)
+        accessory.view = mark
+        w.addTitlebarAccessoryViewController(accessory)
+        w.isReleasedWhenClosed = false
+        w.delegate = windowDelegate
+        w.setFrameAutosaveName("WhoprrrMainWindow")
+        if !w.setFrameUsingName("WhoprrrMainWindow") { w.center() }
+        window = w
+        return w
     }
 
     static func presentSheet<Content: View>(page: AppPage? = nil, @ViewBuilder content: () -> Content) {
@@ -129,12 +185,11 @@ enum Shared {
 
     /// Hide the originating surface without closing it or changing its selected page.
     static func beginPermissionGuide() -> NSRect? {
-        let drawer = drawerWindow.flatMap { $0.isVisible ? $0.frame : nil }
-        let previous = drawer ?? (window?.isVisible == true ? window?.frame : nil)
-        if !permissionGuideActive { permissionReturnToDrawer = drawer != nil }
+        let drawerFrame = drawer.visiblePlacement == nil ? nil : drawer.frame
+        let previous = drawerFrame ?? (window?.isVisible == true ? window?.frame : nil)
+        if !permissionGuideActive { permissionReturnToDrawer = drawerFrame != nil }
         permissionGuideActive = true
-        nav.drawerOpen = false
-        drawerWindow?.orderOut(nil)
+        drawer.dismiss(animated: false, endsVisit: false)
         window?.orderOut(nil)
         nav.windowOpen = false
         NSApp.setActivationPolicy(.regular)
@@ -142,14 +197,13 @@ enum Shared {
     }
 
     static func endPermissionGuide(returnToApp: Bool) {
-        let drawer = permissionReturnToDrawer
+        let returnToDrawer = permissionReturnToDrawer
         permissionGuideActive = false
         permissionReturnToDrawer = false
         guard returnToApp else { NSApp.setActivationPolicy(.accessory); return }
-        if drawer, let drawerWindow {
-            nav.drawerOpen = true
+        if returnToDrawer {
             NSApp.setActivationPolicy(.accessory)
-            drawerWindow.makeKeyAndOrderFront(nil)
+            drawer.present()
             NSApp.activate(ignoringOtherApps: true)
         } else { showWindow(page: nav.page) }
     }
@@ -325,6 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         NSApp.setActivationPolicy(.accessory)      // menu bar only, no Dock icon
+        _ = Shared.drawer
         // WHOPPER_RENDER_ICON=/dir writes the brand artwork (iconset, icns, PNGs) and exits. See docs/brand.
         if let dir = ProcessInfo.processInfo.environment["WHOPPER_RENDER_ICON"] { BrandAssets.render(to: dir); NSApp.terminate(nil); return }
         // WHOPPER_NO_START=1 renders the UI without starting any background feature (used for screenshots).
@@ -374,6 +429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             if SetupController.shared.showsSetup { Shared.showWindow() }
+            else { _ = Shared.prepareMainWindow() }
         }
     }
 }
@@ -381,16 +437,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 /// The menu-bar panel, or the short "not activated" panel while there is no valid pass.
 struct QuickRoot: View {
     @ObservedObject private var license = LicenseController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var nav: WindowNav
 
+    private var overviewTransition: AnyTransition {
+        .asymmetric(insertion: .opacity.animation(Motion.quick.animation),
+                    removal: .opacity.animation(Motion.feedback.animation))
+    }
+
+    private var sectionTransition: AnyTransition {
+        if reduceMotion { return .opacity.animation(Motion.quick.animation) }
+        // Let most of the frame resize land before the wider content becomes visible.
+        return .asymmetric(insertion: .opacity.animation(Motion.feedback.animation.delay(Motion.drawerRevealDelay)),
+                           removal: .identity)
+    }
+
     var body: some View {
-        Group {
+        ZStack(alignment: .topTrailing) {
             if !license.isLicensed {
-                LicenseQuickView()
+                overview(LicenseQuickView())
             } else if nav.drawerPage != nil {
                 VStack(spacing: 0) {
                     HStack {
-                        Button { nav.returnToOverview() } label: { Label("Back to drawer", systemImage: "chevron.left") }
+                        Button { Shared.closeDrawerSection() } label: { Label("Back to drawer", systemImage: "chevron.left") }
                             .buttonStyle(.brandPlain)
                             .keyboardShortcut(.cancelAction)
                         Spacer()
@@ -411,24 +480,24 @@ struct QuickRoot: View {
                     Divider()
                     MainWindowView(inDrawer: true)
                 }
-                .frame(width: 720, height: min(720, (NSScreen.main?.visibleFrame.height ?? 800) - 70))
+                .frame(width: Shared.drawer.sectionSize.width, height: Shared.drawer.sectionSize.height)
+                .transition(sectionTransition)
             } else {
-                QuickView()
+                overview(QuickView())
+                    .transition(overviewTransition)
             }
         }
+        .animation(Motion.standard.animation, value: nav.drawerPage != nil)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         .background(Color(nsColor: .windowBackgroundColor))
-        .background(DrawerWindowReader())
-        .onAppear {
-            nav.drawerOpen = true
-            Shared.backups.beginEditingVisit()
-        }
-        .onDisappear {
-            nav.drawerOpen = false
-            if !nav.windowOpen {
-                Shared.saveBar.noteLeaving()
-                Shared.backups.endEditingVisit()
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func overview<Content: View>(_ content: Content) -> some View {
+        content.fixedSize()
+            .onGeometryChange(for: CGSize.self, of: \.size) { size in
+                Shared.drawer.measureOverview(size)
             }
-        }
     }
 }
 
@@ -445,11 +514,11 @@ struct WhopperApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     var body: some Scene {
-        MenuBarExtra {
-            Shared.wrap(QuickRoot())
+        // Keep SwiftUI's app lifecycle and commands. DrawerPanel owns the visible status item.
+        MenuBarExtra(isInserted: .constant(false)) {
+            EmptyView()
         } label: {
-            Image(nsImage: MenuBarIcon.statusImage)
+            Text(AppInfo.name)
         }
-        .menuBarExtraStyle(.window)
     }
 }

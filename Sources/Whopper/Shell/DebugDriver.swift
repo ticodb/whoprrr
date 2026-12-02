@@ -60,19 +60,17 @@ enum DebugDriver {
         case "window": Shared.showWindow()   // the real window, with its title bar
         case "drawer-fit":
             guard env["WHOPPER_NO_START"] == "1" else { return }
-            let panel = NSPanel(contentRect: NSRect(x: 120, y: 20, width: 720, height: 720),
-                                styleMask: .borderless, backing: .buffered, defer: true)
-            let reader = DrawerWindowReader.Reader(frame: NSRect(x: 0, y: 0, width: 400, height: 320))
-            panel.contentView?.addSubview(reader)
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            let hiddenFit = panel.frame.size == reader.bounds.size
-            // Simulate a retained window that AppKit reopens with the old frame and no new SwiftUI layout.
-            panel.setContentSize(NSSize(width: 720, height: 720))
-            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            let reopenFit = panel.frame.size == reader.bounds.size
-            emit("drawer fit while hidden: \(hiddenFit), on becoming key: \(reopenFit), frame: \(panel.frame)")
-            reader.removeFromSuperview()
+            let panel = Shared.drawer
+            panel.present()
+            let overview = panel.frame
+            Shared.openSection(.recipes)
+            try? await Task.sleep(for: .milliseconds(200))
+            let drawer = panel.frame
+            Shared.closeDrawerSection()
+            try? await Task.sleep(for: .milliseconds(200))
+            let restored = panel.frame == overview
+            panel.dismiss(animated: false)
+            emit("drawer anchor preserved: \(drawer.maxX == overview.maxX && drawer.maxY == overview.maxY), overview restored: \(restored)")
         case "routing-sample":
             guard env["WHOPPER_NO_START"] == "1" else { return }
             let bt = AudioDeviceInfo(objectID: 1, uid: "bt", name: "Desk speaker", transport: .bluetooth, inputChannels: 0, outputChannels: 2)

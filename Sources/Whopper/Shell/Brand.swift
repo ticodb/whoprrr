@@ -254,6 +254,7 @@ struct StatusChip: View {
 struct BrandButtonStyle: ButtonStyle {
     enum Kind { case primary, outlined, text, plain }
     var kind: Kind = .outlined
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var enabled
 
     private var foreground: Color {
@@ -281,8 +282,10 @@ struct BrandButtonStyle: ButtonStyle {
             .overlay {
                 if kind == .outlined { Capsule().strokeBorder(Color.primary.opacity(0.24), lineWidth: 1) }
             }
-            .contentShape(Capsule())
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
+            .scaleEffect(enabled && configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(Motion.feedback.animation, value: configuration.isPressed)
+            .contentShape(Capsule())
     }
 }
 extension ButtonStyle where Self == BrandButtonStyle {
@@ -326,20 +329,23 @@ struct HoverTip: ViewModifier {
                 if inside {
                     pending = Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 300_000_000)
-                        if !Task.isCancelled { withAnimation(.easeOut(duration: 0.12)) { show = true } }
+                        if !Task.isCancelled { show = true }
                     }
                 } else { show = false }
             }
             .overlay(alignment: anchor) {
-                if show {
-                    Text(text).font(Brand.caption.weight(.medium)).foregroundStyle(.white).lineLimit(1).fixedSize()
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.15)))
-                        .offset(y: -32)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
+                ZStack {
+                    if show {
+                        Text(text).font(Brand.caption.weight(.medium)).foregroundStyle(.white).lineLimit(1).fixedSize()
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(Color.black.opacity(0.88), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.white.opacity(0.15)))
+                            .offset(y: -32)
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
                 }
+                .animation((show ? Motion.shortExit : .tooltipExit).animation, value: show)
             }
             .zIndex(show ? 1 : 0)
     }

@@ -30,13 +30,17 @@ extension DisclosureRow where Label == Text {
 }
 
 private struct RowDisclosureStyle: DisclosureGroupStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     func makeBody(configuration: Configuration) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Button { configuration.isExpanded.toggle() } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(configuration.isExpanded ? 90 : 0))
+                        .animation(reduceMotion ? nil : Motion.quick.animation, value: configuration.isExpanded)
                         .frame(width: 14)
                         .accessibilityHidden(true)
                     configuration.label
@@ -46,7 +50,9 @@ private struct RowDisclosureStyle: DisclosureGroupStyle {
             }
             .buttonStyle(.plain)
             .accessibilityValue(configuration.isExpanded ? "Expanded" : "Collapsed")
-            if configuration.isExpanded { configuration.content }
+            if configuration.isExpanded {
+                configuration.content.transition(.opacity.animation(Motion.quick.animation))
+            }
         }
     }
 }

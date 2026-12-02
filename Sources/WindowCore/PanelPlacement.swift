@@ -27,10 +27,11 @@ public enum PanelPlacement {
     }
 
     /// Match the drawer's content, including window chrome, while preserving its opening corner.
-    public static func drawerFrame(current: CGRect, size: CGSize, anchoredAt topRight: CGPoint) -> CGRect? {
+    public static func drawerFrame(current: CGRect, size: CGSize, anchoredAt topRight: CGPoint, visible: CGRect? = nil) -> CGRect? {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return nil }
         // AppKit can round the fitted frame to pixels. Ignore subpixel differences on each edge.
-        let target = CGRect(x: topRight.x - size.width, y: topRight.y - size.height, width: size.width, height: size.height)
+        let target = visible.map { frame(anchoredAt: topRight, size: size, visible: $0) }
+            ?? CGRect(x: topRight.x - size.width, y: topRight.y - size.height, width: size.width, height: size.height)
         guard abs(current.minX - target.minX) > 0.5 || abs(current.minY - target.minY) > 0.5 ||
               abs(current.maxX - target.maxX) > 0.5 || abs(current.maxY - target.maxY) > 0.5 else { return nil }
         return target
