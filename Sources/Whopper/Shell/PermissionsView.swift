@@ -11,9 +11,7 @@ struct PermissionsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PanelHeader("Permissions", symbol: "lock.shield", subtitle: "What each feature needs, and why")
-            ForEach(listedPermissions) { p in
-                BrandCard { row(p) }
-            }
+            GroupedCard(items: listedPermissions, id: \.id) { row($0) }
             HStack {
                 Button("Check permissions again", action: refresh).buttonStyle(.brandQuiet)
                 Button("Run optional checks") { setup.showTaste() }.buttonStyle(.brandPlain)

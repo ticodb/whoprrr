@@ -10,23 +10,14 @@ struct FeaturesHubView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             PanelHeader("Features", symbol: "square.grid.2x2", subtitle: "Install only what you use")
-            ForEach(Feature.allCases) { f in
-                BrandCard {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: f.symbol).font(.system(size: 15, weight: .semibold)).frame(width: 24, height: 24)
-                            .foregroundStyle(f.isBuilt ? Color.white : Color.secondary)
-                            .background(f.isBuilt ? Brand.tile : Brand.violet.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(f.title).font(Brand.display(15, .semibold))
-                            Text(f.summary).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        if f.isBuilt {
-                            Toggle(f.title, isOn: Binding(get: { features.isEnabled(f) }, set: { features.setEnabled(f, $0) }))
-                                .toggleStyle(.switch).labelsHidden().controlSize(.regular)
-                        } else {
-                            StatusChip(text: "Planned")
-                        }
+            GroupedCard(items: Feature.allCases, id: \.id) { f in
+                GroupedRow(title: f.title, detail: f.summary, symbol: f.symbol,
+                           symbolColor: f.isBuilt ? Brand.accentText : .secondary) {
+                    if f.isBuilt {
+                        Toggle(f.title, isOn: Binding(get: { features.isEnabled(f) }, set: { features.setEnabled(f, $0) }))
+                            .toggleStyle(.switch).labelsHidden().controlSize(.regular)
+                    } else {
+                        StatusChip(text: "Planned")
                     }
                 }
             }

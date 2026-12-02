@@ -167,6 +167,47 @@ struct BrandCard<Content: View>: View {
     }
 }
 
+struct GroupedCard<Data: RandomAccessCollection, ID: Hashable, Row: View>: View {
+    let items: Data
+    let id: KeyPath<Data.Element, ID>
+    @ViewBuilder let row: (Data.Element) -> Row
+
+    var body: some View {
+        BrandCard {
+            ForEach(items, id: id) { item in
+                if item[keyPath: id] != items.first?[keyPath: id] { Divider() }
+                row(item)
+            }
+        }
+    }
+}
+
+struct GroupedRow<Trailing: View>: View {
+    let title: String
+    let detail: String
+    var symbol: String? = nil
+    var symbolColor: Color = .secondary
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let symbol {
+                Image(systemName: symbol).foregroundStyle(symbolColor)
+                    .frame(width: 21).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(Brand.headline)
+                Text(detail).font(Brand.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
 struct StatusChip: View {
     enum Tone { case good, warn, bad, neutral
         var color: Color { switch self { case .good: Color(hex: 0x1FB955); case .warn: Color(hex: 0xE08A00); case .bad: Brand.red; case .neutral: .secondary } }

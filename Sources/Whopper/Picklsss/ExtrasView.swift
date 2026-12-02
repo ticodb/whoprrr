@@ -21,16 +21,23 @@ struct ExtrasView: View {
                     .padding(12).background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             SectionLabel("Yours")
-            BrandCard { ForEach(Array(owned.enumerated()), id: \.offset) { i, r in
-                row(r.0, r.1, trailing: AnyView(StatusChip(text: "Yours", tone: .good).fixedSize()))
-                if i < owned.count - 1 { Divider() }
-            } }
+            GroupedCard(items: owned, id: \.0) { item in
+                GroupedRow(title: item.0, detail: item.1) {
+                    StatusChip(text: "Yours", tone: .good).fixedSize()
+                }
+            }
             if !addable.isEmpty {
                 SectionLabel("Add to your order").padding(.top, 4)
-                BrandCard { ForEach(Array(addable.enumerated()), id: \.offset) { i, r in
-                    row(r.title, r.detail, trailing: r.available ? AnyView(Button("Add") { Task { await c.openBuyPage(r.item) } }.buttonStyle(.brandQuiet).accessibilityLabel("Add \(r.title)")) : AnyView(StatusChip(text: "Not yet", tone: .neutral).fixedSize()))
-                    if i < addable.count - 1 { Divider() }
-                } }
+                GroupedCard(items: addable, id: \.title) { item in
+                    GroupedRow(title: item.title, detail: item.detail) {
+                        if item.available {
+                            Button("Add") { Task { await c.openBuyPage(item.item) } }
+                                .buttonStyle(.brandOutlined).accessibilityLabel("Add \(item.title)")
+                        } else {
+                            StatusChip(text: "Not yet", tone: .neutral).fixedSize()
+                        }
+                    }
+                }
             }
             if !license.hasPicklsss { alreadyPaid }
             SectionLabel("Devices").padding(.top, 4)
@@ -89,17 +96,6 @@ struct ExtrasView: View {
     private var deviceLine: String {
         if let s = license.stored.slot, let o = license.stored.of { return "This Mac is Mac \(s) of \(o) on your order. Removing a device you no longer use frees its place at once; that is done on your page in the browser." }
         return license.skipped ? "Development build: no key is used." : "Your order allows up to 3 devices. Removing one you no longer use is done on your page in the browser."
-    }
-
-    private func row(_ title: String, _ detail: String, trailing: AnyView) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(Brand.headline)
-                Text(detail).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            trailing
-        }
     }
 
     // MARK: Paid, but not unlocked yet

@@ -262,12 +262,14 @@ struct QuickSettingsView: View {
     @EnvironmentObject private var audio: AudioModel
     @EnvironmentObject private var windows: WindowModel
 
+    private enum Shortcut: CaseIterable {
+        case recipe, playback, microphone, clipboard, windows
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Quick controls", symbol: "slider.horizontal.3")
-            BrandCard {
-                shortcut("Active recipe", detail: recipes.active?.name ?? "No recipe active", action: "Open recipes") { nav.page = .recipes }
-            }
+            GroupedCard(items: Shortcut.allCases, id: \.self) { row($0) }
             if !pins.isEmpty {
                 SectionLabel("Pinned settings")
                 ViewThatFits(in: .horizontal) {
@@ -275,18 +277,26 @@ struct QuickSettingsView: View {
                     VStack(alignment: .leading, spacing: 6) { pinnedButtons }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func row(_ item: Shortcut) -> some View {
+        switch item {
+        case .recipe:
+            shortcut("Active recipe", detail: recipes.active?.name ?? "No recipe active", action: "Open recipes") { nav.page = .recipes }
+        case .playback:
             shortcut("Playback", detail: features.isEnabled(.audio) ? "\(audio.playbackRoute) · \(audio.playbackOutputName)" : "Audio is off",
                      action: "Open playback") {
                 nav.audioSection = AppInfo.soundEnabled ? .sound : .equalizer
                 nav.page = .feature(.audio)
             }
-            Divider()
+        case .microphone:
             shortcut("Microphone", detail: features.isEnabled(.microphone) ? audio.microphoneCaptureTitle : "Microphone is off",
                      action: "Open mic settings") { nav.page = .feature(.microphone) }
-            Divider()
+        case .clipboard:
             shortcut("Clipboard", detail: features.isEnabled(.clipboard) ? "Open history and snippets" : "Off in this setup · Your history is kept",
                      action: "View Clipboard settings") { nav.page = .feature(.clipboard) }
-            Divider()
+        case .windows:
             let canSnap = features.isEnabled(.windows) && windows.trusted
             shortcut("Window layouts", detail: canSnap ? "Move the previous app’s window to the left half." : "Open settings to check access.",
                      action: canSnap ? "Snap left" : "Open window layouts") {
@@ -301,13 +311,8 @@ struct QuickSettingsView: View {
     }
 
     private func shortcut(_ title: String, detail: String, action: String, open: @escaping () -> Void) -> some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(Brand.headline)
-                Text(detail).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            Button(action, action: open).buttonStyle(.brandQuiet)
+        GroupedRow(title: title, detail: detail) {
+            Button(action, action: open).buttonStyle(.brandOutlined)
         }
     }
 }

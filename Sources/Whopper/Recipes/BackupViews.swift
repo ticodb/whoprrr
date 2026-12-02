@@ -203,8 +203,9 @@ struct RestorePointsView: View {
                 } else if let points {
                     if points.isEmpty {
                         Text("No restore points yet. Whoprrr saves one when you finish an editing visit.").font(Brand.body)
+                    } else {
+                        GroupedCard(items: points, id: \.id) { pointRow($0) }
                     }
-                    ForEach(points) { point in pointRow(point) }
                 } else {
                     ProgressView()
                 }
@@ -217,7 +218,6 @@ struct RestorePointsView: View {
     }
 
     private func pointRow(_ point: RestorePointStore.Point) -> some View {
-        BrandCard {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(RecipeWording.restorePointDate(point.date)).font(Brand.subheadline.weight(.semibold))
@@ -244,7 +244,6 @@ struct RestorePointsView: View {
                 case .damaged: EmptyView()
                 }
             }
-        }
     }
 
     private func comparison(_ review: BackupController.PointReview) -> some View {
