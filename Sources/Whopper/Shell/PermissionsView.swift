@@ -14,13 +14,14 @@ struct PermissionsView: View {
         let core = listedPermissions.filter { !optionalGrants.contains($0) }
         let unused = listedPermissions.filter { optionalGrants.contains($0) && statuses[$0] == .granted && users(of: $0).isEmpty }
         let visible = listedPermissions.filter { !unused.contains($0) }
+        let firstRequiredGrant = core.first { statuses[$0] != .granted && !users(of: $0).isEmpty }
         let allowed = core.count { statuses[$0] == .granted }
         VStack(alignment: .leading, spacing: 10) {
             PanelHeader("Permissions", symbol: "lock.shield", subtitle: "What each feature needs, and why") {
                 StatusChip(text: "\(allowed) of \(core.count) allowed", tone: allowed == core.count ? .good : .warn)
                     .fixedSize()
             }
-            GroupedCard(items: visible, id: \.id) { row($0) }
+            GroupedCard(items: visible, id: \.id) { row($0, primary: $0 == firstRequiredGrant) }
             if !unused.isEmpty {
                 DisclosureGroup("\(unused.count) granted but unused", isExpanded: $showsUnused) {
                     GroupedCard(items: unused, id: \.id) { row($0) }.padding(.top, 6)
@@ -49,7 +50,7 @@ struct PermissionsView: View {
         return Feature.allCases.filter { current[$0]?.contains(permission) == true }
     }
 
-    private func row(_ permission: Permission) -> some View {
+    private func row(_ permission: Permission, primary: Bool = false) -> some View {
         let users = users(of: permission)
         let status = statuses[permission] ?? .unknown
         let allowed = status == .granted
@@ -81,7 +82,7 @@ struct PermissionsView: View {
                         } else {
                             setup.guideGrant(permission)
                         }
-                    }.buttonStyle(.brand).disabled(setup.working)
+                    }.buttonStyle(primary ? .brand : .brandOutlined).disabled(setup.working)
                         .accessibilityLabel("Open System Settings for \(permission.title)")
                 }
             }
