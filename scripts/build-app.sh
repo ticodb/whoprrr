@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 LOCAL_IDENTITY="Whopper Local Signing"
 VERSION="$(cat VERSION)"
-LABEL="${RELEASE_LABEL-beta 18}"
+LABEL="${RELEASE_LABEL-beta 19}"
 CONFIG=release
 APP_NAME=Whoprrr
 BUNDLE_ID=gg.tico.whopper

@@ -4,7 +4,17 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
-- Extras shows how many devices are using your key. Single-device orders can add shared setups for $5 or upgrade to The Combo (up to five Macs and TVs in any mix, with shared setups). Whoprrr shows the upgrade price on your order page after crediting what you paid. Beta orders keep their original offers.
+## 0.9.0 beta 19: new prices in Extras
+
+### Extras
+
+- **Extras shows how many devices use your key.** A Single device order says "1 of 1 used". The Combo (up to 5 devices, Macs and TVs in any mix, with Picklsss, the shelf of setups other people shared) says "N of 5 used" and explains how to swap a device for free when it is full.
+- **Single device orders can add Picklsss for $5** (paid once, for every device on the key) or upgrade to The Combo. The upgrade price is worked out on your order page after crediting what you paid.
+- **Beta orders keep their original offers** and their places: 3 Macs and 3 TVs for each app you own, plus any extras you bought.
+
+### Beta notes
+
+- Pause playback before updating. The app is ad hoc signed while Apple notarization is pending. macOS may ask you to renew permissions after updating.
 
 ## 0.9.0 beta 18: one look across the app
 
