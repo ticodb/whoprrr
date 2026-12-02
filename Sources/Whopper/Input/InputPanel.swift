@@ -120,7 +120,7 @@ struct InputPanel: View {
 
     /// "Middle button (wheel click) → Mission Control": Logitech buttons by name, commands by title.
     private func triggerName(_ t: Trigger) -> String {
-        if case .logi(let cid) = t { return Reprog.name(of: UInt16(cid)) }
+        if case .logi(let cid) = t, let control = UInt16(exactly: cid) { return Reprog.name(of: control) }
         return t.label
     }
     private func outputName(_ o: Output) -> String {
@@ -132,9 +132,10 @@ struct InputPanel: View {
     }
     private func row(_ rule: Rule) -> some View {
         let trigger = rule.requiredMods.symbols + triggerName(rule.trigger)
+        let filters = filterSummary(rule)
         let action = rule.hold.map { "tap → \(outputName(rule.tap)), hold → \(outputName($0))" } ?? outputName(rule.tap)
         return HStack(spacing: 8) {
-            Toggle(rule.name.isEmpty ? trigger : rule.name,
+            Toggle(trigger,
                    isOn: Binding(get: { rule.enabled }, set: {
                        var updated = rule
                        updated.enabled = $0
@@ -143,33 +144,43 @@ struct InputPanel: View {
                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
             VStack(alignment: .leading, spacing: 3) {
                 Text(trigger).font(Brand.headline)
-                if !rule.name.isEmpty && rule.name != trigger {
-                    Text(rule.name).font(Brand.caption).foregroundStyle(.secondary)
+                if !filters.isEmpty {
+                    Text(filters).font(Brand.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                if !rule.layouts.isEmpty {
-                    filter(rule.layouts.map { $0.rawValue.uppercased() }.joined(separator: "/") + " keyboards")
-                }
-                if !rule.keyboardTypes.isEmpty {
-                    filter("keyboard " + rule.keyboardTypes.map(String.init).joined(separator: ", "))
-                }
-                if rule.scope.mode != .everywhere {
-                    filter(rule.scope.mode == .only ? "Only in selected apps" : "except in \(rule.scope.bundleIDs.count) app\(rule.scope.bundleIDs.count == 1 ? "" : "s")")
-                }
-                if let layer = rule.layer { filter("layer “\(layer)”") }
             }
             Spacer(minLength: 4)
             chip(action).multilineTextAlignment(.trailing)
             Menu {
                 Button("Edit") { edit(rule) }
                 Button("Delete", role: .destructive) { c.delete(rule.id) }
-            } label: { MenuButtonLabel(title: "Edit") }
+            } label: {
+                Image(systemName: "chevron.down").font(Brand.caption.weight(.semibold))
+            }
             .menuStyle(.button).buttonStyle(.brandText).fixedSize()
-                .accessibilityLabel("Edit \(rule.name.isEmpty ? trigger : rule.name)")
+                .accessibilityLabel("Edit \(trigger)")
+                .help("Edit \(trigger)")
         }
     }
 
-    private func filter(_ text: String) -> some View {
-        Text(text).font(Brand.caption2).foregroundStyle(.secondary)
+    private func filterSummary(_ rule: Rule) -> String {
+        var filters: [String] = []
+        if !rule.layouts.isEmpty {
+            let layouts = rule.layouts.map { $0.rawValue.uppercased() }.joined(separator: "/")
+            filters.append("Only on \(layouts) keyboards")
+        }
+        if !rule.keyboardTypes.isEmpty {
+            filters.append(rule.keyboardTypes.count == 1 ? "Only on this keyboard" : "Only on selected keyboards")
+        }
+        switch rule.scope.mode {
+        case .everywhere: break
+        case .only: filters.append("Only in selected apps")
+        case .except:
+            let count = rule.scope.bundleIDs.count
+            filters.append("except in \(count) app\(count == 1 ? "" : "s")")
+        }
+        if let layer = rule.layer { filters.append("layer “\(layer)”") }
+        return filters.joined(separator: " · ")
     }
 
     private func chip(_ t: String) -> some View {
