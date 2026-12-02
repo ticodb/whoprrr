@@ -36,7 +36,7 @@ final class AudioModel: ObservableObject {
     @Published private(set) var mixFailures: Set<String> = []
     @Published private(set) var defaultOutputUID: String?
     @Published private(set) var micState: MicEngine.State = .off
-    @Published private(set) var micLevels: (input: Float, output: Float) = (0, 0)
+    let micLevelMeter = MicLevelMeter()
     @Published private(set) var driverInstalled = WhopperMic.isInstalled
     @Published private(set) var micDriverNeedsUpdate = AudioModel.readMicDriverUpdate()
     @Published private(set) var micPermission = LivePermissionChecker().status(.microphone)
@@ -55,10 +55,7 @@ final class AudioModel: ObservableObject {
         settings = store.load(default: AudioSettings())
         micEngine.onState = { [weak self] st in Task { @MainActor in self?.micState = st; self?.updatePin() } }
         micEngine.onLevels = { [weak self] i, o in
-            Task { @MainActor in
-                self?.micLevels = (i, o)
-                if let self, self.testingMic { self.latestMicSignal = max(self.latestMicSignal, i) }
-            }
+            Task { @MainActor in self?.receiveMicLevels(input: i, output: o) }
         }
         eqEngine.onState = { [weak self] st in Task { @MainActor in self?.eqState = st } }
         eqEngine.onSoundState = { [weak self] state in
@@ -166,6 +163,11 @@ final class AudioModel: ObservableObject {
         guard testingEQ else { return }
         testingEQ = false
         applySettings()
+    }
+
+    func receiveMicLevels(input: Float, output: Float) {
+        micLevelMeter.update(input: input, output: output)
+        if testingMic { latestMicSignal = max(latestMicSignal, input) }
     }
 
     func beginMicTest() {
@@ -524,4 +526,15 @@ final class AudioModel: ObservableObject {
 
     func keepAliveSettings(_ uid: String) -> KeepAliveSettings { settings.keepAlive[uid] ?? KeepAliveSettings() }
     func setKeepAlive(_ uid: String, _ s: KeepAliveSettings) { settings.keepAlive[uid] = s }
+}
+
+/// Only the meter view observes peaks. Audio controls subscribe to AudioModel for settings and status.
+@MainActor
+final class MicLevelMeter: ObservableObject {
+    @Published private(set) var levels: (input: Float, output: Float) = (0, 0)
+
+    fileprivate func update(input: Float, output: Float) {
+        guard levels != (input, output) else { return }
+        levels = (input, output)
+    }
 }

@@ -19,7 +19,7 @@ struct MicPanel: View {
                 if m.settings.mic.enabled, m.micPermission == .granted {
                     engineStatus
                     if case .running = m.micState {
-                        meter.accessibilityHidden(true)
+                        MicMeterView(meter: m.micLevelMeter).accessibilityHidden(true)
                     }
                     Button(micTest == nil ? "Test microphone" : "Stop microphone test") { toggleTest() }
                         .buttonStyle(.brandQuiet)
@@ -162,27 +162,6 @@ struct MicPanel: View {
 
     // MARK: Controls
 
-    private var meter: some View {
-        VStack(spacing: 3) {
-            bar("In", m.micLevels.input); bar("Out", m.micLevels.output)
-        }
-    }
-
-    private func bar(_ label: String, _ peak: Float) -> some View {
-        let db = peak > 0.00001 ? 20 * log10(Double(peak)) : -90
-        let f = min(max((db + 60) / 60, 0), 1)
-        return HStack(spacing: 6) {
-            Text(label).font(Brand.caption2).frame(width: 22, alignment: .leading)
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    Capsule().fill(db > -3 ? Color.red : db > -12 ? Color.orange : Color.green).frame(width: g.size.width * f)
-                }
-            }.frame(height: 6)
-            Text(db <= -89 ? "–∞" : String(format: "%.0f", db)).font(Brand.caption2.monospacedDigit()).frame(width: 28, alignment: .trailing)
-        }
-    }
-
     private func slider(_ label: String, _ v: Binding<Double>, _ r: ClosedRange<Double>, _ unit: String) -> some View {
         HStack {
             Text(label).font(Brand.callout).frame(width: 90, alignment: .leading)
@@ -209,6 +188,32 @@ struct MicPanel: View {
                 slider("Ratio", Binding(get: { m.settings.mic.compressor.ratio }, set: { m.settings.mic.compressor.ratio = $0 }), 1...10, ":1")
                 slider("Make-up", Binding(get: { m.settings.mic.compressor.makeupDB }, set: { m.settings.mic.compressor.makeupDB = $0 }), 0...18, "dB")
             }
+        }
+    }
+}
+
+private struct MicMeterView: View {
+    @ObservedObject var meter: MicLevelMeter
+
+    var body: some View {
+        VStack(spacing: 3) {
+            bar("In", meter.levels.input)
+            bar("Out", meter.levels.output)
+        }
+    }
+
+    private func bar(_ label: String, _ peak: Float) -> some View {
+        let db = peak > 0.00001 ? 20 * log10(Double(peak)) : -90
+        let f = min(max((db + 60) / 60, 0), 1)
+        return HStack(spacing: 6) {
+            Text(label).font(Brand.caption2).frame(width: 22, alignment: .leading)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.quaternary)
+                    Capsule().fill(db > -3 ? Color.red : db > -12 ? Color.orange : Color.green).frame(width: g.size.width * f)
+                }
+            }.frame(height: 6)
+            Text(db <= -89 ? "–∞" : String(format: "%.0f", db)).font(Brand.caption2.monospacedDigit()).frame(width: 28, alignment: .trailing)
         }
     }
 }
