@@ -98,7 +98,14 @@ final class BackupController: ObservableObject {
     var canUndoRestore: Bool { !undoHistory.isEmpty }
     var canRedoRestore: Bool { !redoHistory.isEmpty }
     @Published var problem: Problem?
-    @Published var status: String?
+    @Published var status: String? {
+        didSet { pointRestoreToast = nil }
+    }
+    @Published private(set) var pointRestoreToast: UUID?
+
+    func dismissPointRestoreToast() {
+        status = nil
+    }
     @Published private(set) var pointFailure: String?
     private var failedPoint: (WhopperBackup, RestorePointStore.Reason)?
     private var visitStart: WhopperBackup?
@@ -345,6 +352,7 @@ final class BackupController: ObservableObject {
         let title = RecipeWording.restorePointDate(review.point.date)
         record(change, title: title)
         status = "Restored \(picked.count) of \(review.comparison.lines.count) changes from \(title)."
+        pointRestoreToast = UUID()
         return true
     }
 

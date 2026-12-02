@@ -133,6 +133,7 @@ struct BackupReviewSheet: View {
 }
 
 struct BackupsView: View {
+    @Environment(\.isMainWindow) private var isMainWindow
     @ObservedObject var controller: BackupController
     @EnvironmentObject private var recipes: RecipeStore
     @EnvironmentObject private var presets: PresetLibrary
@@ -162,12 +163,12 @@ struct BackupsView: View {
                     }
                 }
             }
-            if let status = controller.status {
+            if (!isMainWindow || controller.pointRestoreToast == nil), let status = controller.status {
                 HStack {
                     Label(status, systemImage: "checkmark.circle").font(Brand.caption)
                     Spacer()
                     if controller.canUndoRestore {
-                        Button("Undo") { controller.undoRestore() }.buttonStyle(.brandText)
+                        Button("Undo restore") { controller.undoRestore() }.buttonStyle(.brandOutlined)
                     }
                     if controller.canRedoRestore {
                         Button("Redo restore") { controller.redoRestore() }.buttonStyle(.brandQuiet)
@@ -181,6 +182,27 @@ struct BackupsView: View {
             }
             RestorePointsView(controller: controller)
         }
+    }
+}
+
+struct RestoreToast: View {
+    let status: String
+    @ObservedObject var controller: BackupController
+
+    var body: some View {
+        BrandCard {
+            HStack(spacing: 10) {
+                Label(status, systemImage: "checkmark.circle.fill")
+                    .font(Brand.caption)
+                    .foregroundStyle(StatusChip.Tone.good.text)
+                Spacer()
+                Button("Undo") { controller.undoRestore() }.buttonStyle(.brandText)
+                Button { controller.dismissPointRestoreToast() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss backup message")
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
     }
 }
 
@@ -250,7 +272,7 @@ struct RestorePointsView: View {
             switch point.contents {
             case .backup:
                 if let count = counts[point.id] {
-                    Text(count == 0 ? "No differences from now" : "\(count) lines differ")
+                    Text(count == 0 ? "No differences from now" : count == 1 ? "1 line differs" : "\(count) lines differ")
                         .font(Brand.caption).foregroundStyle(.secondary)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Color.primary.opacity(0.07), in: Capsule())

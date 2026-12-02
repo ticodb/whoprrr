@@ -143,6 +143,16 @@ struct MainWindowView: View {
         .sheet(isPresented: $showsContextHelp) {
             if let destination { SettingsGuideSheet(destination: destination) }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if !inDrawer, nav.page == .backups, let toast = backups.pointRestoreToast, let status = backups.status {
+                RestoreToast(status: status, controller: backups)
+                    .frame(maxWidth: 430).padding(20)
+                    .task(id: toast) {
+                        try? await Task.sleep(for: .seconds(10))
+                        if !Task.isCancelled { backups.dismissPointRestoreToast() }
+                    }
+            }
+        }
         .overlay(alignment: .trailing) {
             if showsRestoreHistory {
                 RecentRestorePanel(controller: backups) { showsRestoreHistory = false }
