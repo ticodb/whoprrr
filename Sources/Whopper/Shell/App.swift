@@ -27,7 +27,8 @@ enum Shared {
 
     /// Every object the views read from the environment.
     static func wrap<V: View>(_ v: V) -> some View {
-        v.environmentObject(model).environmentObject(features).environmentObject(audio).environmentObject(windows)
+        v.tint(Brand.violetBright).accentColor(Brand.violetBright)
+            .environmentObject(model).environmentObject(features).environmentObject(audio).environmentObject(windows)
             .environmentObject(clipboard).environmentObject(input).environmentObject(nav).environmentObject(recipes).environmentObject(saveBar).environmentObject(presets)
     }
 
