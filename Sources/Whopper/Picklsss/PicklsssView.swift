@@ -8,6 +8,7 @@ struct PicklsssView: View {
     @EnvironmentObject var nav: WindowNav
     @AppStorage("whoprrr.picklsssCabinet") private var showsCabinet = true
     @State private var device: CabinetDevice?
+    @State private var selectedLayout: Bool?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -33,24 +34,27 @@ struct PicklsssView: View {
 
     private var header: some View {
         PanelHeader("Picklsss", symbol: "books.vertical", subtitle: "Setups other people shared, fitted to your gear") {
-            if c.route == .mine { Button("Back to the shelf") { c.route = .shelf; Task { await c.loadShelf() } }.buttonStyle(.brandQuiet) }
+            if c.route == .mine { Button("Back to the shelf") { c.route = .shelf; Task { await c.loadShelf() } }.buttonStyle(.brandPlain) }
             else {
-                Button("Open setup file") { c.chooseSetupFile() }.buttonStyle(.brandQuiet)
-                Button("My shared setups") { c.route = .mine; Task { await c.refreshMine() } }.buttonStyle(.brandQuiet)
+                Button("Open setup file") { c.chooseSetupFile() }.buttonStyle(.brandOutlined)
+                Button("My shared setups") { c.route = .mine; Task { await c.refreshMine() } }.buttonStyle(.brandOutlined)
             }
         }
     }
 
     // MARK: The shelf
 
-    @ViewBuilder private var shelf: some View {
-        Picker("Show", selection: $c.tab) {
-            ForEach(PicklsssController.BrowseTab.allCases) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 420)
-        ViewThatFits(in: .horizontal) {
-            kindPicker.pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
-            kindPicker.pickerStyle(.menu)
+    private var shelf: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            searchField
+            HStack(alignment: .top, spacing: 16) {
+                shelfFilters.frame(width: 133, alignment: .leading)
+                shelfResults.frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
+    }
+
+    private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("Search by title, cook or gear", text: $c.search).textFieldStyle(.plain).font(Brand.body).onSubmit { Task { await c.loadShelf() } }
@@ -60,44 +64,87 @@ struct PicklsssView: View {
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-        if c.tab == .forGear {
-            Text(c.gear.isEmpty ? "No external gear found, so everything is shown in the shelf’s order." : "Ranked here on this Mac by the gear you have connected. The shelf is never told what it is.")
-                .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
+    }
 
-        if let f = c.shelfFailure {
-            BrandCard {
-                Text(f.isTemporary || f == .offline ? "Could not reach the shelf" : "The shelf could not be shown").font(Brand.display(15, .semibold))
-                Text(f.message).font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Try again") { Task { await c.loadShelf() } }.buttonStyle(.brand)
+    private var shelfFilters: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            browse(.forGear)
+            shelfFilter("By device", selected: selectedLayout == true) {
+                selectedLayout = true
+                showsCabinet = true
             }
-        } else if c.loading && !c.loadedOnce {
-            BrandCard { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking at the shelf…").font(Brand.subheadline).foregroundStyle(.secondary) } }
-        } else {
-            let r = c.ranked
-            let all = r.fitting + r.others
-            if all.isEmpty && c.loadedOnce {
-                emptyShelf
-            } else if !all.isEmpty {
-                Picker("Shelf layout", selection: $showsCabinet) {
-                    Text("By device").tag(true)
-                    Text("All setups").tag(false)
-                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 270)
-                if showsCabinet { cabinet(all) }
-                else {
-                    ForEach(r.fitting) { card($0, dim: false) }
-                    if !r.others.isEmpty {
-                        SectionLabel("Made for other gear").padding(.top, 6)
-                        ForEach(r.others) { card($0, dim: true) }
-                    }
+            shelfFilter("All setups", selected: selectedLayout == false) {
+                selectedLayout = false
+                showsCabinet = false
+            }
+            browse(.popular)
+            browse(.new)
+            SectionLabel("Kind").padding(.top, 10).padding(.leading, 8)
+            ForEach(ShelfKind.allCases) { kind in
+                shelfFilter(kind == .equalizer ? "Audio" : kind.rawValue, selected: c.kind == kind) {
+                    c.kind = kind
                 }
             }
-            if c.nextCursor != nil {
-                Button(c.loading ? "Loading" : "Show more") { Task { await c.loadMore() } }.buttonStyle(.brandQuiet).disabled(c.loading)
-            }
         }
-        Text("Looking is free. Taking a picklsss puts someone else’s setup on your Mac, fitted to your gear; you review every change before anything happens, and one button puts everything back.")
-            .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func browse(_ tab: PicklsssController.BrowseTab) -> some View {
+        shelfFilter(tab.rawValue, selected: selectedLayout == nil && c.tab == tab) {
+            selectedLayout = nil
+            c.tab = tab
+        }
+    }
+
+    private func shelfFilter(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(Brand.subheadline.weight(selected ? .semibold : .regular))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .foregroundStyle(selected ? Brand.accentText : Color.primary)
+                .background(selected ? Brand.violet.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var shelfResults: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if c.tab == .forGear {
+                Text(c.gear.isEmpty ? "No external gear found, so everything is shown in the shelf’s order." : "Ranked here on this Mac by the gear you have connected. The shelf is never told what it is.")
+                    .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let f = c.shelfFailure {
+                BrandCard {
+                    Text(f.isTemporary || f == .offline ? "Could not reach the shelf" : "The shelf could not be shown").font(Brand.display(15, .semibold))
+                    Text(f.message).font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Try again") { Task { await c.loadShelf() } }.buttonStyle(.brand)
+                }
+            } else if c.loading && !c.loadedOnce {
+                BrandCard { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking at the shelf…").font(Brand.subheadline).foregroundStyle(.secondary) } }
+            } else {
+                let r = c.ranked
+                let all = r.fitting + r.others
+                if all.isEmpty && c.loadedOnce {
+                    emptyShelf
+                } else if !all.isEmpty {
+                    if showsCabinet { cabinet(all) }
+                    else {
+                        ForEach(r.fitting) { card($0, dim: false) }
+                        if !r.others.isEmpty {
+                            SectionLabel("Made for other gear").padding(.top, 6)
+                            ForEach(r.others) { card($0, dim: true) }
+                        }
+                    }
+                }
+                if c.nextCursor != nil {
+                    Button(c.loading ? "Loading" : "Show more") { Task { await c.loadMore() } }.buttonStyle(.brandQuiet).disabled(c.loading)
+                }
+            }
+            Text("Looking is free. Taking a picklsss puts someone else’s setup on your Mac, fitted to your gear; you review every change before anything happens, and one button puts everything back.")
+                .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     @ViewBuilder private func cabinet(_ cards: [ShelfRanking.Ranked]) -> some View {
@@ -134,12 +181,6 @@ struct PicklsssView: View {
                         .accessibilityHint("Show setups that list this device")
                 }
             }
-        }
-    }
-
-    private var kindPicker: some View {
-        Picker("Kind", selection: $c.kind) {
-            ForEach(ShelfKind.allCases) { Text($0.rawValue).tag($0) }
         }
     }
 
