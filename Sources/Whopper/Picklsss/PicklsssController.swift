@@ -304,8 +304,8 @@ final class PicklsssController: ObservableObject {
     // MARK: The lock
 
     /// The old way in, and the fallback: the "Find your downloads" page, which sends the personal link to the address they paid with.
-    func openPersonalPage() {
-        awaitingPurchase = true
+    func openPersonalPage(forPurchase: Bool = true) {
+        if forPurchase { awaitingPurchase = true }
         linkProblem = nil
         openInBrowser(PersonalPage.url(server: license.server))
     }
@@ -313,14 +313,12 @@ final class PicklsssController: ObservableObject {
     /// "Get Picklsss": trades this Mac's pass for a one-time link to a small page for this purchase and opens it. A pass the server
     /// refuses is dropped like a refused renewal. When no link can be made, the person is told plainly and can still go the old way:
     /// buying never depends on the new call.
-    /// Which row of the one-time page to tick: the page reads #combo, #frrries or #picklsss.
-    enum BuyItem: String { case combo, frrries, picklsss }
     private var lastBuyItem: BuyItem = .picklsss
 
     /// `item` nil opens the page again for whatever was asked last.
     func openBuyPage(_ item: BuyItem? = nil) async {
         guard !makingLink else { return }
-        if let item { lastBuyItem = item }
+        if let item { lastBuyItem = item; checkStatus = .idle }
         makingLink = true; linkProblem = nil
         defer { makingLink = false }
         guard var pass = await license.passForShelf() else { openPersonalPage(); return }   // no pass: nothing to trade, the old page it is
@@ -332,9 +330,7 @@ final class PicklsssController: ObservableObject {
         switch outcome {
         case .ready(let url):
             awaitingPurchase = true
-            var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
-            parts?.fragment = lastBuyItem.rawValue
-            openInBrowser(parts?.url ?? url)
+            openInBrowser(lastBuyItem.select(in: url))
         case .revoked(let message):
             license.passRejected(message)
         case .busy(let message):
@@ -352,31 +348,41 @@ final class PicklsssController: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
-    /// The Picklsss page or the Extras page came on screen. If the pass lacks the extra, ask for a fresh pass in the background (a purchase
-    /// may have been made somewhere else), at most once every 10 minutes. Never blocks anything; the page redraws if the extra turns up.
-    func refreshPassIfMissing() {
-        guard !license.skipped, license.currentPass != nil, passGate.allow(now: Date(), hasExtra: hasExtra) else { return }
+    /// Extras refreshes both the device count and entitlements. The shelf refreshes while the extra is missing.
+    func refreshPagePass(forExtras: Bool = false) {
+        guard !license.skipped, !license.busy, license.currentPass != nil,
+              passGate.allow(now: Date(), hasExtra: hasExtra, forExtras: forExtras) else { return }
         Task {
-            let had = hasExtra
-            let has = await license.checkNow()
-            if has && !had { awaitingPurchase = false; linkProblem = nil; objectWillChange.send() }
+            let upgrade = awaitingPurchase && lastBuyItem == .upgrade
+            let had = hasPurchase(upgrade: upgrade)
+            await license.checkNow()
+            if hasPurchase(upgrade: upgrade) && !had { awaitingPurchase = false; linkProblem = nil }
         }
     }
 
     /// "Check now", and what the app does when it comes to the front after the person went to pay.
     func checkNow() async {
-        guard checkStatus != .checking else { return }
+        guard checkStatus != .checking, !license.busy else { return }
         checkStatus = .checking
-        let had = hasExtra
-        let has = await license.checkNow()
+        let upgrade = (awaitingPurchase && lastBuyItem == .upgrade) || (license.deviceUsage?.tier == .single && hasExtra)
+        let had = hasPurchase(upgrade: upgrade)
+        await license.checkNow()
         lastCheck = Date()
-        if has { awaitingPurchase = false; checkStatus = had ? .idle : .found } else { checkStatus = .notYet }
-        objectWillChange.send()
+        if hasPurchase(upgrade: upgrade) {
+            awaitingPurchase = false
+            linkProblem = nil
+            checkStatus = had ? .idle : .found
+        } else {
+            checkStatus = .notYet
+        }
     }
+
+    private func hasPurchase(upgrade: Bool) -> Bool { upgrade ? license.deviceUsage?.tier == .combo : hasExtra }
 
     private func cameToFront() {
         noteActive()
-        guard awaitingPurchase, !hasExtra, Date().timeIntervalSince(lastCheck) > 5 else { return }
+        guard awaitingPurchase, lastBuyItem == .upgrade || !hasExtra,
+              Date().timeIntervalSince(lastCheck) > 5 else { return }
         Task { await checkNow() }
     }
 

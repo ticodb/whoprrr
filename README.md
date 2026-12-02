@@ -45,7 +45,7 @@ Each feature is a module you can switch off on the Features page. A switched-off
 
 ## Get it
 
-The source code is free under the MIT licence: read it, change it, [build it yourself](#build-from-source). Note that the app asks for a key on first launch, including one built with `scripts/build-app.sh`; only debug builds (`swift build`) skip the key check, for development. The ready build, its updates and help cost **$5, once**, at [whoprrr.app](https://whoprrr.app) (beta price). You get a key and a personal downloads page there.
+The source code is free under the MIT licence. You can read it, change it and [build it yourself](#build-from-source). The app asks for a key on first launch, including one built with `scripts/build-app.sh`. Debug builds can skip the key check for development. A single device costs **$10 once**. **The Combo costs $21 once** for up to five Macs and TVs in any mix, including Picklsss (setups other people shared). Both include updates, help, a key and a personal downloads page. [whoprrr.app](https://whoprrr.app)
 
 ## Install
 

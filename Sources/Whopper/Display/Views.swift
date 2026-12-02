@@ -81,7 +81,7 @@ struct Scroller<Content: View>: View {
     let content: () -> Content
     init(@ViewBuilder _ content: @escaping () -> Content) { self.content = content }
     var body: some View {
-        if ProcessInfo.processInfo.environment["SDC_SNAPSHOT"] != nil { content() }
+        if rendersSnapshot { content() }
         else { ScrollView { content() }.frame(height: 420) }
     }
 }

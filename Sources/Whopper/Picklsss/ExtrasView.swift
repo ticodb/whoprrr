@@ -10,57 +10,45 @@ struct ExtrasView: View {
     @State private var enteringKey = false
 
     private var pass: LicensePass? { license.currentPass }
+    private var order: ExtrasOrder { ExtrasOrder(deviceUsage: license.deviceUsage, pass: pass) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHeader("Extras", symbol: "plus.rectangle.on.rectangle", subtitle: "Your order and what can be added to it")
-            if !license.hasPicklsss { alreadyPaid }
-            if c.awaitingPurchase && !license.hasPicklsss { waiting }
+            if order.canUpgrade || (order.deviceUsage == nil && !order.hasPicklsss) { alreadyPaid }
+            if c.awaitingPurchase && (order.canUpgrade || !order.hasPicklsss) { waiting }
             BuyLinkProblem()
             if c.checkStatus == .found {
-                HStack(spacing: 8) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green); Text("Found your order. Picklsss (setups other people shared) is on.").font(Brand.subheadline); Spacer(minLength: 0) }
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                    Text(order.deviceUsage?.tier == .combo ? "Your key now covers up to 5 devices and includes shared setups." : "Found your order. Picklsss (setups other people shared) is on your key.")
+                        .font(Brand.subheadline)
+                    Spacer(minLength: 0)
+                }
                     .padding(12).background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+            if order.deviceUsage != nil { devices }
             SectionLabel("Yours")
             GroupedCard(items: owned, id: \.0) { item in
                 GroupedRow(title: item.0, detail: item.1) {
                     StatusChip(text: "Yours", tone: .good).fixedSize()
                 }
             }
-            if !addable.isEmpty {
+            if !order.offers.isEmpty {
                 SectionLabel("Add to your order").padding(.top, 4)
-                GroupedCard(items: addable, id: \.title) { item in
-                    GroupedRow(title: item.title, detail: item.detail) {
-                        if item.available {
-                            Button("Add") { Task { await c.openBuyPage(item.item) } }
-                                .buttonStyle(.brandOutlined).accessibilityLabel("Add \(item.title)")
+                GroupedCard(items: order.offers, id: \.title) { offer in
+                    GroupedRow(title: offer.title, detail: offer.detail) {
+                        if let item = offer.item {
+                            Button(offer.button) { Task { await c.openBuyPage(item) } }
+                                .buttonStyle(.brandOutlined).disabled(c.makingLink || license.busy)
+                                .accessibilityLabel(offer.button == "Add" ? "Add \(offer.title)" : offer.button)
                         } else {
                             StatusChip(text: "Not yet", tone: .neutral).fixedSize()
                         }
                     }
                 }
             }
-            SectionLabel("Devices").padding(.top, 4)
-            BrandCard {
-                GroupedRow(title: "This Mac", detail: deviceLine) {
-                    if pass?.mac == true {
-                        StatusChip(text: "Connected", tone: .good).fixedSize()
-                    }
-                }
-                if pass?.tv == true {
-                    Divider()
-                    GroupedRow(title: "Whoprrr TV", detail: "") {
-                        Button("Connect") { Shared.presentSheet { AddTVView() } }
-                            .buttonStyle(.brand).accessibilityLabel("Connect Whoprrr TV")
-                    }
-                }
-                Divider()
-                HStack(spacing: 8) {
-                    Button("Manage devices") { c.openPersonalPage() }.buttonStyle(.brandQuiet)
-                    Button("I have a key") { enteringKey.toggle() }.buttonStyle(.brandQuiet)
-                }
-                if enteringKey { keyEntry }
-            }
+            if order.deviceUsage == nil { devices }
             SectionLabel("Count what you keep").padding(.top, 4)
             BrandCard {
                 Toggle(isOn: Binding(get: { c.countChoice == .yes }, set: { c.setCount($0 ? .yes : .no) })) {
@@ -73,37 +61,56 @@ struct ExtrasView: View {
             }
         }
         .task { await c.refreshMine() }
-        .onAppear { c.refreshPassIfMissing() }
+        .onAppear { c.refreshPagePass(forExtras: true) }
     }
 
     // MARK: What is owned, what can be added
 
     private var owned: [(String, String)] {
         var out: [(String, String)] = []
-        let place = license.stored.slot.flatMap { s in license.stored.of.map { "This Mac is Mac \(s) of \($0)" } }
-        if pass?.mac == true && pass?.tv == true { out.append(("The Combo", "Whoprrr for Mac and Whoprrr TV together" + (place.map { " · \($0)" } ?? ""))) }
+        let place = license.legacyMacPlace.map { "This Mac is \($0)" }
+        if order.deviceUsage?.tier == .combo { out.append(("The Combo", ExtrasOrder.comboDetail)) }
+        else if order.deviceUsage?.tier == .single { out.append(("Single device", "Whoprrr for Mac")) }
+        else if pass?.mac == true && pass?.tv == true { out.append(("The Combo", "Whoprrr for Mac and Whoprrr TV together" + (place.map { " · \($0)" } ?? ""))) }
         else if pass?.mac == true { out.append(("Whoprrr for Mac", place ?? "Activated on this Mac")) }
         else if license.skipped { out.append(("Development build", "The key check is skipped")) }
         out.append(("Free refills", "Every update, at no cost"))
-        if license.hasPicklsss { out.append(("Picklsss", "Setups other people shared, fitted to your gear")) }
+        if let detail = order.picklsssOwnedDetail { out.append(("Picklsss", detail)) }
         return out
     }
 
-    private struct Add { var title: String; var detail: String; var available: Bool; var item: PicklsssController.BuyItem? = nil }
-    private var addable: [Add] {
-        var out: [Add] = []
-        // You already paid for the Mac app, so the TV app costs the difference to the Combo price.
-        if pass?.tv != true && pass?.mac == true {
-            out.append(Add(title: "Make it a combo", detail: "Add Whoprrr TV · $2, the difference to the Combo price", available: true, item: .combo))
+    @ViewBuilder private var devices: some View {
+        SectionLabel("Devices").padding(.top, 4)
+        BrandCard {
+            GroupedRow(title: "This Mac", detail: deviceLine) {
+                if pass?.mac == true {
+                    StatusChip(text: "Connected", tone: .good).fixedSize()
+                }
+            }
+            if let message = order.fullMessage {
+                Text(message).font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if pass?.tv == true {
+                Divider()
+                GroupedRow(title: "Whoprrr TV", detail: "") {
+                    Button("Connect") { Shared.presentSheet { AddTVView() } }
+                        .buttonStyle(.brand).accessibilityLabel("Connect Whoprrr TV")
+                }
+            }
+            Divider()
+            HStack(spacing: 8) {
+                Button("Manage devices") { c.openPersonalPage(forPurchase: false) }.buttonStyle(.brandQuiet)
+                Button("I have a key") { enteringKey.toggle() }.buttonStyle(.brandQuiet)
+            }
+            if enteringKey { keyEntry }
         }
-        out.append(Add(title: "Frrries", detail: "4 more devices, Macs or TVs in any mix · $4", available: true, item: .frrries))
-        if !license.hasPicklsss { out.append(Add(title: "Picklsss", detail: "Setups other people shared, fitted to your gear · $4, paid once · free if a picklsss you share is accepted", available: true, item: .picklsss)) }
-        out.append(Add(title: "Cookboook", detail: "Later: a curated edition, vetted setups matched to your gear automatically. Free if you bought Picklsss (setups other people shared) before it arrives.", available: false))
-        return out
     }
 
     private var deviceLine: String {
-        if let s = license.stored.slot, let o = license.stored.of { return "This Mac is Mac \(s) of \(o) on your order. Removing a device you no longer use frees its place at once; that is done on your page in the browser." }
+        if let count = order.deviceLine {
+            return [count, Host.current().localizedName].compactMap { $0 }.joined(separator: " · ")
+        }
+        if let place = license.legacyMacPlace { return "This Mac is \(place) on your order. Removing a device you no longer use frees its place at once; that is done on your page in the browser." }
         return license.skipped ? "Development build: no key is used." : "Your order allows up to 3 devices. Removing one you no longer use is done on your page in the browser."
     }
 
@@ -112,7 +119,7 @@ struct ExtrasView: View {
     private var waiting: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Finish in your browser").font(Brand.display(15, .semibold))
-            Text("whoprrr.app opened in your browser. Pay there; this window updates by itself when you come back.").font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
+            Text("whoprrr.app opened in your browser. Pay there, and Whoprrr checks your order when you come back.").font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button("Open it again") { Task { await c.openBuyPage() } }.buttonStyle(.brandQuiet).disabled(c.makingLink)
                 Button("Cancel") { c.stopWaiting() }.buttonStyle(.brandPlain)

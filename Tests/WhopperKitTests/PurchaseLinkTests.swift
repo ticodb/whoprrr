@@ -55,6 +55,22 @@ final class PurchaseLinkTests: XCTestCase {
         XCTAssertEqual(LicenseReplies.link(status: 200, body: j(#"{"url":"http://localhost:3000/add/Zk3rQ0v2c1m9T5xLw8sNfH4yBd7aPeUj"}"#), server: local), .ready(URL(string: "http://localhost:3000/add/Zk3rQ0v2c1m9T5xLw8sNfH4yBd7aPeUj")!))
     }
 
+    func testTheOneTimePageSelectsTheRequestedOffer() {
+        let url = server.appendingPathComponent("add/fixture")
+        XCTAssertEqual(BuyItem.upgrade.select(in: url).absoluteString, url.absoluteString + "?offer=upgrade")
+        XCTAssertEqual(BuyItem.picklsss.select(in: url).fragment, "picklsss")
+        XCTAssertEqual(BuyItem.combo.select(in: url).fragment, "combo")
+        XCTAssertEqual(BuyItem.frrries.select(in: url).fragment, "frrries")
+    }
+
+    func testExtrasRefreshesForOwnersWithSharedSetupsToo() {
+        var gate = PassRefreshGate()
+        let now = Date()
+        XCTAssertTrue(gate.allow(now: now, hasExtra: true, forExtras: true))
+        XCTAssertFalse(gate.allow(now: now, hasExtra: true, forExtras: true))
+        XCTAssertTrue(gate.allow(now: now.addingTimeInterval(600), hasExtra: true, forExtras: true))
+    }
+
     func testTheRefreshGateAllowsOnceEveryTenMinutesAndNeverWithTheExtra() {
         var gate = PassRefreshGate()
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)

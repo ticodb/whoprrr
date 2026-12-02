@@ -30,7 +30,7 @@ macOS ties permission grants (Accessibility, Input Monitoring…) to an app's co
 | `WHOPPER_TEST_PLUGINS=1 swift test --filter PluginSweep` | Opt-in sweep over every installed effect plugin |
 | `SDC_FAKE=1` | Fake display transport (no hardware writes) |
 | `WHOPPER_NO_START=1` | Start the UI without starting any background feature |
-| `SDC_DEBUG_WINDOW=1` (`WHOPPER_VIEW=quick`, `WHOPPER_PAGE=remap`) | Show a view in a normal window, for screenshots and debugging |
+| `SDC_DEBUG_WINDOW=1` (`WHOPPER_VIEW=quick`, `WHOPPER_PAGE=remap`) | In a debug build, show a view in a normal window, for screenshots and debugging |
 | `WHOPPER_RENDER_ICON=<dir>` | Render the app icon set and logo PNGs from the SwiftUI artwork |
 | `scripts/screenshots.sh` | Regenerate `docs/screenshots/` from sample data (`WHOPPER_DEMO=1` + a temporary `WHOPPER_DATA_DIR`; never touches real settings) |
 | `WHOPPER_DATA_DIR=<dir>` | Point the app at another settings folder to try things safely |

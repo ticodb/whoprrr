@@ -19,8 +19,8 @@ public enum PicklsssLock {
     public enum Decision: Equatable, Sendable { case free, locked }
 
     /// What the lock card says, and the words around it. Plain, because errors and key screens use plain words only.
-    public static let price = "$4, paid once"
-    public static let freeIfAccepted = "free if a picklsss you share is accepted"
+    public static func price(tier: LicenseDeviceUsage.Tier?) -> String { tier == nil ? "$4" : "$5" }
+    public static var coverage: String { "Free if a setup you share is accepted." }
 
     public static func decision(_ action: Action, pass: LicensePass?) -> Decision {
         switch action {

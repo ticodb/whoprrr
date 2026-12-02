@@ -298,13 +298,19 @@ struct AutoScroll<Content: View>: View {
     var maxHeight: CGFloat
     @ViewBuilder var content: () -> Content
     var body: some View {
-        if snapshotMode { content() } else {
+        if rendersSnapshot { content() } else {
             ScrollView(.vertical, showsIndicators: false) { content() }.frame(maxHeight: maxHeight)
         }
     }
 }
 
-private let snapshotMode = ProcessInfo.processInfo.environment["SDC_SNAPSHOT"] != nil
+let rendersSnapshot: Bool = {
+    #if DEBUG
+    return ProcessInfo.processInfo.environment["SDC_SNAPSHOT"] != nil
+    #else
+    return false
+    #endif
+}()
 
 /// A tooltip drawn by SwiftUI. The system `.help` tooltip often never appears in a menu-bar panel (it is not the key
 /// window), so controls there use this instead. It shows after a short hover and sits above the view.

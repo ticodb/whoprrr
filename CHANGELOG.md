@@ -4,6 +4,8 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+- Extras shows how many devices are using your key. Single-device orders can add shared setups for $5 or upgrade to The Combo (up to five Macs and TVs in any mix, with shared setups). Whoprrr shows the upgrade price on your order page after crediting what you paid. Beta orders keep their original offers.
+
 ## 0.9.0 beta 18: one look across the app
 
 ### Settings search

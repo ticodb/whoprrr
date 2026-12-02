@@ -4,7 +4,9 @@ Requires macOS 14.2 or newer. Display control needs an Apple Silicon Mac.
 
 ## 1. Get it
 
-The source is free under the MIT licence, and you can [build it yourself](building.md). The ready build, its updates and help cost $5 once at [whoprrr.app](https://whoprrr.app) (beta price). Download the zip from your personal downloads page there, double-click it to unpack it and drag **Whoprrr** to **Applications**. The install page shows the file's SHA-256 when one is published, so you can check it:
+The source is free under the MIT licence, and you can [build it yourself](building.md). A single device costs $10 once. The Combo costs $21 once for up to five Macs and TVs in any mix, including Picklsss (setups other people shared). Both include the ready build, updates and help. [whoprrr.app](https://whoprrr.app)
+
+Download the zip from your personal downloads page, double-click it to unpack it and drag **Whoprrr** to **Applications**. The install page shows the file's SHA-256 when one is published, so you can check it:
 
 ```sh
 shasum -a 256 Whoprrr-<version>.zip

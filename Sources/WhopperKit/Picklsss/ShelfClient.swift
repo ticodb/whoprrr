@@ -253,7 +253,7 @@ public enum ShelfErrors {
         case (400, _): return .badRequest(say("This could not be sent. Update Whoprrr and try again."))
         case (401, _): return .passExpired(say("This Mac’s activation needs to be refreshed. Try again in a moment."))
         case (403, "revoked"): return .revoked(say("This Mac is no longer activated on that key. Enter your key to activate it again."))
-        case (403, "needs_extra"): return .needsExtra(say("Taking a shared setup needs the shared-setups extra: $4, paid once, and free if a setup you share is accepted."))
+        case (403, "needs_extra"): return .needsExtra(say("Taking a shared setup needs the shared setups add-on. It is free if a setup you share is accepted."))
         case (403, "needs_take"): return .needsTake(say("Take this shared setup first."))
         case (403, "sharing_closed"): return .sharingClosed(say("Sharing setups is closed for this key. Everything else in Whoprrr keeps working."))
         case (404, "unknown_take"): return .unknownTake(say("That take is not known."))

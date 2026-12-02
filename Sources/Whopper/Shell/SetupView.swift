@@ -30,8 +30,6 @@ struct SetupView: View {
         }
     }
 
-    private var rendersSnapshot: Bool { ProcessInfo.processInfo.environment["SDC_SNAPSHOT"] != nil }
-
     private var setupContent: some View {
         VStack(alignment: .leading, spacing: 16) {
             HandoverNotice()
@@ -94,7 +92,7 @@ struct SetupView: View {
                 Button("Scan again") { Task { await setup.scanGear() } }.buttonStyle(.brandPlain).disabled(setup.working)
             }
         } else {
-            let place = license.stored.slot.flatMap { slot in license.stored.of.map { "Mac \(slot) of \($0) on your key" } }
+            let place = license.deviceCountLine.map { "\($0) on your key" }
             PanelHeader("This Mac is activated", symbol: "checkmark.seal", subtitle: place)
             BrandCard {
                 Text("Whoprrr looks at the screens, keyboard, mouse, microphone and speakers connected to this Mac, then proposes one setup you can review.")

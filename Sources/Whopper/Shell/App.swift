@@ -275,7 +275,9 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    #if DEBUG
     private var debugWindow: NSWindow?
+    #endif
     private var backupRecoveryFailed = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
@@ -337,15 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG
         // Debug only: open a file at launch, as if it had been double-clicked (scripts cannot drive Finder).
         if let f = ProcessInfo.processInfo.environment["WHOPRRR_OPEN_FILE"] { DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { PicklsssController.shared.openFile(URL(fileURLWithPath: f)) } }
-        #endif
-        #if DEBUG
         DebugDriver.startIfRequested()
-        #endif
-        if ProcessInfo.processInfo.environment["SDC_DEBUG_WINDOW"] != "1" {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                if SetupController.shared.showsSetup { Shared.showWindow() }
-            }
-        }
         // Development aid: SDC_DEBUG_WINDOW=1 shows a view in a normal window (WHOPPER_VIEW=quick for the menu-bar panel).
         if ProcessInfo.processInfo.environment["SDC_DEBUG_WINDOW"] == "1" {
             let quick = ProcessInfo.processInfo.environment["WHOPPER_VIEW"] == "quick"
@@ -375,6 +369,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     NSApp.terminate(nil)
                 }
             }
+            return
+        }
+        #endif
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            if SetupController.shared.showsSetup { Shared.showWindow() }
         }
     }
 }

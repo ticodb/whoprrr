@@ -104,4 +104,20 @@ final class LicenseTests: XCTestCase {
         }
         XCTAssertEqual(LicenseReplies.renew(status: nil, body: nil), .tryLater)
     }
+
+    func testActivationAndRenewalReadSharedUsage() {
+        let body = j(#"{"pass":"a.b","slot":1,"of":3,"deviceUsage":{"tier":"combo","used":4,"limit":5}}"#)
+        let usage = LicenseDeviceUsage(tier: .combo, used: 4, limit: 5)
+        XCTAssertEqual(LicenseReplies.activate(status: 200, body: body), .activated(pass: "a.b", slot: 1, of: 3, deviceUsage: usage))
+        XCTAssertEqual(LicenseReplies.renew(status: 200, body: body), .renewed(pass: "a.b", deviceUsage: usage))
+    }
+
+    func testBadSharedUsageDoesNotInvalidateThePass() {
+        for usage in ["null", "[]", #"{"tier":"unknown","used":1,"limit":5}"#, #"{"tier":"single","used":2,"limit":1}"#,
+                      #"{"tier":"combo","used":"2","limit":5}"#, #"{"tier":"combo","used":0,"limit":5}"#] {
+            let body = j(#"{"pass":"a.b","slot":1,"of":3,"deviceUsage":\#(usage)}"#)
+            XCTAssertEqual(LicenseReplies.activate(status: 200, body: body), .activated(pass: "a.b", slot: 1, of: 3))
+            XCTAssertEqual(LicenseReplies.renew(status: 200, body: body), .renewed(pass: "a.b"))
+        }
+    }
 }

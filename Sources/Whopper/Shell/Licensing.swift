@@ -15,6 +15,7 @@ final class LicenseController: ObservableObject {
         /// "Mac 2 of 3", as the server said at activation.
         var slot: Int?
         var of: Int?
+        var deviceUsage: LicenseDeviceUsage?
     }
 
     @Published private(set) var state: LicenseState = .needsKey(message: nil)
@@ -46,6 +47,10 @@ final class LicenseController: ObservableObject {
     /// Whether the pass says the buyer has the shared-setups extra. The server has the last word on a take.
     var hasPicklsss: Bool { PicklsssLock.hasExtra(currentPass) }
 
+    var deviceUsage: LicenseDeviceUsage? { currentPass == nil ? nil : stored.deviceUsage }
+    var legacyMacPlace: String? { stored.slot.flatMap { slot in stored.of.map { "Mac \(slot) of \($0)" } } }
+    var deviceCountLine: String? { deviceUsage?.countLine ?? legacyMacPlace }
+
     /// The pass text for a shelf call: nil without one (nothing to send), after refreshing one that has run out.
     func passForShelf() async -> String? {
         guard !skipped, stored.pass != nil else { return nil }
@@ -57,15 +62,13 @@ final class LicenseController: ObservableObject {
     /// The same handling as a refused renewal: drop the pass and say why in the server's words.
     func passRejected(_ message: String) {
         guard !skipped, stored.pass != nil else { return }
-        save { $0.pass = nil; $0.slot = nil; $0.of = nil }
+        save { $0 = Stored() }
         state = .needsKey(message: message)
     }
 
-    /// "Check now": asks the server for a fresh pass at once. Returns whether the shared-setups extra is on afterwards.
-    @discardableResult
-    func checkNow() async -> Bool {
+    /// "Check now": asks the server for a fresh pass at once.
+    func checkNow() async {
         await renewIfDue(force: true)
-        return hasPicklsss
     }
 
     private init() {
@@ -166,13 +169,13 @@ final class LicenseController: ObservableObject {
                                    "model": Self.sysctl("hw.model"), "appVersion": AppInfo.version]
         let (status, data) = await post("api/activate", body)
         switch LicenseReplies.activate(status: status, body: data) {
-        case .activated(let pass, let slot, let of):
+        case .activated(let pass, let slot, let of, let usage):
             // Trust nothing the check does not confirm: the pass must verify here before it counts.
             guard let publicKey, case .valid(let p) = PassVerifier.check(pass, deviceId: deviceId, publicKeyRaw: publicKey) else {
                 notice = "The server answered, but its pass does not match this Mac. Try again, and write to hello@whoprrr.app if it keeps happening."
                 return
             }
-            save { $0.pass = pass; $0.slot = slot; $0.of = of; $0.lastRenewAttempt = nil }
+            save { $0 = Stored(pass: pass, slot: slot, of: of, deviceUsage: usage) }
             state = .licensed(p)
         case .refused(let code, let message):
             notice = message
@@ -198,7 +201,7 @@ final class LicenseController: ObservableObject {
             // Expired: try on every check, but not more than once a minute.
             if !force, let last = stored.lastRenewAttempt, now.timeIntervalSince(last) < 60 { return }
         case .needsKey(let message):
-            if stored.pass != nil { save { $0.pass = nil } }
+            save { $0 = Stored() }
             state = .needsKey(message: message)
             return
         }
@@ -207,12 +210,12 @@ final class LicenseController: ObservableObject {
         save { $0.lastRenewAttempt = now }
         let (status, data) = await post("api/pass/renew", ["pass": pass])
         switch LicenseReplies.renew(status: status, body: data) {
-        case .renewed(let fresh):
+        case .renewed(let fresh, let usage):
             guard let publicKey, case .valid(let p) = PassVerifier.check(fresh, deviceId: deviceId, publicKeyRaw: publicKey) else { return }   // keep the old one
-            save { $0.pass = fresh }
+            save { $0.pass = fresh; $0.deviceUsage = usage }
             state = .licensed(p); notice = nil
         case .revoked(let message):
-            save { $0.pass = nil; $0.slot = nil; $0.of = nil }
+            save { $0 = Stored() }
             state = .needsKey(message: message)
         case .tryLater:
             break       // network trouble never costs anyone their pass

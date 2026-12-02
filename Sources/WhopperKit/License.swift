@@ -88,8 +88,20 @@ public enum DeviceID {
 
 // MARK: Server answers
 
+/// The shared device pool on a Single or Combo key. Beta keys have no shared usage.
+public struct LicenseDeviceUsage: Codable, Equatable, Sendable {
+    public enum Tier: String, Codable, Sendable { case single, combo }
+
+    public let tier: Tier
+    public let used: Int
+    public let limit: Int
+
+    public var countLine: String { "\(used) of \(limit) devices used" }
+    public var isFull: Bool { used == limit }
+}
+
 public enum ActivateOutcome: Equatable, Sendable {
-    case activated(pass: String, slot: Int?, of: Int?)
+    case activated(pass: String, slot: Int?, of: Int?, deviceUsage: LicenseDeviceUsage? = nil)
     /// The server said no. `code` is its error code (invalid_key, not_owned, disabled, full, rate_limited, bad_request);
     /// `message` is written for the person and shown as it is.
     case refused(code: String, message: String)
@@ -98,7 +110,7 @@ public enum ActivateOutcome: Equatable, Sendable {
 }
 
 public enum RenewOutcome: Equatable, Sendable {
-    case renewed(pass: String)
+    case renewed(pass: String, deviceUsage: LicenseDeviceUsage? = nil)
     /// This Mac is no longer allowed: removed from the key, the key was switched off, or the pass is too old. Drop the pass.
     case revoked(message: String)
     /// Keep the current pass and try again at the next check.
@@ -108,6 +120,15 @@ public enum RenewOutcome: Equatable, Sendable {
 public enum LicenseReplies {
     struct Body: Decodable { var pass: String?; var slot: Int?; var of: Int?; var url: String?; var error: String?; var message: String? }
     static func parse(_ data: Data?) -> Body? { data.flatMap { try? JSONDecoder().decode(Body.self, from: $0) } }
+
+    /// Treat missing, unknown or malformed usage as beta without losing an otherwise valid pass.
+    private static func deviceUsage(_ data: Data?) -> LicenseDeviceUsage? {
+        struct UsageReply: Decodable { let deviceUsage: LicenseDeviceUsage? }
+        guard let data, let usage = (try? JSONDecoder().decode(UsageReply.self, from: data))?.deviceUsage,
+              usage.used > 0, usage.used <= usage.limit,
+              usage.limit == (usage.tier == .single ? 1 : 5) else { return nil }
+        return usage
+    }
 
     /// Fallback wording when the server sent a code without a message. Plain words: these are key screens.
     public static func fallback(_ code: String) -> String {
@@ -126,7 +147,9 @@ public enum LicenseReplies {
     public static func activate(status: Int?, body: Data?) -> ActivateOutcome {
         guard let status else { return .tryLater }
         let b = parse(body)
-        if status == 200, let pass = b?.pass, !pass.isEmpty { return .activated(pass: pass, slot: b?.slot, of: b?.of) }
+        if status == 200, let pass = b?.pass, !pass.isEmpty {
+            return .activated(pass: pass, slot: b?.slot, of: b?.of, deviceUsage: deviceUsage(body))
+        }
         if status == 410 {
             let code = "code_expired"
             let message = b?.message.flatMap { $0.isEmpty ? nil : $0 } ?? fallback(code)
@@ -139,7 +162,7 @@ public enum LicenseReplies {
     public static func renew(status: Int?, body: Data?) -> RenewOutcome {
         guard let status else { return .tryLater }
         let b = parse(body)
-        if status == 200, let pass = b?.pass, !pass.isEmpty { return .renewed(pass: pass) }
+        if status == 200, let pass = b?.pass, !pass.isEmpty { return .renewed(pass: pass, deviceUsage: deviceUsage(body)) }
         if (status == 403 && b?.error == "revoked") || (status == 400 && b?.error == "invalid_pass") {
             return .revoked(message: (b?.message).flatMap { $0.isEmpty ? nil : $0 } ?? "This Mac is no longer activated on that key. Enter your key to activate it again.")
         }

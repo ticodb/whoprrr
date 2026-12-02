@@ -25,6 +25,24 @@ public enum PurchaseWords {
     public static let notYet = "Not on your key yet. If you just paid, give it a moment."
 }
 
+/// Selects an offer on the one-time purchase page.
+public enum BuyItem: String, Sendable {
+    case combo, frrries, picklsss, upgrade
+
+    public func select(in url: URL) -> URL {
+        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        if self == .upgrade {
+            var query = parts.queryItems?.filter { $0.name != "offer" } ?? []
+            query.append(URLQueryItem(name: "offer", value: "upgrade"))
+            parts.queryItems = query
+            parts.fragment = nil
+        } else {
+            parts.fragment = rawValue
+        }
+        return parts.url ?? url
+    }
+}
+
 public extension LicenseReplies {
     /// The answer to `POST /api/pass/link`. `server` is the site the app talks to: a link to anywhere else is never opened.
     static func link(status: Int?, body: Data?, server: URL) -> PurchaseLinkOutcome {
@@ -63,16 +81,15 @@ public struct PurchaseLinkClient: Sendable {
     }
 }
 
-/// When the app may ask for a fresh pass because the Picklsss or Extras page is open and the pass lacks the extra: at most once every
-/// 10 minutes, remembered in memory only (a relaunch starts again), and never when the extra is already there.
+/// The Extras page refreshes shared usage and entitlements. The shelf only refreshes while the extra is missing.
 public struct PassRefreshGate: Sendable {
     public static let interval: TimeInterval = 10 * 60
     private var last: Date?
     public init() {}
 
     /// True when a refresh may start now; it then counts as started.
-    public mutating func allow(now: Date, hasExtra: Bool) -> Bool {
-        guard !hasExtra else { return false }
+    public mutating func allow(now: Date, hasExtra: Bool, forExtras: Bool = false) -> Bool {
+        guard forExtras || !hasExtra else { return false }
         if let last, now.timeIntervalSince(last) < Self.interval { return false }
         last = now
         return true

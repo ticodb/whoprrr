@@ -21,7 +21,7 @@ struct PicklsssView: View {
                 if c.route == .mine { MineView() } else { shelf }
             }
         }
-        .onAppear { c.refreshPassIfMissing() }
+        .onAppear { c.refreshPagePass() }
         .task {
             c.refreshGear()
             await c.refreshNotices()

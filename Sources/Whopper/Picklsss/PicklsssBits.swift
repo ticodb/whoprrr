@@ -36,6 +36,9 @@ struct LockCard: View {
     @State private var key = ""
     @State private var enteringKey = false
 
+    private var tier: LicenseDeviceUsage.Tier? { license.deviceUsage?.tier }
+    private var price: String { PicklsssLock.price(tier: tier) }
+
     var body: some View {
         Group {
             if license.hasPicklsss { unlocked } else { locked }
@@ -56,10 +59,15 @@ struct LockCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Picklsss: setups other people shared").font(Brand.display(15, .semibold))
             Text("\(headline) is part of the extra. \(detail)").font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
-            Text("$4, paid once, for this Mac and your others. Free if a picklsss you share is accepted. Browsing stays free.")
+            Text(tier == .single
+                 ? "\(price), paid once, for every device on your key. \(PicklsssLock.coverage) Browsing stays free."
+                 : "\(price), paid once, for this Mac and your others. Free if a picklsss you share is accepted. Browsing stays free.")
                 .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if tier == .single {
+                Text(ExtrasOrder.comboDetail).font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if c.awaitingPurchase {
-                Text("whoprrr.app opened in your browser. Pay there; this window updates by itself when you come back.")
+                Text("whoprrr.app opened in your browser. Pay there, and Whoprrr checks your order when you come back.")
                     .font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
             }
             BuyLinkProblem()
@@ -76,7 +84,14 @@ struct LockCard: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        Button(c.awaitingPurchase ? "Open it again" : "Get Picklsss · $4") { Task { await c.openBuyPage(c.awaitingPurchase ? nil : .picklsss) } }.buttonStyle(.brand).disabled(c.makingLink)
+        if c.awaitingPurchase {
+            Button("Open it again") { Task { await c.openBuyPage() } }.buttonStyle(.brand).disabled(c.makingLink)
+        } else {
+            Button("Get Picklsss · \(price)") { Task { await c.openBuyPage(.picklsss) } }.buttonStyle(.brand).disabled(c.makingLink || license.busy)
+            if tier == .single {
+                Button(ExtrasOrder.upgradeButton) { Task { await c.openBuyPage(.upgrade) } }.buttonStyle(.brandOutlined).disabled(c.makingLink || license.busy)
+            }
+        }
         Button(c.checkStatus == .checking ? "Checking" : "Check for updates") { Task { await c.checkNow() } }.buttonStyle(.brandQuiet).disabled(c.checkStatus == .checking)
         Button("I have a key") { enteringKey.toggle() }.buttonStyle(.brandQuiet)
     }

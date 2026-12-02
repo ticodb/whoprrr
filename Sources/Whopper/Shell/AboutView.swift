@@ -7,14 +7,14 @@ struct AboutView: View {
     @State private var copied = false
     @State private var diagnostics: String?
     @ObservedObject private var updates = UpdateController.shared
+    @ObservedObject private var license = LicenseController.shared
 
     /// "Activated on this Mac until 25 December 2026 · Mac 2 of 3". Never the key: the app does not keep it.
     private var activationLine: String {
-        let license = LicenseController.shared
         if license.skipped { return "Development build: the key check is skipped." }
         guard case .licensed(let p) = license.state else { return "This Mac is not activated." }
         let until = p.expires.formatted(date: .long, time: .omitted)
-        let place = license.stored.slot.flatMap { s in license.stored.of.map { "  ·  Mac \(s) of \($0)" } } ?? ""
+        let place = license.deviceCountLine.map { "  ·  \($0)" } ?? ""
         return "This Mac is activated. Its pass is good until \(until) and is refreshed by itself\(place)."
     }
 
