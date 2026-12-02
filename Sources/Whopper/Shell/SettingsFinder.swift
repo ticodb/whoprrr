@@ -18,6 +18,8 @@ struct SettingsDestination: Identifiable, Equatable {
     let anchor: String?
 
     static let typingLanguageAnchor = "typingLanguage"
+    static let rulesAnchor = "rules"
+    static let mouseButtonsAnchor = "mouseButtons"
 
     var id: String { audio.map { "audio." + $0.rawValue } ?? anchor.map { page.storageName + "." + $0 } ?? page.storageName }
 
@@ -38,6 +40,7 @@ struct SettingsDestination: Identifiable, Equatable {
         if let audio { nav.audioSection = audio }
         nav.page = page
         if anchor == Self.typingLanguageAnchor { nav.selectedRecipe = activeRecipe ?? Shared.recipes.activeID }
+        else if let anchor { nav.finderAnchor = anchor }
     }
 
     static func current(page: AppPage, audio: AudioSection) -> Self? {
@@ -93,6 +96,12 @@ struct SettingsDestination: Identifiable, Equatable {
               "Pick a layout or set a keyboard shortcut. Review any shortcut conflict before replacing it."),
         .init("Keys and mouse", "keyboard", .feature(.remap), .mac, "remap rule mouse keyboard overlap",
               "Choose where each rule applies and what starts it. If two rules overlap, review the app and trigger on each."),
+        .init("Rules", "keyboard", .feature(.remap), .mac, "remap rule mouse keyboard overlap",
+              "Choose where each rule applies and what starts it. If two rules overlap, review the app and trigger on each.",
+              anchor: rulesAnchor),
+        .init("Mouse and Logitech buttons", "computermouse", .feature(.remap), .mac, "mouse buttons remap assign",
+              "Whoprrr only takes over buttons that have a rule.",
+              anchor: mouseButtonsAnchor),
         .init("Clipboard", "doc.on.clipboard", .feature(.clipboard), .mac, "missing disappeared history snippet paste recipe",
               "Clipboard stays visible when a recipe turns it off. Turn it on to use your kept history and snippets."),
         .init("Features", "square.grid.2x2", .features, .app, "toggle enable turn off recipe hidden",

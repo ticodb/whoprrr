@@ -82,7 +82,14 @@ struct MainWindowView: View {
                         .frame(maxWidth: inDrawer ? .infinity : 680, alignment: .topLeading)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
-                    .onChange(of: destination?.id) { _, _ in reader.scrollTo("page-top", anchor: .top) }
+                    .onChange(of: destination?.id) { _, _ in
+                        if nav.finderAnchor == nil { reader.scrollTo("page-top", anchor: .top) }
+                    }
+                    .onChange(of: nav.finderAnchor) { _, anchor in
+                        guard !inDrawer, let anchor else { return }
+                        reader.scrollTo(anchor, anchor: .top)
+                        nav.finderAnchor = nil
+                    }
                 }
                 .overlay(alignment: .top) {
                     if let milestone = picklsss.milestone {
@@ -157,12 +164,21 @@ struct MainWindowView: View {
                 nav.showsSettingsFinder = true
             } label: {
                 HStack(spacing: 8) {
-                    Label("Search settings", systemImage: "magnifyingglass")
+                    Label("Search settings", systemImage: "magnifyingglass").font(Brand.subheadline)
                     Spacer()
                     Text("⌘K").font(Brand.caption.monospaced()).accessibilityHidden(true)
-                }.frame(width: 205)
+                }
+                .foregroundStyle(.secondary)
+                .frame(width: 205)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(finderButtonFocused ? Brand.accentText : Color.primary.opacity(0.16),
+                                  lineWidth: finderButtonFocused ? 2 : 1))
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.brandOutlined)
+            .buttonStyle(.plain)
+            .focusable()
             .focused($finderButtonFocused)
             .accessibilityInputLabels(["Search settings"])
             .help("Search settings (⌘K)")

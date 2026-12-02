@@ -45,7 +45,7 @@ struct InputPanel: View {
                     }
                 }.buttonStyle(.brandOutlined)
                 Button("Add rule") { edit(Rule(trigger: .key(0), tap: .chord(Chord(0)))) }.buttonStyle(.brand)
-            }
+            }.id(SettingsDestination.rulesAnchor)
             if c.settings.rules.isEmpty {
                 BrandCard {
                     Text("No rules yet.").font(Brand.display(15, .semibold))
@@ -53,7 +53,7 @@ struct InputPanel: View {
                         .font(Brand.caption).foregroundStyle(.secondary)
                 }
             }
-            deviceRules
+            deviceRules.id(SettingsDestination.mouseButtonsAnchor)
             if !c.settings.hidMappings.isEmpty { hidSection }
 
             BrandCard {
@@ -244,7 +244,7 @@ struct InputPanel: View {
             }
             if !other.isEmpty { deviceGroup("Mouse and Logitech buttons", rules: other) }
             if !keyboard.isEmpty { deviceGroup("Keyboard", rules: keyboard) }
-            if !c.logiDevices.isEmpty { LogiLastPress() }
+            LogiLastPress()
             Text("Whoprrr only takes over buttons that have a rule. Left and right click can’t be remapped. For a button that does one thing in one app, use “Add rule” and pick “Only in selected apps”.")
                 .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
