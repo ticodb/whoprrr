@@ -4,6 +4,40 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 18: one look across the app
+
+### Settings search
+
+- **Search settings is a field at the top of the window.** Click it or press Command-K to open a list of pages and settings. Press Return to open one and Escape to close. Command-K also works from the menu-bar panel.
+
+### Look
+
+- **Light, dark or the same as your Mac.** One icon at the top of the window steps through the three. Your choice is remembered.
+- **One main button per page.** Other buttons are outlined, and Help and Pin to Quick controls are plain links at the bottom. Sliders, checkboxes and menus use the same violet as the switches.
+- **Quick controls no longer offers to pin pages it already shows.**
+
+### Keys and mouse
+
+- **One list by device.** Rules and button assignments sit together under Any mouse, your mouse and Keyboard. A rule limited to certain keyboards or apps says so on a second line. Edit and delete are in each rule's menu.
+
+### Restore and import
+
+- **Restore points show what differs.** Each one says how many lines differ from now. Restore asks once, and a message with Undo follows.
+- **Recent restores opens a panel** with the last four restore points.
+
+### Shared setups
+
+- **Search comes first,** with a list on the left for For your gear, By device, All setups, Popular, New and the kinds.
+
+### Permissions and Extras
+
+- **Permissions shows what is allowed at a glance.** Allowed items show a check, the next needed one has the button, and granted but unused permissions are folded away.
+- **Extras puts Already paid? at the top.**
+
+### Beta notes
+
+- Pause playback before updating. The app is ad hoc signed while Apple notarization is pending. macOS may ask you to renew permissions after updating.
+
 ## 0.9.0 beta 17: find the typing language
 
 ### Settings search
