@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export SIGN_IDENTITY="${SIGN_IDENTITY--}"
 VERSION="$(cat VERSION)"
-LABEL="${RELEASE_LABEL-beta 20}"
+LABEL="${RELEASE_LABEL-beta 21}"
 TAG="${VERSION}${LABEL:+-${LABEL// /}}"
 ./scripts/build-app.sh
 APP="${WHOPRRR_BUILD_DIR:-build}/Whoprrr.app"

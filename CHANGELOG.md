@@ -4,6 +4,10 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 21
+
+- Smoother, still-fast transitions. The menu bar panel opens and closes with a quick fade, opening a section grows it in one motion instead of snapping, and switching to the main window cross-fades. Disclosure rows, the settings finder and restore messages animate too. With Reduce Motion on, movement becomes a simple fade.
+
 ## 0.9.0 beta 20
 
 - Whoprrr uses much less CPU while it sits in the menu bar. The menu bar panel no longer keeps redrawing after you close it, which mattered most with the microphone on.
