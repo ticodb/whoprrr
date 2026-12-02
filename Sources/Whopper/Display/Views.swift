@@ -108,8 +108,8 @@ struct SettingRow: View {
                 switch spec.kind {
                 case .slider:
                     HStack {
-                        Slider(value: Binding(get: { m.drafts[spec.control] ?? Double(v.current) }, set: { m.drafts[spec.control] = $0 }),
-                               in: 0...Double(max(v.maximum, 1)), step: 1) { editing in
+                        BrandSlider(value: Binding(get: { m.drafts[spec.control] ?? Double(v.current) }, set: { m.drafts[spec.control] = $0 }),
+                                    range: 0...Double(max(v.maximum, 1)), step: 1, label: spec.label) { editing in
                             if !editing { m.commit(spec.control, value: Int((m.drafts[spec.control] ?? Double(v.current)).rounded())) }
                         }.disabled(!editable)
                         Text("\(Int((m.drafts[spec.control] ?? Double(v.current)).rounded()))")

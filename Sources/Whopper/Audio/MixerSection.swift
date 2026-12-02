@@ -103,10 +103,9 @@ struct MixerSection: View {
                     Text(row.app != nil && !captureIsActive ? "Saved level" : row.status).font(Brand.caption2).foregroundStyle(.secondary)
                 }.frame(minWidth: 104, idealWidth: 144, maxWidth: 144, alignment: .leading)
 
-                Slider(value: volume, in: 0...1, step: 0.01)
-                    .tint(muted || row.app == nil ? Color.secondary : Brand.violetBright)
-                    .accessibilityLabel("\(row.name) volume")
-                    .accessibilityValue(muted ? "\(percent), muted" : percent)
+                BrandSlider(value: volume, range: 0...1, step: 0.01, label: "\(row.name) volume",
+                            valueDescription: muted ? "\(percent), muted" : percent,
+                            tint: muted || row.app == nil ? .secondary : Brand.violetBright)
                 Text(muted ? "Muted" : percent)
                     .font(Brand.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
