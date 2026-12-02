@@ -329,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Shared.startRecipes()
         UpdateController.shared.start()
         DemoData.seedAfterGearLoads()
+        AppearanceChoice.stored.apply()
         if let ap = ProcessInfo.processInfo.environment["WHOPPER_APPEARANCE"] { NSApp.appearance = NSAppearance(named: ap == "light" ? .aqua : .darkAqua) }
         if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" { Shared.startFeatures() }
         Shared.startSetup()

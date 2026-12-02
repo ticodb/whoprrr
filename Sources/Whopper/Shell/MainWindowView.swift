@@ -25,13 +25,27 @@ struct MainWindowView: View {
     @ObservedObject private var backups = Shared.backups
     @ObservedObject private var picklsss = PicklsssController.shared
     @AppStorage("whoprrr.pinnedSettings") private var pinnedSettings = ""
+    @AppStorage(AppearanceChoice.storageKey) private var appearanceRaw = AppearanceChoice.system.rawValue
     @State private var recent: [String] = []
     @State private var showsContextHelp = false
     @State private var showsRestoreHistory = false
     @FocusState private var finderButtonFocused: Bool
 
+    private var appearance: AppearanceChoice { AppearanceChoice(rawValue: appearanceRaw) ?? .system }
+
+    /// Pages that Quick controls always shows, so there is nothing to pin.
+    private func isAlwaysInQuickControls(_ destination: SettingsDestination) -> Bool {
+        guard destination.anchor == nil else { return false }
+        switch destination.page {
+        case .recipes, .feature(.clipboard), .feature(.microphone), .feature(.windows): return true
+        case .feature(.audio): return destination.audio == .sound
+        default: return false
+        }
+    }
+
     private var pins: [SettingsDestination] {
         pinnedSettings.split(separator: ",").compactMap { token in SettingsDestination.available.first { $0.id == token } }
+            .filter { !isAlwaysInQuickControls($0) }
     }
 
     private var destination: SettingsDestination? {
@@ -208,6 +222,21 @@ struct MainWindowView: View {
             .accessibilityInputLabels(["Search settings"])
             .help("Search settings (⌘K)")
             Spacer(minLength: 0)
+            Button {
+                let next = appearance.next
+                appearanceRaw = next.rawValue
+                next.apply()
+            } label: {
+                Image(systemName: appearance.symbol)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Look: \(appearance.title). Click to change.")
+            .accessibilityLabel("Look: \(appearance.title)")
+            .accessibilityHint("Switches between light, dark and the same as your Mac")
             Button("Recent restores") { showsRestoreHistory.toggle() }.buttonStyle(.brandText)
         }
         .padding(.horizontal, 24).padding(.vertical, 8)
@@ -220,7 +249,7 @@ struct MainWindowView: View {
             HStack {
                 Button("Help with \(destination.title)") { showsContextHelp = true }.buttonStyle(.brandText)
                 Spacer(minLength: 0)
-                if destination.page != .quick {
+                if destination.page != .quick, !isAlwaysInQuickControls(destination) {
                     Button(pinned ? "Unpin from Quick controls" : "Pin to Quick controls") {
                         var ids = pins.map(\.id)
                         if pinned { ids.removeAll { $0 == destination.id } }
