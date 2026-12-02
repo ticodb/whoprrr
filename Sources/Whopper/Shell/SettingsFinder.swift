@@ -120,26 +120,30 @@ struct SettingsFinder: View {
     private var matches: [SettingsDestination] {
         let items = SettingsDestination.available
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !term.isEmpty { return SettingsDestination.search(term, among: items) }
+        if !term.isEmpty { return grouped(SettingsDestination.search(term, among: items)) }
         var seen = Set<String>()
         let suggestions = [current].compactMap { $0 } + pinned + recent.compactMap { id in items.first { $0.id == id } } + items
-        return Array(suggestions.filter { seen.insert($0.id).inserted }.prefix(7))
+        return grouped(Array(suggestions.filter { seen.insert($0.id).inserted }.prefix(7)))
+    }
+
+    private func grouped(_ items: [SettingsDestination]) -> [SettingsDestination] {
+        items.filter { $0.anchor == nil } + items.filter { $0.anchor != nil }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelHeader("Find settings and help", symbol: "magnifyingglass")
             if let guide {
                 Text(guide.title).font(Brand.headline).accessibilityAddTraits(.isHeader)
                 Text(guide.guide).font(Brand.body).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Button("Back") { self.guide = nil; focused = true }.buttonStyle(.brandQuiet)
+                    Button("Back") { self.guide = nil; focused = true }.buttonStyle(.brandPlain)
                     Spacer()
                     Button("Open \(guide.title)") { open(guide) }.buttonStyle(.brand)
                 }
             } else {
                 HStack {
-                    TextField("Search settings and help", text: $query, prompt: Text("Try “sound stopped” or “mic presets”"))
+                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
+                    TextField("Search settings", text: $query)
                         .textFieldStyle(.roundedBorder)
                         .focused($focused)
                         .onSubmit { if let match = matches.first(where: { $0.id == selection }) ?? matches.first { open(match) } }
@@ -147,22 +151,31 @@ struct SettingsFinder: View {
                     if !query.isEmpty { Button("Clear") { query = ""; focused = true }.buttonStyle(.brandPlain) }
                 }
                 if matches.isEmpty {
-                    Text("No matches. Try “restore”, “paste” or “sound”.").font(Brand.subheadline).foregroundStyle(.secondary)
-                } else {
-                    List(matches, selection: $selection) { item in
-                        HStack {
-                            Label(item.title, systemImage: item.symbol)
-                            Spacer()
-                            Button("Help") { guide = item }.buttonStyle(.borderless).accessibilityLabel("Help with \(item.title)")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            Text("No settings match \"\(query)\".")
+                            checkFeatures
+                            Text("if the thing you want is switched off.")
                         }
-                        .tag(item.id)
-                        .onTapGesture(count: 2) { open(item) }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("No settings match \"\(query)\".")
+                            HStack(spacing: 4) {
+                                checkFeatures
+                                Text("if the thing you want is switched off.")
+                            }
+                        }
+                    }
+                    .font(Brand.subheadline).foregroundStyle(.secondary)
+                } else {
+                    List(selection: $selection) {
+                        results("Pages", items: matches.filter { $0.anchor == nil })
+                        results("Settings", items: matches.filter { $0.anchor != nil })
                     }
                     .frame(height: 240)
                 }
                 HStack {
                     Spacer()
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.brandQuiet)
+                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.brandPlain)
                     Button("Open setting") {
                         if let match = matches.first(where: { $0.id == selection }) ?? matches.first { open(match) }
                     }.buttonStyle(.brand).disabled(matches.isEmpty)
@@ -171,7 +184,31 @@ struct SettingsFinder: View {
         }
         .padding(22).frame(width: 470)
         .onAppear { focused = true; selection = matches.first?.id }
+        .onExitCommand { dismiss() }
         .onChange(of: query) { _, _ in selection = matches.first?.id }
+    }
+
+    private var checkFeatures: some View {
+        Button("Check Features") { nav.page = .features; dismiss() }
+            .buttonStyle(.plain).foregroundStyle(Brand.accentText)
+    }
+
+    @ViewBuilder private func results(_ title: String, items: [SettingsDestination]) -> some View {
+        if !items.isEmpty {
+            Section {
+                ForEach(items) { item in
+                    HStack {
+                        Button { open(item) } label: {
+                            Label(item.title, systemImage: item.symbol)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        Button("Help") { guide = item }
+                            .buttonStyle(.brandText).accessibilityLabel("Help with \(item.title)")
+                    }.tag(item.id)
+                }
+            } header: { SectionLabel(title) }
+        }
     }
 
     private func move(_ direction: MoveCommandDirection) {

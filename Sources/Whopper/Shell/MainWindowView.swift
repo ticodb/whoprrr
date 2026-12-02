@@ -150,14 +150,18 @@ struct MainWindowView: View {
             Button {
                 nav.showsSettingsFinder = true
             } label: {
-                Label("Find settings", systemImage: "magnifyingglass")
+                HStack(spacing: 8) {
+                    Label("Search settings", systemImage: "magnifyingglass")
+                    Spacer()
+                    Text("⌘K").font(Brand.caption.monospaced()).accessibilityHidden(true)
+                }.frame(width: 205)
             }
-            .buttonStyle(.brandQuiet)
+            .buttonStyle(.brandOutlined)
             .focused($finderButtonFocused)
-            .help("Find settings and help (Command–K)")
-            Button("Recent restores") { showsRestoreHistory = true }.buttonStyle(.brandPlain)
+            .accessibilityInputLabels(["Search settings"])
+            .help("Search settings (⌘K)")
             Spacer(minLength: 0)
-            Button("Quick controls") { nav.page = .quick }.buttonStyle(.brandPlain)
+            Button("Recent restores") { showsRestoreHistory = true }.buttonStyle(.brandText)
         }
         .padding(.horizontal, 24).padding(.vertical, 8)
     }
