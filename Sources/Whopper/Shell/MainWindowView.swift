@@ -103,6 +103,8 @@ struct MainWindowView: View {
         .frame(minWidth: inDrawer ? nil : 860, minHeight: inDrawer ? nil : 620)
         .tint(Brand.violetBright)
         .environment(\.isMainWindow, !inDrawer)
+        .disabled(!inDrawer && nav.showsSettingsFinder)
+        .accessibilityHidden(!inDrawer && nav.showsSettingsFinder)
         .sheet(item: Binding(get: { presentsAutoSwitch ? recipes.pendingSwitch : nil },
                              set: { if presentsAutoSwitch, $0 == nil, recipes.pendingSwitch != nil { recipes.resolveSwitch(.stay) } })) { AutoSwitchSheet(pending: $0) }
         .sheet(item: Binding(get: { presentsSheets ? nav.userSheet : nil },
@@ -133,13 +135,6 @@ struct MainWindowView: View {
         } message: {
             Text(saveBar.problem ?? "")
         }
-        .sheet(isPresented: Binding(get: { !inDrawer && nav.showsSettingsFinder }, set: {
-            if !inDrawer { nav.showsSettingsFinder = $0 }
-        }), onDismiss: {
-            if !inDrawer { finderButtonFocused = true }
-        }) {
-            SettingsFinder(current: destination, recent: recent, pinned: pins)
-        }
         .sheet(isPresented: $showsContextHelp) {
             if let destination { SettingsGuideSheet(destination: destination) }
         }
@@ -160,12 +155,32 @@ struct MainWindowView: View {
                     .shadow(color: .black.opacity(0.18), radius: 10, x: -3)
             }
         }
+        .overlay(alignment: .top) {
+            if !inDrawer && nav.showsSettingsFinder {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.25)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: closeFinder)
+                        .accessibilityHidden(true)
+                    SettingsFinder(current: destination, recent: recent, pinned: pins, close: closeFinder)
+                        .padding(.top, 78)
+                }
+            }
+        }
+        .onChange(of: nav.windowOpen) { _, open in
+            if !inDrawer && !open { nav.showsSettingsFinder = false }
+        }
         .onChange(of: destination?.id) { _, id in
             guard !inDrawer, let id else { return }
             recent.removeAll { $0 == id }
             recent.insert(id, at: 0)
             if recent.count > 5 { recent.removeLast() }
         }
+    }
+
+    private func closeFinder() {
+        nav.showsSettingsFinder = false
+        finderButtonFocused = true
     }
 
     private var headerBar: some View {

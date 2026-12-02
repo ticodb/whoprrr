@@ -119,109 +119,123 @@ struct SettingsFinder: View {
     let current: SettingsDestination?
     let recent: [String]
     let pinned: [SettingsDestination]
+    let close: () -> Void
     @EnvironmentObject private var nav: WindowNav
-    @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     @State private var query = ""
     @State private var selection: String?
-    @State private var guide: SettingsDestination?
 
     private var matches: [SettingsDestination] {
         let items = SettingsDestination.available
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !term.isEmpty { return grouped(SettingsDestination.search(term, among: items)) }
+        if !term.isEmpty {
+            let matches = SettingsDestination.search(term, among: items)
+            return matches.filter { $0.anchor == nil } + matches.filter { $0.anchor != nil }
+        }
         var seen = Set<String>()
         let suggestions = [current].compactMap { $0 } + pinned + recent.compactMap { id in items.first { $0.id == id } } + items
-        return grouped(Array(suggestions.filter { seen.insert($0.id).inserted }.prefix(7)))
-    }
-
-    private func grouped(_ items: [SettingsDestination]) -> [SettingsDestination] {
-        items.filter { $0.anchor == nil } + items.filter { $0.anchor != nil }
+        let unique = suggestions.filter { seen.insert($0.id).inserted }
+        return Array(unique.filter { $0.anchor == nil }.prefix(4)) + Array(unique.filter { $0.anchor != nil }.prefix(3))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let guide {
-                Text(guide.title).font(Brand.headline).accessibilityAddTraits(.isHeader)
-                Text(guide.guide).font(Brand.body).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Back") { self.guide = nil; focused = true }.buttonStyle(.brandPlain)
-                    Spacer()
-                    Button("Open \(guide.title)") { open(guide) }.buttonStyle(.brand)
-                }
-            } else {
-                HStack {
-                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                    TextField("Search settings", text: $query)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($focused)
-                        .onSubmit { if let match = matches.first(where: { $0.id == selection }) ?? matches.first { open(match) } }
-                        .onMoveCommand(perform: move)
-                    if !query.isEmpty { Button("Clear") { query = ""; focused = true }.buttonStyle(.brandPlain) }
-                }
-                if matches.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) {
-                            Text("No settings match \"\(query)\".")
-                            checkFeatures
-                            Text("if the thing you want is switched off.")
-                        }
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("No settings match \"\(query)\".")
-                            HStack(spacing: 4) {
-                                checkFeatures
-                                Text("if the thing you want is switched off.")
-                            }
-                        }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search settings", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(Brand.body)
+                    .focused($focused)
+                    .onSubmit(openSelection)
+                    .onKeyPress(.return) {
+                        openSelection()
+                        return .handled
                     }
-                    .font(Brand.subheadline).foregroundStyle(.secondary)
-                } else {
-                    List(selection: $selection) {
-                        results("Pages", items: matches.filter { $0.anchor == nil })
-                        results("Settings", items: matches.filter { $0.anchor != nil })
+                    .onMoveCommand(perform: move)
+                    .onKeyPress(.escape) {
+                        close()
+                        return .handled
                     }
-                    .frame(height: 240)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.brandPlain)
-                    Button("Open setting") {
-                        if let match = matches.first(where: { $0.id == selection }) ?? matches.first { open(match) }
-                    }.buttonStyle(.brand).disabled(matches.isEmpty)
+                if !query.isEmpty {
+                    Button("Clear") { query = ""; focused = true }.buttonStyle(.brandText)
                 }
             }
+            .padding(.horizontal, 14).frame(minHeight: 45)
+            Divider()
+            if matches.isEmpty { noMatches }
+            else { resultList }
         }
-        .padding(22).frame(width: 470)
-        .tint(Brand.violetBright)
-        .onAppear { focused = true; selection = matches.first?.id }
-        .onExitCommand { dismiss() }
+        .frame(width: 510)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.16)))
+        .shadow(color: .black.opacity(0.26), radius: 20, y: 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Search settings")
+        .task {
+            selection = matches.first?.id
+            focused = true
+        }
+        .onExitCommand(perform: close)
         .onChange(of: query) { _, _ in selection = matches.first?.id }
     }
 
-    private var checkFeatures: some View {
-        Button("Check Features") { nav.page = .features; dismiss() }
-            .buttonStyle(.plain).foregroundStyle(Brand.accentText)
+    private var noMatches: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("No settings match \"\(query)\".")
+            HStack(spacing: 4) {
+                Button("Check Features") { nav.page = .features; close() }
+                    .buttonStyle(.plain).foregroundStyle(Brand.accentText)
+                Text("if the thing you want is switched off.")
+            }
+        }
+        .font(Brand.subheadline).foregroundStyle(.secondary)
+        .padding(14)
+    }
+
+    private var resultList: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    results("Pages", items: matches.filter { $0.anchor == nil })
+                    results("Settings", items: matches.filter { $0.anchor != nil })
+                }.padding(8)
+            }
+            .frame(height: 321)
+            .onChange(of: selection) { _, id in
+                if let id { reader.scrollTo(id) }
+            }
+        }
     }
 
     @ViewBuilder private func results(_ title: String, items: [SettingsDestination]) -> some View {
         if !items.isEmpty {
-            Section {
-                ForEach(items) { item in
-                    HStack {
-                        Button { open(item) } label: {
-                            Label {
-                                Text(item.title)
-                            } icon: {
-                                Image(systemName: item.symbol).foregroundStyle(Brand.accentText)
-                            }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                        Button("Help") { guide = item }
-                            .buttonStyle(.brandText).accessibilityLabel("Help with \(item.title)")
-                    }.tag(item.id)
+            SectionLabel(title).padding(.leading, 8)
+            ForEach(items) { item in
+                let selected = item.id == selection
+                let pageName = item.anchor == nil ? item.title
+                    : SettingsDestination.sidebar.first { $0.page == item.page && $0.audio == item.audio }?.title ?? item.title
+                Button { open(item) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.symbol).foregroundStyle(Brand.accentText)
+                            .frame(width: 18).accessibilityHidden(true)
+                        Text(item.title).font(Brand.subheadline)
+                        Spacer()
+                        Text(pageName).font(Brand.caption).foregroundStyle(.secondary)
+                            .accessibilityHidden(pageName == item.title)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(selected ? Brand.violet.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
                 }
-            } header: { SectionLabel(title) }
+                .buttonStyle(.plain)
+                .keyboardShortcut(selected ? .defaultAction : nil)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .onKeyPress(.return) {
+                    open(item)
+                    return .handled
+                }
+                .id(item.id)
+            }
         }
     }
 
@@ -232,7 +246,14 @@ struct SettingsFinder: View {
         selection = matches[next].id
     }
 
-    private func open(_ item: SettingsDestination) { item.open(in: nav); dismiss() }
+    private func openSelection() {
+        if let match = matches.first(where: { $0.id == selection }) ?? matches.first { open(match) }
+    }
+
+    private func open(_ item: SettingsDestination) {
+        item.open(in: nav)
+        close()
+    }
 }
 
 struct SettingsGuideSheet: View {
