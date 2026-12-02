@@ -49,7 +49,7 @@ struct AboutView: View {
                         case .failed: StatusChip(text: "Couldn’t check for updates", tone: .warn)
                         case .available: Text("An update is available.").font(Brand.callout)
                         }
-                        Button("Check for updates") { updates.checkForUpdates() }.buttonStyle(.brandQuiet).disabled(!updates.canCheck)
+                        Button("Check for updates") { updates.checkForUpdates() }.buttonStyle(.brand).disabled(!updates.canCheck)
                     }
                 }
             }

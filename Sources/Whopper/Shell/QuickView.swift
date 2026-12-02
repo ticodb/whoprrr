@@ -436,7 +436,7 @@ struct QuickSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            PanelHeader("Quick controls", symbol: "slider.horizontal.3")
+            PanelHeader("Quick controls", symbol: "slider.horizontal.3", subtitle: "See the active recipe and the listening device.")
             GroupedCard(items: Shortcut.allCases, id: \.self) { row($0) }
             if !pins.isEmpty {
                 SectionLabel("Pinned settings")

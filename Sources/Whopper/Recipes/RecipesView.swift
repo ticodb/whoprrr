@@ -29,11 +29,11 @@ struct RecipesView: View {
                     Button("Delete", role: .destructive) { confirmDelete(recipe) }.buttonStyle(.brandQuiet)
                 }
             } else {
-                PanelHeader("Recipes", symbol: "fork.knife") {
+                PanelHeader("Recipes", symbol: "fork.knife", subtitle: "Your saved setups") {
                     Menu("New recipe") {
                         Button("Save this setup as a recipe") { Shared.newRecipe() }
                         Button("Scan my gear") { nav.page = .welcome }
-                    }.fixedSize()
+                    }.menuStyle(.button).buttonStyle(recipes.recipes.isEmpty ? .brandOutlined : .brand).fixedSize()
                 }
             }
             if let n = recipes.notice {
@@ -145,7 +145,7 @@ struct RecipesView: View {
                 Button(active ? "Reapply" : "Apply") {
                     recipes.apply(recipe.id)
                     othersExpanded = false
-                }.buttonStyle(.brand)
+                }.buttonStyle(.brandOutlined)
             }
         }
     }
