@@ -309,6 +309,16 @@ final class BackupController: ObservableObject {
         }
     }
 
+    func differenceCounts(for points: [RestorePointStore.Point]) throws -> [URL: Int] {
+        let current = try Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
+        var counts: [URL: Int] = [:]
+        for point in points {
+            guard case .backup(let target) = point.contents else { continue }
+            counts[point.id] = try? compare(current: current, target: target).lines.count
+        }
+        return counts
+    }
+
     func compare(_ point: RestorePointStore.Point) throws -> PointReview? {
         guard case .backup(let target) = point.contents else { return nil }
         Shared.audio.syncPluginStates()
