@@ -168,6 +168,20 @@ struct BrandCard<Content: View>: View {
     }
 }
 
+struct MenuButtonLabel: View {
+    let title: String
+    var symbol: String? = nil
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+            Text(title)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 struct GroupedCard<Data: RandomAccessCollection, ID: Hashable, Row: View>: View {
     let items: Data
     let id: KeyPath<Data.Element, ID>

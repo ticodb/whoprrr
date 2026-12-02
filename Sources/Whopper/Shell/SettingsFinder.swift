@@ -192,6 +192,7 @@ struct SettingsFinder: View {
             }
         }
         .padding(22).frame(width: 470)
+        .tint(Brand.violetBright)
         .onAppear { focused = true; selection = matches.first?.id }
         .onExitCommand { dismiss() }
         .onChange(of: query) { _, _ in selection = matches.first?.id }
@@ -208,7 +209,11 @@ struct SettingsFinder: View {
                 ForEach(items) { item in
                     HStack {
                         Button { open(item) } label: {
-                            Label(item.title, systemImage: item.symbol)
+                            Label {
+                                Text(item.title)
+                            } icon: {
+                                Image(systemName: item.symbol).foregroundStyle(Brand.accentText)
+                            }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain)

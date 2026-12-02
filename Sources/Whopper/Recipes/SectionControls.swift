@@ -43,7 +43,7 @@ struct SectionControls: View {
             Text(recipe.map { "Saved in \($0.name)" } ?? "Not in a recipe")
                 .font(Brand.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
             Spacer(minLength: 0)
-            Menu("Copy from") {
+            Menu {
                 choices("Other recipes", reuse.otherRecipes(in: recipes))
                 if !reuse.isAudioPreset { choices("Saved by you", reuse.savedCopies(in: library)) }
                 let builtIns = reuse.builtIns(in: library)
@@ -51,7 +51,7 @@ struct SectionControls: View {
                 Section("From the shelf") {
                     Button("Browse Picklsss") { PicklsssController.shared.browse(section: shelfSection) }
                 }
-            }
+            } label: { MenuButtonLabel(title: "Copy from") }
             .menuStyle(.button).buttonStyle(.brandOutlined).fixedSize()
             if let sharedSection { ShareSectionButton(section: sharedSection) }
             Menu {
@@ -70,7 +70,7 @@ struct SectionControls: View {
                         Shared.newRecipe()
                     }
                 }
-            } label: { Label("Preset actions", systemImage: "slider.horizontal.3") }
+            } label: { MenuButtonLabel(title: "Preset actions", symbol: "slider.horizontal.3") }
                 .menuStyle(.button).buttonStyle(.brandText).fixedSize()
                 .accessibilityLabel("Preset actions for \(reuse.section.title)")
             }

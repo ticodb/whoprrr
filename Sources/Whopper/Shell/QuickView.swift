@@ -250,18 +250,17 @@ struct QuickView: View {
             HStack {
                 Button("Open main window") { Shared.showWindow(page: .quick) }.buttonStyle(.brand).keyboardShortcut("o")
                     .background {
-                        Button("Open main window") { Shared.showWindow(page: .quick) }.keyboardShortcut(",")
-                            .opacity(0).accessibilityHidden(true).allowsHitTesting(false)
+                        ZStack {
+                            Button("Open main window") { Shared.showWindow(page: .quick) }.keyboardShortcut(",")
+                            if LicenseController.shared.isLicensed && !setup.showsSetup {
+                                Button("Search settings") {
+                                    Shared.showWindow()
+                                    Shared.nav.showsSettingsFinder = true
+                                }.keyboardShortcut("k")
+                            }
+                        }.opacity(0).accessibilityHidden(true).allowsHitTesting(false)
                     }
                 Spacer()
-                if LicenseController.shared.isLicensed && !setup.showsSetup {
-                    Button("Search settings") {
-                        Shared.showWindow()
-                        Shared.nav.showsSettingsFinder = true
-                    }
-                    .keyboardShortcut("k")
-                    .buttonStyle(.brandText)
-                }
                 Button(AppInfo.shortVersionLine) { Shared.openSection(.about) }
                     .buttonStyle(.plain).font(Brand.caption).foregroundStyle(Brand.accentText)
                 Button("Quit") { NSApp.terminate(nil) }

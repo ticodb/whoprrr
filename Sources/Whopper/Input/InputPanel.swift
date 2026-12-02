@@ -159,10 +159,11 @@ struct InputPanel: View {
             }
             Spacer(minLength: 4)
             chip(action).multilineTextAlignment(.trailing)
-            Menu("Edit") {
+            Menu {
                 Button("Edit") { edit(rule) }
                 Button("Delete", role: .destructive) { c.delete(rule.id) }
-            }.menuStyle(.button).buttonStyle(.brandText).fixedSize()
+            } label: { MenuButtonLabel(title: "Edit") }
+            .menuStyle(.button).buttonStyle(.brandText).fixedSize()
                 .accessibilityLabel("Edit \(rule.name.isEmpty ? trigger : rule.name)")
         }
     }
@@ -301,7 +302,7 @@ struct InputPanel: View {
 
     private func assignMenu(title: String, trigger: Trigger) -> some View {
         func give(_ o: Output) { c.save(Rule(name: title, trigger: trigger, tap: o)) }
-        return Menu("Assign") {
+        return Menu {
             ForEach(CommonActions.categories, id: \.self) { cat in
                 Menu(cat) {
                     ForEach(CommonActions.all.filter { $0.category == cat }) { a in
@@ -324,7 +325,8 @@ struct InputPanel: View {
             Divider()
             Button("Open an app") { if let b = OutputEditor.chooseApp() { give(.openApp(b)) } }
             Button("Key combo or something else") { edit(Rule(name: title, trigger: trigger, tap: .chord(Chord(0)))) }
-        }.menuStyle(.button).buttonStyle(.brandOutlined).fixedSize()
+        } label: { MenuButtonLabel(title: "Assign") }
+        .menuStyle(.button).buttonStyle(.brandOutlined).fixedSize()
     }
 
     static func name(_ usage: UInt64) -> String {

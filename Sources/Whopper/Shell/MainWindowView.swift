@@ -77,8 +77,8 @@ struct MainWindowView: View {
                             } else { PageContent(page: nav.page) }
                             if !inDrawer, let destination { contextualActions(destination) }
                         }
-                        .id("page-top")
                         .padding(24)
+                        .id("page-top")
                         .frame(maxWidth: inDrawer ? .infinity : 680, alignment: .topLeading)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
@@ -146,7 +146,7 @@ struct MainWindowView: View {
         .overlay(alignment: .trailing) {
             if showsRestoreHistory {
                 RecentRestorePanel(controller: backups) { showsRestoreHistory = false }
-                    .overlay(alignment: .leading) { Divider() }
+                    .overlay(alignment: .leading) { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
                     .shadow(color: .black.opacity(0.18), radius: 10, x: -3)
             }
         }
