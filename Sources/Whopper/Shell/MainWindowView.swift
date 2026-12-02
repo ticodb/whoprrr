@@ -167,7 +167,7 @@ struct MainWindowView: View {
         return VStack(alignment: .leading, spacing: 8) {
             Divider()
             HStack {
-                Button("Help with \(destination.title)") { showsContextHelp = true }.buttonStyle(.brandPlain)
+                Button("Help with \(destination.title)") { showsContextHelp = true }.buttonStyle(.brandText)
                 Spacer(minLength: 0)
                 if destination.page != .quick {
                     Button(pinned ? "Unpin from Quick controls" : "Pin to Quick controls") {
@@ -175,7 +175,7 @@ struct MainWindowView: View {
                         if pinned { ids.removeAll { $0 == destination.id } }
                         else { ids.append(destination.id) }
                         pinnedSettings = ids.joined(separator: ",")
-                    }.buttonStyle(.brandPlain)
+                    }.buttonStyle(.brandText)
                 }
             }
         }
