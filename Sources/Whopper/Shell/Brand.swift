@@ -198,8 +198,10 @@ struct GroupedRow<Trailing: View>: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(Brand.headline)
-                Text(detail).font(Brand.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !detail.isEmpty {
+                    Text(detail).font(Brand.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             trailing()

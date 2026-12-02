@@ -190,7 +190,6 @@ struct RestorePointsView: View {
     @EnvironmentObject private var audio: AudioModel
     @EnvironmentObject private var display: AppModel
 
-    @EnvironmentObject private var recipes: RecipeStore
     @State private var counts: [URL: Int] = [:]
     @State private var selected: URL?
     @State private var confirmation: BackupController.PointReview?
@@ -227,7 +226,7 @@ struct RestorePointsView: View {
                 failure = nil
             } catch { failure = "Could not open restore points." }
         }
-        .alert("Restore \(recipes.active?.name ?? "settings") to \(confirmation.map { RecipeWording.restorePointDate($0.point.date) } ?? "")?",
+        .alert(confirmationTitle,
                isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
                presenting: confirmation) { item in
             Button("Cancel", role: .cancel) {}
@@ -238,6 +237,12 @@ struct RestorePointsView: View {
         } message: { _ in
             Text("Today's state is kept as a restore point, so you can undo this.")
         }
+    }
+
+    private var confirmationTitle: String {
+        guard let point = confirmation?.point, case .backup(let backup) = point.contents else { return "Restore" }
+        let recipeName = (try? backup.activeRecipeName()) ?? "settings"
+        return "Restore \(recipeName) to \(RecipeWording.restorePointDate(point.date))?"
     }
 
     private func pointRow(_ point: RestorePointStore.Point) -> some View {
@@ -271,8 +276,10 @@ struct RestorePointsView: View {
                 Button("See changes") { select(point, showDetails: true) }
             }
         }
-        .accessibilityAction(named: "See changes") {
-            if case .backup = point.contents { select(point, showDetails: true) }
+        .accessibilityActions {
+            if case .backup = point.contents {
+                Button("See changes") { select(point, showDetails: true) }
+            }
         }
     }
 
