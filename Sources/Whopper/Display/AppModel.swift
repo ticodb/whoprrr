@@ -229,7 +229,7 @@ final class AppModel: ObservableObject {
         alert.informativeText = Catalog.spec(for: c)?.note ?? "This can blank the screen."
         alert.addButton(withTitle: "Switch")
         alert.addButton(withTitle: "Cancel")
-        Shared.showWindow()
+        Shared.showWindow(animateHandoff: false)
         return alert.runModal() == .alertFirstButtonReturn
     }
 

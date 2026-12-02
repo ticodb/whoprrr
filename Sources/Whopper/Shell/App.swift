@@ -52,7 +52,7 @@ enum Shared {
 
     /// Use the drawer's opening corner when it is on screen. Otherwise use the window's saved placement.
     /// `activate: false` shows the window without taking keyboard focus.
-    static func showWindow(page: AppPage? = nil, activate: Bool = true) {
+    static func showWindow(page: AppPage? = nil, activate: Bool = true, animateHandoff: Bool = true) {
         if SetupController.shared.hasPermissionAssistant { SetupController.shared.showPermissionAssistant(); return }
         if handoffInProgress {
             if let page { nav.page = page }
@@ -68,14 +68,14 @@ enum Shared {
         if !wasVisible && placement == nil { saveBar.noteLeaving() }
         nav.windowOpen = true
 
-        let w = prepareMainWindow()
+        let w = mainWindow()
         if activate, w.isMiniaturized { w.deminiaturize(nil) }
         if let placement {
             let frame = PanelPlacement.frame(anchoredAt: placement.topRight, size: w.frame.size, visible: placement.visible)
             if w.frame != frame { w.setFrame(frame, display: true) }
         }
 
-        if placement != nil {
+        if placement != nil, animateHandoff {
             handoffInProgress = true
             handoffActivates = activate
             drawer.beginHandoff()
@@ -101,6 +101,7 @@ enum Shared {
                 }
             }
         } else {
+            if placement != nil { drawer.dismiss(animated: false, endsVisit: false) }
             if activate {
                 nav.drawerOpen = false
                 nav.returnToOverview()
@@ -129,7 +130,7 @@ enum Shared {
         }
     }
 
-    fileprivate static func prepareMainWindow() -> NSWindow {
+    private static func mainWindow() -> NSWindow {
         if let window { return window }
         let w = MainWindow(contentRect: NSRect(x: 0, y: 0, width: 940, height: 700),
                            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -153,6 +154,16 @@ enum Shared {
         return w
     }
 
+    /// Release the hosting views when the window closes so hidden settings stop observing shared models.
+    fileprivate static func mainWindowWillClose() {
+        window = nil
+        SetupController.shared.windowClosed()
+        nav.windowOpen = false
+        saveBar.noteLeaving()
+        backups.endEditingVisit()
+        NSApp.setActivationPolicy(.accessory)
+    }
+
     static func presentSheet<Content: View>(page: AppPage? = nil, @ViewBuilder content: () -> Content) {
         showWindow(page: page)
         nav.userSheet = WindowNav.UserSheet(content: AnyView(content()))
@@ -164,7 +175,7 @@ enum Shared {
     }
 
     static func confirm(_ title: String, message: String = "", action: String? = nil, perform: @escaping () -> Void = {}) {
-        showWindow()
+        showWindow(animateHandoff: false)
         guard let window else { return }
         let alert = NSAlert()
         alert.messageText = title
@@ -319,11 +330,7 @@ final class MainWindow: NSWindow {
 final class MainWindowDelegate: NSObject, NSWindowDelegate {
     /// Flush recipe edits and end the editing visit when the window closes.
     func windowWillClose(_ notification: Notification) {
-        SetupController.shared.windowClosed()
-        Shared.nav.windowOpen = false
-        Shared.saveBar.noteLeaving()
-        Shared.backups.endEditingVisit()
-        NSApp.setActivationPolicy(.accessory)
+        Shared.mainWindowWillClose()
     }
 }
 
@@ -429,7 +436,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             if SetupController.shared.showsSetup { Shared.showWindow() }
-            else { _ = Shared.prepareMainWindow() }
         }
     }
 }

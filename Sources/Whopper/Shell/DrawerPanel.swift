@@ -22,7 +22,9 @@ final class DrawerPanel: NSPanel {
     private var resize = DrawerFrameTransition()
     private var dismissal: UUID?
     private var handingOff = false
-    private var mouseMonitor: Any?
+    private var wasOnScreen = false
+    private var mouseMonitors: [Any] = []
+    private var dismissalObservers: [(NotificationCenter, NSObjectProtocol)] = []
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
@@ -35,10 +37,15 @@ final class DrawerPanel: NSPanel {
         level = .popUpMenu
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         animationBehavior = .none
-        statusItem.autosaveName = "Whoprrr"
+        title = AppInfo.name
+        // Beta 20's MenuBarExtra saved its item under this name.
+        statusItem.autosaveName = "Item-0"
+        // The item is restored when the user relaunches the app after removing it.
         statusItem.behavior = [.removalAllowed, .terminationOnRemoval]
+        statusItem.isVisible = true
         if let button = statusItem.button {
             button.image = MenuBarIcon.statusImage
+            button.setAccessibilityRole(.button)
             button.setAccessibilityLabel(AppInfo.name)
             button.setAccessibilityTitle(AppInfo.name)
             button.target = self
@@ -51,11 +58,15 @@ final class DrawerPanel: NSPanel {
 
     @objc private func toggle() {
         guard !handingOff else { return }
-        if visiblePlacement != nil { dismiss() }
+        if isVisible { dismiss() }
         else { present() }
     }
 
     func present() {
+        if SetupController.shared.hasPermissionAssistant {
+            SetupController.shared.showPermissionAssistant()
+            return
+        }
         guard !handingOff, let button = statusItem.button, let statusWindow = button.window,
               let screen = statusWindow.screen ?? NSScreen.main else { return }
         if isVisible {
@@ -93,13 +104,81 @@ final class DrawerPanel: NSPanel {
             self.fadeIn()
             Shared.backups.beginEditingVisit()
         }
-        mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            guard let self, self.visiblePlacement != nil, self.attachedSheet == nil else { return event }
-            if event.window !== self && event.window !== statusWindow && !(event.window is NSPanel) {
-                self.dismiss()
-            }
+        monitorDismissal()
+    }
+
+    private func isStatusItemClick(_ event: NSEvent) -> Bool {
+        guard let button = statusItem.button, let window = button.window else { return false }
+        let buttonFrame = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+        return event.window === window || buttonFrame.contains(point)
+    }
+
+    private func monitorDismissal() {
+        let mouseDown: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mouseDown, handler: { [weak self] event in
+            guard let self, event.window !== self, event.window?.sheetParent !== self,
+                  !(event.window is NSPanel), !self.isStatusItemClick(event) else { return event }
+            self.dismissIfUncovered()
             return event
+        }) {
+            mouseMonitors.append(local)
         }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mouseDown, handler: { [weak self] event in
+            guard let self, !self.isStatusItemClick(event) else { return }
+            self.dismissIfUncovered()
+        }) {
+            mouseMonitors.append(global)
+        }
+
+        observeDismissal(NSWindow.didBecomeKeyNotification, on: .default) { [weak self] notification in
+            guard let self, let window = notification.object as? NSWindow, window !== self,
+                  window.sheetParent !== self, NSApp.modalWindow === window else { return }
+            self.dismissIfUncovered(animated: false)
+        }
+        // Mission Control can occlude a menu-level window without changing its Space or key status.
+        wasOnScreen = occlusionState.contains(.visible)
+        observeDismissal(NSWindow.didChangeOcclusionStateNotification, on: .default) { [weak self] notification in
+            guard let self, notification.object as? NSWindow === self else { return }
+            let wasOnScreen = self.wasOnScreen
+            self.wasOnScreen = self.occlusionState.contains(.visible)
+            let keyWindow = NSApp.keyWindow
+            if wasOnScreen, !self.wasOnScreen, keyWindow === self || !(keyWindow is NSPanel) {
+                self.dismissIfUncovered(animated: false)
+            }
+        }
+        observeDismissal(NSApplication.didResignActiveNotification, on: .default) { [weak self] _ in
+            self?.dismissIfUncovered()
+        }
+        let workspace = NSWorkspace.shared.notificationCenter
+        observeDismissal(NSWorkspace.activeSpaceDidChangeNotification, on: workspace) { [weak self] _ in
+            self?.dismissIfUncovered(animated: false)
+        }
+        observeDismissal(NSWorkspace.didActivateApplicationNotification, on: workspace) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app != NSRunningApplication.current else { return }
+            self?.dismissIfUncovered()
+        }
+    }
+
+    private func observeDismissal(_ name: Notification.Name, on center: NotificationCenter,
+                                  _ handler: @escaping @MainActor (Notification) -> Void) {
+        let token = center.addObserver(forName: name, object: nil, queue: .main) { notification in
+            MainActor.assumeIsolated { handler(notification) }
+        }
+        dismissalObservers.append((center, token))
+    }
+
+    private func stopMonitoringDismissal() {
+        mouseMonitors.forEach(NSEvent.removeMonitor)
+        mouseMonitors.removeAll()
+        for (center, token) in dismissalObservers { center.removeObserver(token) }
+        dismissalObservers.removeAll()
+    }
+
+    private func dismissIfUncovered(animated: Bool = true) {
+        guard visiblePlacement != nil, attachedSheet == nil else { return }
+        dismiss(animated: animated)
     }
 
     private func fadeIn() {
@@ -112,10 +191,14 @@ final class DrawerPanel: NSPanel {
 
     override func resignKey() {
         super.resignKey()
-        // Attached sheets take key status while the panel remains open.
+        // The new key window is available after AppKit finishes transferring focus.
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.isKeyWindow, self.attachedSheet == nil, self.visiblePlacement != nil else { return }
-            self.dismiss()
+            guard let self, let keyWindow = NSApp.keyWindow, keyWindow !== self else { return }
+            if NSApp.modalWindow === keyWindow {
+                self.dismissIfUncovered(animated: false)
+            } else if !(keyWindow is NSPanel) {
+                self.dismissIfUncovered()
+            }
         }
     }
 
@@ -144,6 +227,7 @@ final class DrawerPanel: NSPanel {
 
     func beginHandoff() {
         handingOff = true
+        stopMonitoringDismissal()
         ignoresMouseEvents = true
         Shared.nav.drawerOpen = false
     }
@@ -155,9 +239,9 @@ final class DrawerPanel: NSPanel {
     }
 
     private func finishDismissal(endsVisit: Bool) {
+        stopMonitoringDismissal()
         orderOut(nil)
         statusItem.button?.highlight(false)
-        if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor); self.mouseMonitor = nil }
         contentView = nil
         placement = nil
         resize = DrawerFrameTransition()
