@@ -448,7 +448,7 @@ struct WhopperApp: App {
         MenuBarExtra {
             Shared.wrap(QuickRoot())
         } label: {
-            Image(nsImage: MenuBarIcon.make())
+            Image(nsImage: MenuBarIcon.statusImage)
         }
         .menuBarExtraStyle(.window)
     }

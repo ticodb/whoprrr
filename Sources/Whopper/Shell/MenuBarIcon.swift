@@ -3,6 +3,8 @@ import AppKit
 /// Menu-bar glyph: domed bun, a dashed "signal" line, a waveform patty, bottom bun. One colour, so macOS tints it for
 /// light and dark menu bars. Same geometry as docs/brand/assets/whoprrr-glyph.svg (24-unit grid, drawn at 0.75).
 enum MenuBarIcon {
+    @MainActor static let statusImage = make()
+
     static func make() -> NSImage {
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             let s: CGFloat = 0.75
