@@ -144,10 +144,11 @@ struct PanelHeader<Trailing: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: symbol).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
-                .frame(width: 34, height: 34).background(Brand.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .frame(width: 34, height: 34).background(Brand.tile, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
-                    Text(title).font(Brand.display(19, .semibold)).layoutPriority(1)
+                    Text(title).font(Brand.display(19, .semibold)).layoutPriority(1).accessibilityAddTraits(.isHeader)
                 }
                 if let subtitle { Text(subtitle).font(Brand.caption).foregroundStyle(.secondary) }
             }
