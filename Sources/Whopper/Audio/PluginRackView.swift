@@ -45,7 +45,7 @@ struct PluginRackView: View {
 
     private var addMenu: some View {
         Button { replacing = nil; search = ""; choosing = true } label: { Label("Add Audio Unit", systemImage: "plus") }
-            .buttonStyle(.brand).fixedSize()
+            .buttonStyle(target == .mic ? .brandOutlined : .brand).fixedSize()
             .popover(isPresented: $choosing, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {

@@ -98,7 +98,14 @@ final class BackupController: ObservableObject {
     var canUndoRestore: Bool { !undoHistory.isEmpty }
     var canRedoRestore: Bool { !redoHistory.isEmpty }
     @Published var problem: Problem?
-    @Published var status: String?
+    @Published var status: String? {
+        didSet { pointRestoreToast = nil }
+    }
+    @Published private(set) var pointRestoreToast: UUID?
+
+    func dismissPointRestoreToast() {
+        status = nil
+    }
     @Published private(set) var pointFailure: String?
     private var failedPoint: (WhopperBackup, RestorePointStore.Reason)?
     private var visitStart: WhopperBackup?
@@ -309,6 +316,16 @@ final class BackupController: ObservableObject {
         }
     }
 
+    func differenceCounts(for points: [RestorePointStore.Point]) throws -> [URL: Int] {
+        let current = try Self.files.capture(keyID: WhopperBackup.localKeyID, appVersion: AppInfo.version)
+        var counts: [URL: Int] = [:]
+        for point in points {
+            guard case .backup(let target) = point.contents else { continue }
+            counts[point.id] = try? compare(current: current, target: target).lines.count
+        }
+        return counts
+    }
+
     func compare(_ point: RestorePointStore.Point) throws -> PointReview? {
         guard case .backup(let target) = point.contents else { return nil }
         Shared.audio.syncPluginStates()
@@ -335,6 +352,7 @@ final class BackupController: ObservableObject {
         let title = RecipeWording.restorePointDate(review.point.date)
         record(change, title: title)
         status = "Restored \(picked.count) of \(review.comparison.lines.count) changes from \(title)."
+        pointRestoreToast = UUID()
         return true
     }
 

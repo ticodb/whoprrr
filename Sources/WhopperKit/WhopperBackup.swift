@@ -55,7 +55,16 @@ public struct WhopperBackup: Codable, Equatable, Sendable {
     }
 
     public func recipeContents() throws -> [Recipe] {
-        guard let data = self[.recipes] else { return [] }
+        try recipeFile()?.recipes ?? []
+    }
+
+    public func activeRecipeName() throws -> String? {
+        guard let file = try recipeFile(), let active = file.activeID else { return nil }
+        return file.recipes.first { $0.id == active }?.name
+    }
+
+    private func recipeFile() throws -> RecipeFile? {
+        guard let data = self[.recipes] else { return nil }
         struct Header: Decodable { let formatVersion: Int? }
         let decoder = JSONDecoder()
         if let version = try decoder.decode(Header.self, from: data).formatVersion, version > RecipeFile.currentVersion {
@@ -64,7 +73,7 @@ public struct WhopperBackup: Codable, Equatable, Sendable {
         let file = try decoder.decode(RecipeFile.self, from: data)
         let ids = Set(file.recipes.map(\.id))
         guard ids.count == file.recipes.count, file.activeID.map(ids.contains) != false else { throw Problem.unreadable }
-        return file.recipes
+        return file
     }
 
     public func presetCount() throws -> Int {

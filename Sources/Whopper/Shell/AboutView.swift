@@ -49,7 +49,7 @@ struct AboutView: View {
                         case .failed: StatusChip(text: "Couldn’t check for updates", tone: .warn)
                         case .available: Text("An update is available.").font(Brand.callout)
                         }
-                        Button("Check for updates") { updates.checkForUpdates() }.buttonStyle(.brandQuiet).disabled(!updates.canCheck)
+                        Button("Check for updates") { updates.checkForUpdates() }.buttonStyle(.brand).disabled(!updates.canCheck)
                     }
                 }
             }
@@ -59,7 +59,7 @@ struct AboutView: View {
                 Text("Whoprrr is in public beta. It changes real things on your Mac: display brightness over DDC, key and mouse events, system audio. Please report anything odd, and keep Emergency off (⌃⌥⇧⌘⎋) in mind while you try the keys and mouse rules.")
                     .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Button("Open issue form") { NSWorkspace.shared.open(AppInfo.issuesURL) }.buttonStyle(.brand)
+                    Button("Open issue form") { NSWorkspace.shared.open(AppInfo.issuesURL) }.buttonStyle(.brandOutlined)
                     Button("Review redacted diagnostics") { diagnostics = DiagnosticsReport.make() }.buttonStyle(.brandQuiet)
                     Button("Open data folder") { NSWorkspace.shared.open(Self.dataFolder) }.buttonStyle(.brandQuiet)
                 }
@@ -116,7 +116,7 @@ struct AboutView: View {
                     }.frame(maxHeight: 280)
                     HStack {
                         Spacer()
-                        Button("Cancel") { self.diagnostics = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                        Button("Cancel") { self.diagnostics = nil }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                         Button("Copy report") {
                             copied = DiagnosticsReport.copy(diagnostics)
                             if copied { self.diagnostics = nil }

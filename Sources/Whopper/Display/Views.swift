@@ -10,7 +10,6 @@ struct DisplayPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             header
-            Text(m.status).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             SectionControls("display", share: .display)
             Picker("Display section", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden()
@@ -27,10 +26,7 @@ struct DisplayPanel: View {
     }
 
     var header: some View {
-        HStack {
-            Image(systemName: "display").font(Brand.title3)
-            Text("External displays").font(Brand.headline)
-            Spacer()
+        PanelHeader("External displays", symbol: "display", subtitle: m.status) {
             if m.transportKind == .fake {
                 Text("FAKE TRANSPORT").font(Brand.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
                     .background(.orange.opacity(0.25), in: Capsule())
@@ -112,8 +108,8 @@ struct SettingRow: View {
                 switch spec.kind {
                 case .slider:
                     HStack {
-                        Slider(value: Binding(get: { m.drafts[spec.control] ?? Double(v.current) }, set: { m.drafts[spec.control] = $0 }),
-                               in: 0...Double(max(v.maximum, 1)), step: 1) { editing in
+                        BrandSlider(value: Binding(get: { m.drafts[spec.control] ?? Double(v.current) }, set: { m.drafts[spec.control] = $0 }),
+                                    range: 0...Double(max(v.maximum, 1)), step: 1, label: spec.label) { editing in
                             if !editing { m.commit(spec.control, value: Int((m.drafts[spec.control] ?? Double(v.current)).rounded())) }
                         }.disabled(!editable)
                         Text("\(Int((m.drafts[spec.control] ?? Double(v.current)).rounded()))")

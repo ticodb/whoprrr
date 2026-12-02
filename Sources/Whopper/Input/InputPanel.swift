@@ -38,9 +38,14 @@ struct InputPanel: View {
             HStack {
                 SectionLabel("Rules")
                 Spacer()
-                Button("Import from Karabiner") { c.importKarabiner() }.buttonStyle(.brandQuiet)
+                Button("Import from Karabiner") { c.importKarabiner() }.buttonStyle(.brandOutlined)
+                Button(c.learningLogitech ? "Cancel mouse button learning" : "Learn a button") {
+                    if c.learningLogitech { c.cancelLearn() } else {
+                        c.learnLogitech { cid in edit(Rule(name: Reprog.name(of: UInt16(cid)), trigger: .logi(cid), tap: .command("clipboard.open"))) }
+                    }
+                }.buttonStyle(.brandOutlined)
                 Button("Add rule") { edit(Rule(trigger: .key(0), tap: .chord(Chord(0)))) }.buttonStyle(.brand)
-            }
+            }.id(SettingsDestination.rulesAnchor)
             if c.settings.rules.isEmpty {
                 BrandCard {
                     Text("No rules yet.").font(Brand.display(15, .semibold))
@@ -48,10 +53,8 @@ struct InputPanel: View {
                         .font(Brand.caption).foregroundStyle(.secondary)
                 }
             }
-            ForEach(c.settings.rules) { r in row(r) }
-
+            deviceRules.id(SettingsDestination.mouseButtonsAnchor)
             if !c.settings.hidMappings.isEmpty { hidSection }
-            mouseSection
 
             BrandCard {
                 HStack {
@@ -85,7 +88,7 @@ struct InputPanel: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(text).font(Brand.caption)
                     HStack {
-                        Button("Grant") { PermissionRequester.request(p) }.buttonStyle(.brand)
+                        Button("Grant") { PermissionRequester.request(p) }.buttonStyle(.brandOutlined)
                         Button("Open pane") { NSWorkspace.shared.open(p.settingsURL) }.buttonStyle(.link).font(Brand.caption)
                     }
                 }
@@ -117,7 +120,7 @@ struct InputPanel: View {
 
     /// "Middle button (wheel click) → Mission Control": Logitech buttons by name, commands by title.
     private func triggerName(_ t: Trigger) -> String {
-        if case .logi(let cid) = t { return Reprog.name(of: UInt16(cid)) }
+        if case .logi(let cid) = t, let control = UInt16(exactly: cid) { return Reprog.name(of: control) }
         return t.label
     }
     private func outputName(_ o: Output) -> String {
@@ -127,31 +130,57 @@ struct InputPanel: View {
         }
         return o.summary
     }
-    private func describe(_ r: Rule) -> String {
-        let t = r.requiredMods.symbols + triggerName(r.trigger)
-        if let h = r.hold { return "\(t): tap → \(outputName(r.tap)), hold → \(outputName(h))" }
-        return "\(t) → \(outputName(r.tap))"
+    private func row(_ rule: Rule) -> some View {
+        let trigger = rule.requiredMods.symbols + triggerName(rule.trigger)
+        let filters = filterSummary(rule)
+        let action = rule.hold.map { "tap → \(outputName(rule.tap)), hold → \(outputName($0))" } ?? outputName(rule.tap)
+        return HStack(spacing: 8) {
+            Toggle(trigger,
+                   isOn: Binding(get: { rule.enabled }, set: {
+                       var updated = rule
+                       updated.enabled = $0
+                       c.save(updated)
+                   }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(trigger).font(Brand.headline)
+                if !filters.isEmpty {
+                    Text(filters).font(Brand.caption2).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 4)
+            chip(action).multilineTextAlignment(.trailing)
+            Menu {
+                Button("Edit") { edit(rule) }
+                Button("Delete", role: .destructive) { c.delete(rule.id) }
+            } label: {
+                Image(systemName: "chevron.down").font(Brand.caption.weight(.semibold))
+            }
+            .menuStyle(.button).buttonStyle(.brandText).fixedSize()
+                .accessibilityLabel("Edit \(trigger)")
+                .help("Edit \(trigger)")
+        }
     }
 
-    private func row(_ r: Rule) -> some View {
-        BrandCard {
-            HStack(alignment: .top, spacing: 8) {
-                Toggle(r.name.isEmpty ? describe(r) : r.name, isOn: Binding(get: { r.enabled }, set: { var n = r; n.enabled = $0; c.save(n) })).labelsHidden().toggleStyle(.switch).controlSize(.small)
-                VStack(alignment: .leading, spacing: 3) {
-                    if !r.name.isEmpty { Text(r.name).font(Brand.display(14.5, .semibold)) }
-                    Text(describe(r)).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 4) {
-                        if !r.layouts.isEmpty { chip(r.layouts.map { $0.rawValue.uppercased() }.joined(separator: "/") + " keyboards") }
-                        if !r.keyboardTypes.isEmpty { chip("keyboard " + r.keyboardTypes.map(String.init).joined(separator: ", ")) }
-                        if r.scope.mode != .everywhere { chip("\(r.scope.mode == .only ? "only in" : "except in") \(r.scope.bundleIDs.count) app\(r.scope.bundleIDs.count == 1 ? "" : "s")") }
-                        if let l = r.layer { chip("layer “\(l)”") }
-                    }
-                }
-                Spacer(minLength: 4)
-                Button { edit(r) } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
-                Button { c.delete(r.id) } label: { Image(systemName: "trash") }.buttonStyle(.plain)
-            }
+    private func filterSummary(_ rule: Rule) -> String {
+        var filters: [String] = []
+        if !rule.layouts.isEmpty {
+            let layouts = rule.layouts.map { $0.rawValue.uppercased() }.joined(separator: "/")
+            filters.append("Only on \(layouts) keyboards")
         }
+        if !rule.keyboardTypes.isEmpty {
+            filters.append(rule.keyboardTypes.count == 1 ? "Only on this keyboard" : "Only on selected keyboards")
+        }
+        switch rule.scope.mode {
+        case .everywhere: break
+        case .only: filters.append("Only in selected apps")
+        case .except:
+            let count = rule.scope.bundleIDs.count
+            filters.append("except in \(count) app\(count == 1 ? "" : "s")")
+        }
+        if let layer = rule.layer { filters.append("layer “\(layer)”") }
+        return filters.joined(separator: " · ")
     }
 
     private func chip(_ t: String) -> some View {
@@ -173,37 +202,82 @@ struct InputPanel: View {
 
     // MARK: Mouse
 
-    private var mouseSection: some View {
-        BrandCard {
-            HStack {
-                SectionLabel("Mouse and Logitech buttons")
-                Spacer()
-                Button(c.learningLogitech ? "Cancel mouse button learning" : "Learn a button") {
-                    if c.learningLogitech { c.cancelLearn() } else {
-                        c.learnLogitech { cid in edit(Rule(name: Reprog.name(of: UInt16(cid)), trigger: .logi(cid), tap: .command("clipboard.open"))) }
-                    }
-                }.buttonStyle(.brandQuiet)
+    private enum DeviceRow: Identifiable {
+        case rule(Rule)
+        case button(String, Trigger)
+
+        enum ID: Hashable { case rule(UUID), button(Trigger) }
+
+        var id: ID {
+            switch self {
+            case .rule(let rule): .rule(rule.id)
+            case .button(_, let trigger): .button(trigger)
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Any mouse: middle, back, forward").font(Brand.display(14.5, .semibold))
-                buttonRow(title: "Middle click", trigger: .mouse(2))
-                buttonRow(title: "Back button", trigger: .mouse(3))
-                buttonRow(title: "Forward button", trigger: .mouse(4))
+        }
+    }
+
+    private var deviceRules: some View {
+        let all = c.settings.rules
+        let mouse = all.filter { rule in
+            switch rule.trigger {
+            case .mouse, .logi(0x52), .logi(0x53), .logi(0x56): true
+            default: false
             }
+        }
+        let standardButtons = [("Middle click", Trigger.mouse(2)), ("Back button", .mouse(3)), ("Forward button", .mouse(4))]
+        let assigned = Dictionary(grouping: c.logiDevices.flatMap { device in
+            listed(device).map { ($0.cid, device.id) }
+        }, by: { $0.0 })
+        let keyboard = all.filter { if case .key = $0.trigger { true } else { false } }
+        let mouseIDs = Set(mouse.map(\.id))
+        let other = all.filter { rule in
+            guard case .logi(let cid) = rule.trigger, !mouseIDs.contains(rule.id) else { return false }
+            return UInt16(exactly: cid).flatMap { assigned[$0] } == nil
+        }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            deviceGroup("Any mouse", rules: mouse, buttons: standardButtons)
             if c.logiDevices.isEmpty {
                 Text("No Logitech device found. Move the mouse to wake it. Quit Logi Options+ first: two apps cannot both own the buttons.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(c.logiDevices) { d in
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(d.name).font(Brand.display(14.5, .semibold))
-                    ForEach(listed(d)) { ctl in logiRow(ctl) }
-                    if listed(d).isEmpty { Text("No remappable buttons reported.").font(Brand.caption2).foregroundStyle(.secondary) }
+            ForEach(c.logiDevices) { device in
+                let buttons = listed(device).map { ($0.name, Trigger.logi(Int($0.cid))) }
+                let rules = all.filter {
+                    guard case .logi(let cid) = $0.trigger, let control = UInt16(exactly: cid) else { return false }
+                    return assigned[control]?.first?.1 == device.id
+                }
+                if buttons.isEmpty {
+                    Text(device.name).font(Brand.headline)
+                    Text("No remappable buttons reported.").font(Brand.caption2).foregroundStyle(.secondary)
+                } else {
+                    deviceGroup(device.name, rules: rules, buttons: buttons)
                 }
             }
-            if !c.logiDevices.isEmpty { LogiLastPress() }
+            if !other.isEmpty { deviceGroup("Mouse and Logitech buttons", rules: other) }
+            if !keyboard.isEmpty { deviceGroup("Keyboard", rules: keyboard) }
+            LogiLastPress()
             Text("Whoprrr only takes over buttons that have a rule. Left and right click can’t be remapped. For a button that does one thing in one app, use “Add rule” and pick “Only in selected apps”.")
                 .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func deviceGroup(_ title: String, rules: [Rule], buttons: [(String, Trigger)] = []) -> some View {
+        let assigned = Set(c.settings.rules.map(\.trigger))
+        let unassigned = buttons.filter { _, trigger in
+            !assigned.contains(trigger) && !assigned.contains(logiAlias(trigger) ?? trigger)
+        }
+        let items = rules.map(DeviceRow.rule) + unassigned.map { DeviceRow.button($0.0, $0.1) }
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(Brand.headline)
+            if !items.isEmpty {
+                GroupedCard(items: items, id: \.id) { item in
+                    switch item {
+                    case .rule(let rule): row(rule)
+                    case .button(let name, let trigger): unassignedRow(title: name, trigger: trigger)
+                    }
+                }
+            }
         }
     }
 
@@ -213,40 +287,33 @@ struct InputPanel: View {
         return d.controls.filter { $0.isDivertable && !standard.contains($0.cid) }
     }
 
-    private func logiRow(_ ctl: Reprog.Control) -> some View {
-        buttonRow(title: ctl.name, trigger: .logi(Int(ctl.cid)))
+    private func logiAlias(_ trigger: Trigger) -> Trigger? {
+        switch trigger {
+        case .mouse(2): .logi(0x52)
+        case .mouse(3): .logi(0x53)
+        case .mouse(4): .logi(0x56)
+        default: nil
+        }
     }
 
-    /// The Logitech control that carries the same button, for devices whose standard buttons are diverted.
-    private func logiAlias(_ t: Trigger) -> Trigger? {
-        guard case .mouse(let b) = t else { return nil }
-        switch b { case 2: return .logi(0x52); case 3: return .logi(0x53); case 4: return .logi(0x56); default: return nil }
-    }
-
-    /// One button: its name, what it does now, and a menu to give it something to do.
-    private func buttonRow(title: String, trigger: Trigger) -> some View {
-        let alias = logiAlias(trigger)
-        let rule = c.settings.rules.first { ($0.trigger == trigger || (alias != nil && $0.trigger == alias!)) && $0.requiredMods.isEmpty && $0.layer == nil }
-        return HStack(spacing: 6) {
-            Text(title).font(Brand.caption)
-            Spacer()
-            if let rule {
-                Text(outputName(rule.tap)).font(Brand.caption).foregroundStyle(Brand.accentText).lineLimit(1)
-                Button { edit(rule) } label: { Image(systemName: "pencil") }.buttonStyle(.plain)
-                Button { c.delete(rule.id) } label: { Image(systemName: "trash") }.buttonStyle(.plain)
-            } else {
-                if case .mouse(let b) = trigger {
-                    Text(b == 3 ? "Default: Back in browsers and Finder" : b == 4 ? "Default: Forward in browsers and Finder" : "Default: middle click")
-                        .font(Brand.caption2).foregroundStyle(.secondary)
-                }
-                assignMenu(title: title, trigger: trigger)
+    private func unassignedRow(title: String, trigger: Trigger) -> some View {
+        let detail: String = switch trigger {
+        case .mouse(2): "Default: middle click"
+        case .mouse(3): "Default: Back in browsers and Finder"
+        case .mouse(4): "Default: Forward in browsers and Finder"
+        default: ""
+        }
+        return HStack(spacing: 8) {
+            Color.clear.frame(width: 28).accessibilityHidden(true)
+            GroupedRow(title: title, detail: detail) {
+                assignMenu(title: title, trigger: trigger).accessibilityLabel("Assign \(title)")
             }
         }
     }
 
     private func assignMenu(title: String, trigger: Trigger) -> some View {
         func give(_ o: Output) { c.save(Rule(name: title, trigger: trigger, tap: o)) }
-        return Menu("Assign") {
+        return Menu {
             ForEach(CommonActions.categories, id: \.self) { cat in
                 Menu(cat) {
                     ForEach(CommonActions.all.filter { $0.category == cat }) { a in
@@ -269,7 +336,8 @@ struct InputPanel: View {
             Divider()
             Button("Open an app") { if let b = OutputEditor.chooseApp() { give(.openApp(b)) } }
             Button("Key combo or something else") { edit(Rule(name: title, trigger: trigger, tap: .chord(Chord(0)))) }
-        }.menuStyle(.button).buttonStyle(.brandQuiet).fixedSize()
+        } label: { MenuButtonLabel(title: "Assign") }
+        .menuStyle(.button).buttonStyle(.brandOutlined).fixedSize()
     }
 
     static func name(_ usage: UInt64) -> String {
@@ -411,7 +479,7 @@ struct RuleEditor: View {
 
             HStack {
                 Spacer()
-                Button("Cancel") { stopLearning(); onCancel() }.buttonStyle(.brandQuiet)
+                Button("Cancel") { stopLearning(); onCancel() }.buttonStyle(.brandPlain)
                 Button("Save") { stopLearning(); var r = rule; r.hold = dual ? holdOut : nil; onSave(r) }.keyboardShortcut(.defaultAction).buttonStyle(.brand).disabled(saveDisabled)
             }
         }

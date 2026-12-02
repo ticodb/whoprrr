@@ -25,13 +25,27 @@ struct MainWindowView: View {
     @ObservedObject private var backups = Shared.backups
     @ObservedObject private var picklsss = PicklsssController.shared
     @AppStorage("whoprrr.pinnedSettings") private var pinnedSettings = ""
+    @AppStorage(AppearanceChoice.storageKey) private var appearanceRaw = AppearanceChoice.system.rawValue
     @State private var recent: [String] = []
     @State private var showsContextHelp = false
     @State private var showsRestoreHistory = false
     @FocusState private var finderButtonFocused: Bool
 
+    private var appearance: AppearanceChoice { AppearanceChoice(rawValue: appearanceRaw) ?? .system }
+
+    /// Pages that Quick controls always shows, so there is nothing to pin.
+    private func isAlwaysInQuickControls(_ destination: SettingsDestination) -> Bool {
+        guard destination.anchor == nil else { return false }
+        switch destination.page {
+        case .recipes, .feature(.clipboard), .feature(.microphone), .feature(.windows): return true
+        case .feature(.audio): return destination.audio == .sound
+        default: return false
+        }
+    }
+
     private var pins: [SettingsDestination] {
         pinnedSettings.split(separator: ",").compactMap { token in SettingsDestination.available.first { $0.id == token } }
+            .filter { !isAlwaysInQuickControls($0) }
     }
 
     private var destination: SettingsDestination? {
@@ -77,12 +91,19 @@ struct MainWindowView: View {
                             } else { PageContent(page: nav.page) }
                             if !inDrawer, let destination { contextualActions(destination) }
                         }
-                        .id("page-top")
                         .padding(24)
+                        .id("page-top")
                         .frame(maxWidth: inDrawer ? .infinity : 680, alignment: .topLeading)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }
-                    .onChange(of: destination?.id) { _, _ in reader.scrollTo("page-top", anchor: .top) }
+                    .onChange(of: destination?.id) { _, _ in
+                        if nav.finderAnchor == nil { reader.scrollTo("page-top", anchor: .top) }
+                    }
+                    .onChange(of: nav.finderAnchor) { _, anchor in
+                        guard !inDrawer, let anchor else { return }
+                        reader.scrollTo(anchor, anchor: .top)
+                        nav.finderAnchor = nil
+                    }
                 }
                 .overlay(alignment: .top) {
                     if let milestone = picklsss.milestone {
@@ -96,6 +117,8 @@ struct MainWindowView: View {
         .frame(minWidth: inDrawer ? nil : 860, minHeight: inDrawer ? nil : 620)
         .tint(Brand.violetBright)
         .environment(\.isMainWindow, !inDrawer)
+        .disabled(!inDrawer && nav.showsSettingsFinder)
+        .accessibilityHidden(!inDrawer && nav.showsSettingsFinder)
         .sheet(item: Binding(get: { presentsAutoSwitch ? recipes.pendingSwitch : nil },
                              set: { if presentsAutoSwitch, $0 == nil, recipes.pendingSwitch != nil { recipes.resolveSwitch(.stay) } })) { AutoSwitchSheet(pending: $0) }
         .sheet(item: Binding(get: { presentsSheets ? nav.userSheet : nil },
@@ -126,17 +149,41 @@ struct MainWindowView: View {
         } message: {
             Text(saveBar.problem ?? "")
         }
-        .sheet(isPresented: Binding(get: { !inDrawer && nav.showsSettingsFinder }, set: {
-            if !inDrawer { nav.showsSettingsFinder = $0 }
-        }), onDismiss: {
-            if !inDrawer { finderButtonFocused = true }
-        }) {
-            SettingsFinder(current: destination, recent: recent, pinned: pins)
-        }
         .sheet(isPresented: $showsContextHelp) {
             if let destination { SettingsGuideSheet(destination: destination) }
         }
-        .sheet(isPresented: $showsRestoreHistory) { RestoreHistorySheet(controller: backups) }
+        .overlay(alignment: .bottomTrailing) {
+            if !inDrawer, nav.page == .backups, let toast = backups.pointRestoreToast, let status = backups.status {
+                RestoreToast(status: status, controller: backups)
+                    .frame(maxWidth: 430).padding(20)
+                    .task(id: toast) {
+                        try? await Task.sleep(for: .seconds(10))
+                        if !Task.isCancelled { backups.dismissPointRestoreToast() }
+                    }
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if showsRestoreHistory {
+                RecentRestorePanel(controller: backups) { showsRestoreHistory = false }
+                    .overlay(alignment: .leading) { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
+                    .shadow(color: .black.opacity(0.18), radius: 10, x: -3)
+            }
+        }
+        .overlay(alignment: .top) {
+            if !inDrawer && nav.showsSettingsFinder {
+                ZStack(alignment: .top) {
+                    Color.black.opacity(0.25)
+                        .contentShape(Rectangle())
+                        .onTapGesture(perform: closeFinder)
+                        .accessibilityHidden(true)
+                    SettingsFinder(current: destination, recent: recent, pinned: pins, close: closeFinder)
+                        .padding(.top, 78)
+                }
+            }
+        }
+        .onChange(of: nav.windowOpen) { _, open in
+            if !inDrawer && !open { nav.showsSettingsFinder = false }
+        }
         .onChange(of: destination?.id) { _, id in
             guard !inDrawer, let id else { return }
             recent.removeAll { $0 == id }
@@ -145,19 +192,52 @@ struct MainWindowView: View {
         }
     }
 
+    private func closeFinder() {
+        nav.showsSettingsFinder = false
+        finderButtonFocused = true
+    }
+
     private var headerBar: some View {
         HStack(spacing: 10) {
             Button {
                 nav.showsSettingsFinder = true
             } label: {
-                Label("Find settings", systemImage: "magnifyingglass")
+                HStack(spacing: 8) {
+                    Label("Search settings", systemImage: "magnifyingglass").font(Brand.subheadline)
+                    Spacer()
+                    Text("⌘K").font(Brand.caption.monospaced()).accessibilityHidden(true)
+                }
+                .foregroundStyle(.secondary)
+                .frame(width: 205)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(finderButtonFocused ? Brand.accentText : Color.primary.opacity(0.16),
+                                  lineWidth: finderButtonFocused ? 2 : 1))
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.brandQuiet)
+            .buttonStyle(.plain)
+            .focusable()
             .focused($finderButtonFocused)
-            .help("Find settings and help (Command–K)")
-            Button("Recent restores") { showsRestoreHistory = true }.buttonStyle(.brandPlain)
+            .accessibilityInputLabels(["Search settings"])
+            .help("Search settings (⌘K)")
             Spacer(minLength: 0)
-            Button("Quick controls") { nav.page = .quick }.buttonStyle(.brandPlain)
+            Button {
+                let next = appearance.next
+                appearanceRaw = next.rawValue
+                next.apply()
+            } label: {
+                Image(systemName: appearance.symbol)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Look: \(appearance.title). Click to change.")
+            .accessibilityLabel("Look: \(appearance.title)")
+            .accessibilityHint("Switches between light, dark and the same as your Mac")
+            Button("Recent restores") { showsRestoreHistory.toggle() }.buttonStyle(.brandText)
         }
         .padding(.horizontal, 24).padding(.vertical, 8)
     }
@@ -167,15 +247,15 @@ struct MainWindowView: View {
         return VStack(alignment: .leading, spacing: 8) {
             Divider()
             HStack {
-                Button("Help with \(destination.title)") { showsContextHelp = true }.buttonStyle(.brandPlain)
+                Button("Help with \(destination.title)") { showsContextHelp = true }.buttonStyle(.brandText)
                 Spacer(minLength: 0)
-                if destination.page != .quick {
+                if destination.page != .quick, !isAlwaysInQuickControls(destination) {
                     Button(pinned ? "Unpin from Quick controls" : "Pin to Quick controls") {
                         var ids = pins.map(\.id)
                         if pinned { ids.removeAll { $0 == destination.id } }
                         else { ids.append(destination.id) }
                         pinnedSettings = ids.joined(separator: ",")
-                    }.buttonStyle(.brandPlain)
+                    }.buttonStyle(.brandText)
                 }
             }
         }

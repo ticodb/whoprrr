@@ -144,10 +144,11 @@ struct PanelHeader<Trailing: View>: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: symbol).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
-                .frame(width: 34, height: 34).background(Brand.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .frame(width: 34, height: 34).background(Brand.tile, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
-                    Text(title).font(Brand.display(19, .semibold)).layoutPriority(1)
+                    Text(title).font(Brand.display(19, .semibold)).layoutPriority(1).accessibilityAddTraits(.isHeader)
                 }
                 if let subtitle { Text(subtitle).font(Brand.caption).foregroundStyle(.secondary) }
             }
@@ -164,6 +165,63 @@ struct BrandCard<Content: View>: View {
             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.11)))
+    }
+}
+
+struct MenuButtonLabel: View {
+    let title: String
+    var symbol: String? = nil
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+            Text(title)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                .accessibilityHidden(true)
+        }
+    }
+}
+
+struct GroupedCard<Data: RandomAccessCollection, ID: Hashable, Row: View>: View {
+    let items: Data
+    let id: KeyPath<Data.Element, ID>
+    @ViewBuilder let row: (Data.Element) -> Row
+
+    var body: some View {
+        BrandCard {
+            ForEach(items, id: id) { item in
+                if item[keyPath: id] != items.first?[keyPath: id] { Divider() }
+                row(item)
+            }
+        }
+    }
+}
+
+struct GroupedRow<Trailing: View>: View {
+    let title: String
+    let detail: String
+    var symbol: String? = nil
+    var symbolColor: Color = .secondary
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let symbol {
+                Image(systemName: symbol).foregroundStyle(symbolColor)
+                    .frame(width: 21).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(Brand.headline)
+                if !detail.isEmpty {
+                    Text(detail).font(Brand.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
@@ -194,23 +252,44 @@ struct StatusChip: View {
 }
 
 struct BrandButtonStyle: ButtonStyle {
-    enum Kind { case primary, secondary, plain }
-    var kind: Kind = .secondary
+    enum Kind { case primary, outlined, text, plain }
+    var kind: Kind = .outlined
     @Environment(\.isEnabled) private var enabled
+
+    private var foreground: Color {
+        switch kind {
+        case .primary: .white
+        case .text: Brand.accentText
+        case .outlined, .plain: .primary
+        }
+    }
+
+    private var background: Color {
+        switch kind {
+        case .primary: Brand.violet
+        case .plain: Color.primary.opacity(0.12)
+        case .outlined, .text: .clear
+        }
+    }
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 14, weight: .semibold, design: .rounded))
-            .padding(.horizontal, 13).padding(.vertical, 6)
-            .foregroundStyle(kind == .plain ? Color.primary : Color.white)
-            // Primary is the deeper violet, quiet is the "on switch" violet: both solid with white text, so neither reads as dimmed.
-            // Plain is for the ways out of a step (Back, Not now, Cancel): neutral, so the step's own action is the one that stands out.
-            .background(kind == .plain ? AnyShapeStyle(Color.primary.opacity(0.12)) : AnyShapeStyle(kind == .primary ? Brand.violet : Brand.violetBright), in: Capsule())
+            .padding(.horizontal, kind == .text ? 4 : 13).padding(.vertical, 6)
+            .foregroundStyle(foreground)
+            .background(background, in: Capsule())
+            .overlay {
+                if kind == .outlined { Capsule().strokeBorder(Color.primary.opacity(0.24), lineWidth: 1) }
+            }
+            .contentShape(Capsule())
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
     }
 }
 extension ButtonStyle where Self == BrandButtonStyle {
     static var brand: BrandButtonStyle { BrandButtonStyle(kind: .primary) }
-    static var brandQuiet: BrandButtonStyle { BrandButtonStyle(kind: .secondary) }
+    static var brandOutlined: BrandButtonStyle { BrandButtonStyle(kind: .outlined) }
+    static var brandText: BrandButtonStyle { BrandButtonStyle(kind: .text) }
+    static var brandQuiet: BrandButtonStyle { .brandOutlined }
     static var brandPlain: BrandButtonStyle { BrandButtonStyle(kind: .plain) }
 }
 

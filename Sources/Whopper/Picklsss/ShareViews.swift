@@ -6,10 +6,11 @@ struct ShareChoices: View {
     let start: (ShareSession.Mode) -> Void
 
     var body: some View {
-        Menu("Share") {
+        Menu {
             Button("Publicly on Picklsss") { start(.share) }
             Button("As a file") { start(.file) }
-        }.fixedSize()
+        } label: { MenuButtonLabel(title: "Share") }
+        .menuStyle(.button).buttonStyle(.brandOutlined).fixedSize()
     }
 }
 

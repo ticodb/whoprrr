@@ -29,11 +29,11 @@ struct RecipesView: View {
                     Button("Delete", role: .destructive) { confirmDelete(recipe) }.buttonStyle(.brandQuiet)
                 }
             } else {
-                PanelHeader("Recipes", symbol: "fork.knife") {
+                PanelHeader("Recipes", symbol: "fork.knife", subtitle: "Your saved setups") {
                     Menu("New recipe") {
                         Button("Save this setup as a recipe") { Shared.newRecipe() }
                         Button("Scan my gear") { nav.page = .welcome }
-                    }.fixedSize()
+                    }.menuStyle(.button).buttonStyle(recipes.recipes.isEmpty ? .brandOutlined : .brand).fixedSize()
                 }
             }
             if let n = recipes.notice {
@@ -145,7 +145,7 @@ struct RecipesView: View {
                 Button(active ? "Reapply" : "Apply") {
                     recipes.apply(recipe.id)
                     othersExpanded = false
-                }.buttonStyle(.brand)
+                }.buttonStyle(.brandOutlined)
             }
         }
     }
@@ -363,7 +363,7 @@ struct NewRecipeSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet)
+                Button("Cancel") { dismiss() }.buttonStyle(.brandPlain)
                 Button("Save recipe") {
                     guard Shared.saveBar.flush() else { return }
                     recipes.create(name: name.trimmingCharacters(in: .whitespaces), symbol: symbol, includes: includes,
@@ -402,7 +402,7 @@ struct RenameRecipeSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet)
+                Button("Cancel") { dismiss() }.buttonStyle(.brandPlain)
                 Button("Save") { recipes.rename(recipe.id, to: name.trimmingCharacters(in: .whitespaces), symbol: symbol); dismiss() }
                     .buttonStyle(.brand).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty).keyboardShortcut(.defaultAction)
             }

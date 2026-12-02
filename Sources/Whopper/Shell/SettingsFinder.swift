@@ -18,6 +18,8 @@ struct SettingsDestination: Identifiable, Equatable {
     let anchor: String?
 
     static let typingLanguageAnchor = "typingLanguage"
+    static let rulesAnchor = "rules"
+    static let mouseButtonsAnchor = "mouseButtons"
 
     var id: String { audio.map { "audio." + $0.rawValue } ?? anchor.map { page.storageName + "." + $0 } ?? page.storageName }
 
@@ -38,6 +40,7 @@ struct SettingsDestination: Identifiable, Equatable {
         if let audio { nav.audioSection = audio }
         nav.page = page
         if anchor == Self.typingLanguageAnchor { nav.selectedRecipe = activeRecipe ?? Shared.recipes.activeID }
+        else if let anchor { nav.finderAnchor = anchor }
     }
 
     static func current(page: AppPage, audio: AudioSection) -> Self? {
@@ -93,6 +96,12 @@ struct SettingsDestination: Identifiable, Equatable {
               "Pick a layout or set a keyboard shortcut. Review any shortcut conflict before replacing it."),
         .init("Keys and mouse", "keyboard", .feature(.remap), .mac, "remap rule mouse keyboard overlap",
               "Choose where each rule applies and what starts it. If two rules overlap, review the app and trigger on each."),
+        .init("Rules", "keyboard", .feature(.remap), .mac, "remap rule mouse keyboard overlap",
+              "Choose where each rule applies and what starts it. If two rules overlap, review the app and trigger on each.",
+              anchor: rulesAnchor),
+        .init("Mouse and Logitech buttons", "computermouse", .feature(.remap), .mac, "mouse buttons remap assign",
+              "Whoprrr only takes over buttons that have a rule.",
+              anchor: mouseButtonsAnchor),
         .init("Clipboard", "doc.on.clipboard", .feature(.clipboard), .mac, "missing disappeared history snippet paste recipe",
               "Clipboard stays visible when a recipe turns it off. Turn it on to use your kept history and snippets."),
         .init("Features", "square.grid.2x2", .features, .app, "toggle enable turn off recipe hidden",
@@ -110,68 +119,124 @@ struct SettingsFinder: View {
     let current: SettingsDestination?
     let recent: [String]
     let pinned: [SettingsDestination]
+    let close: () -> Void
     @EnvironmentObject private var nav: WindowNav
-    @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
     @State private var query = ""
     @State private var selection: String?
-    @State private var guide: SettingsDestination?
 
     private var matches: [SettingsDestination] {
         let items = SettingsDestination.available
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !term.isEmpty { return SettingsDestination.search(term, among: items) }
+        if !term.isEmpty {
+            let matches = SettingsDestination.search(term, among: items)
+            return matches.filter { $0.anchor == nil } + matches.filter { $0.anchor != nil }
+        }
         var seen = Set<String>()
         let suggestions = [current].compactMap { $0 } + pinned + recent.compactMap { id in items.first { $0.id == id } } + items
-        return Array(suggestions.filter { seen.insert($0.id).inserted }.prefix(7))
+        let unique = suggestions.filter { seen.insert($0.id).inserted }
+        return Array(unique.filter { $0.anchor == nil }.prefix(4)) + Array(unique.filter { $0.anchor != nil }.prefix(3))
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PanelHeader("Find settings and help", symbol: "magnifyingglass")
-            if let guide {
-                Text(guide.title).font(Brand.headline).accessibilityAddTraits(.isHeader)
-                Text(guide.guide).font(Brand.body).fixedSize(horizontal: false, vertical: true)
-                HStack {
-                    Button("Back") { self.guide = nil; focused = true }.buttonStyle(.brandQuiet)
-                    Spacer()
-                    Button("Open \(guide.title)") { open(guide) }.buttonStyle(.brand)
-                }
-            } else {
-                HStack {
-                    TextField("Search settings and help", text: $query, prompt: Text("Try “sound stopped” or “mic presets”"))
-                        .textFieldStyle(.roundedBorder)
-                        .focused($focused)
-                        .onSubmit { if let match = matches.first(where: { $0.id == selection }) ?? matches.first { open(match) } }
-                        .onMoveCommand(perform: move)
-                    if !query.isEmpty { Button("Clear") { query = ""; focused = true }.buttonStyle(.brandPlain) }
-                }
-                if matches.isEmpty {
-                    Text("No matches. Try “restore”, “paste” or “sound”.").font(Brand.subheadline).foregroundStyle(.secondary)
-                } else {
-                    List(matches, selection: $selection) { item in
-                        HStack {
-                            Label(item.title, systemImage: item.symbol)
-                            Spacer()
-                            Button("Help") { guide = item }.buttonStyle(.borderless).accessibilityLabel("Help with \(item.title)")
-                        }
-                        .tag(item.id)
-                        .onTapGesture(count: 2) { open(item) }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 9) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search settings", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(Brand.body)
+                    .focused($focused)
+                    .onSubmit(openSelection)
+                    .onKeyPress(.return) {
+                        openSelection()
+                        return .handled
                     }
-                    .frame(height: 240)
-                }
-                HStack {
-                    Spacer()
-                    Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.brandQuiet)
-                    Button("Open setting") {
-                        if let match = matches.first(where: { $0.id == selection }) ?? matches.first { open(match) }
-                    }.buttonStyle(.brand).disabled(matches.isEmpty)
+                    .onMoveCommand(perform: move)
+                    .onKeyPress(.escape) {
+                        close()
+                        return .handled
+                    }
+                if !query.isEmpty {
+                    Button("Clear") { query = ""; focused = true }.buttonStyle(.brandText)
                 }
             }
+            .padding(.horizontal, 14).frame(minHeight: 45)
+            Divider()
+            if matches.isEmpty { noMatches }
+            else { resultList }
         }
-        .padding(22).frame(width: 470)
-        .onAppear { focused = true; selection = matches.first?.id }
+        .frame(width: 510)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.16)))
+        .shadow(color: .black.opacity(0.26), radius: 20, y: 8)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Search settings")
+        .task {
+            selection = matches.first?.id
+            focused = true
+        }
+        .onExitCommand(perform: close)
         .onChange(of: query) { _, _ in selection = matches.first?.id }
+    }
+
+    private var noMatches: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("No settings match \"\(query)\".")
+            HStack(spacing: 4) {
+                Button("Check Features") { nav.page = .features; close() }
+                    .buttonStyle(.plain).foregroundStyle(Brand.accentText)
+                Text("if the thing you want is switched off.")
+            }
+        }
+        .font(Brand.subheadline).foregroundStyle(.secondary)
+        .padding(14)
+    }
+
+    private var resultList: some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    results("Pages", items: matches.filter { $0.anchor == nil })
+                    results("Settings", items: matches.filter { $0.anchor != nil })
+                }.padding(8)
+            }
+            .frame(height: 321)
+            .onChange(of: selection) { _, id in
+                if let id { reader.scrollTo(id) }
+            }
+        }
+    }
+
+    @ViewBuilder private func results(_ title: String, items: [SettingsDestination]) -> some View {
+        if !items.isEmpty {
+            SectionLabel(title).padding(.leading, 8)
+            ForEach(items) { item in
+                let selected = item.id == selection
+                let pageName = item.anchor == nil ? item.title
+                    : SettingsDestination.sidebar.first { $0.page == item.page && $0.audio == item.audio }?.title ?? item.title
+                Button { open(item) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: item.symbol).foregroundStyle(Brand.accentText)
+                            .frame(width: 18).accessibilityHidden(true)
+                        Text(item.title).font(Brand.subheadline)
+                        Spacer()
+                        Text(pageName).font(Brand.caption).foregroundStyle(.secondary)
+                            .accessibilityHidden(pageName == item.title)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(selected ? Brand.violet.opacity(0.16) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(selected ? .defaultAction : nil)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .onKeyPress(.return) {
+                    open(item)
+                    return .handled
+                }
+                .id(item.id)
+            }
+        }
     }
 
     private func move(_ direction: MoveCommandDirection) {
@@ -181,7 +246,14 @@ struct SettingsFinder: View {
         selection = matches[next].id
     }
 
-    private func open(_ item: SettingsDestination) { item.open(in: nav); dismiss() }
+    private func openSelection() {
+        if let match = matches.first(where: { $0.id == selection }) ?? matches.first { open(match) }
+    }
+
+    private func open(_ item: SettingsDestination) {
+        item.open(in: nav)
+        close()
+    }
 }
 
 struct SettingsGuideSheet: View {
@@ -213,64 +285,6 @@ struct FeatureOffView: View {
             Text(feature == .clipboard ? "Your saved history and snippets are kept." : "Your settings are kept.")
                 .font(Brand.body).foregroundStyle(.secondary)
             Button("Turn on \(feature.shortTitle)") { features.setEnabled(feature, true) }.buttonStyle(.brand)
-        }
-    }
-}
-
-struct QuickSettingsView: View {
-    var pins: [SettingsDestination] = []
-    @EnvironmentObject private var nav: WindowNav
-    @EnvironmentObject private var features: FeatureStore
-    @EnvironmentObject private var recipes: RecipeStore
-    @EnvironmentObject private var audio: AudioModel
-    @EnvironmentObject private var windows: WindowModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PanelHeader("Quick controls", symbol: "slider.horizontal.3")
-            BrandCard {
-                shortcut("Active recipe", detail: recipes.active?.name ?? "No recipe active", action: "Open recipes") { nav.page = .recipes }
-            }
-            if !pins.isEmpty {
-                SectionLabel("Pinned settings")
-                ViewThatFits(in: .horizontal) {
-                    HStack { pinnedButtons }
-                    VStack(alignment: .leading, spacing: 6) { pinnedButtons }
-                }
-            }
-            shortcut("Playback", detail: features.isEnabled(.audio) ? "\(audio.playbackRoute) · \(audio.playbackOutputName)" : "Audio is off",
-                     action: "Open playback") {
-                nav.audioSection = AppInfo.soundEnabled ? .sound : .equalizer
-                nav.page = .feature(.audio)
-            }
-            Divider()
-            shortcut("Microphone", detail: features.isEnabled(.microphone) ? audio.microphoneCaptureTitle : "Microphone is off",
-                     action: "Open mic settings") { nav.page = .feature(.microphone) }
-            Divider()
-            shortcut("Clipboard", detail: features.isEnabled(.clipboard) ? "Open history and snippets" : "Off in this setup · Your history is kept",
-                     action: "View Clipboard settings") { nav.page = .feature(.clipboard) }
-            Divider()
-            let canSnap = features.isEnabled(.windows) && windows.trusted
-            shortcut("Window layouts", detail: canSnap ? "Move the previous app’s window to the left half." : "Open settings to check access.",
-                     action: canSnap ? "Snap left" : "Open window layouts") {
-                if canSnap { windows.runOnPreviousApp(.leftHalf) }
-                else { nav.page = .feature(.windows) }
-            }
-        }
-    }
-
-    private var pinnedButtons: some View {
-        ForEach(pins) { item in Button(item.title) { item.open(in: nav) }.buttonStyle(.brandQuiet) }
-    }
-
-    private func shortcut(_ title: String, detail: String, action: String, open: @escaping () -> Void) -> some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(Brand.headline)
-                Text(detail).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            Button(action, action: open).buttonStyle(.brandQuiet)
         }
     }
 }

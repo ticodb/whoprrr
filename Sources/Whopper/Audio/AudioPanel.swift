@@ -347,7 +347,7 @@ struct VSlider: View {
             ZStack(alignment: .top) {
                 Capsule().fill(.quaternary).frame(width: 4).frame(maxWidth: .infinity)
                 Rectangle().fill(.secondary.opacity(0.4)).frame(width: 12, height: 1).position(x: g.size.width / 2, y: g.size.height / 2)
-                Circle().fill(Color.accentColor).frame(width: 12, height: 12).position(x: g.size.width / 2, y: y)
+                Circle().fill(Brand.violetBright).frame(width: 12, height: 12).position(x: g.size.width / 2, y: y)
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { d in

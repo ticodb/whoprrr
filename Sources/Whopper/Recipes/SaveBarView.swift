@@ -188,7 +188,7 @@ struct RecipeChangesPopover: View {
                     if let problem { Text(problem).font(Brand.caption).foregroundStyle(StatusChip.Tone.bad.text) }
                     HStack {
                         Spacer()
-                        Button("Cancel") { self.name = nil; problem = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                        Button("Cancel") { self.name = nil; problem = nil }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                         Button("Save") {
                             if bar.saveAsNew(name: name.trimmingCharacters(in: .whitespacesAndNewlines)) { dismiss() }
                             else { problem = bar.problem; bar.problem = nil }

@@ -30,7 +30,7 @@ struct SectionControls: View {
             if reuse.key == "audio.mic" {
                 HStack {
                     Button("Save \(reuse.presetName)") { Shared.presentSheet { SaveSectionCopy(reuse: reuse) } }
-                        .buttonStyle(.brandQuiet).disabled(!canSaveCopy)
+                        .buttonStyle(.brand).disabled(!canSaveCopy)
                     Menu("Saved mic presets") {
                         choices("Saved by you", reuse.savedCopies(in: library))
                     }
@@ -43,7 +43,7 @@ struct SectionControls: View {
             Text(recipe.map { "Saved in \($0.name)" } ?? "Not in a recipe")
                 .font(Brand.caption).foregroundStyle(.secondary).lineLimit(1).layoutPriority(1)
             Spacer(minLength: 0)
-            Menu("Copy from") {
+            Menu {
                 choices("Other recipes", reuse.otherRecipes(in: recipes))
                 if !reuse.isAudioPreset { choices("Saved by you", reuse.savedCopies(in: library)) }
                 let builtIns = reuse.builtIns(in: library)
@@ -51,8 +51,8 @@ struct SectionControls: View {
                 Section("From the shelf") {
                     Button("Browse Picklsss") { PicklsssController.shared.browse(section: shelfSection) }
                 }
-            }
-            .fixedSize()
+            } label: { MenuButtonLabel(title: "Copy from") }
+            .menuStyle(.button).buttonStyle(.brandOutlined).fixedSize()
             if let sharedSection { ShareSectionButton(section: sharedSection) }
             Menu {
                 if !reuse.isAudioPreset {
@@ -70,8 +70,8 @@ struct SectionControls: View {
                         Shared.newRecipe()
                     }
                 }
-            } label: { Label("Preset actions", systemImage: "slider.horizontal.3") }
-                .menuStyle(.borderlessButton).fixedSize()
+            } label: { MenuButtonLabel(title: "Preset actions", symbol: "slider.horizontal.3") }
+                .menuStyle(.button).buttonStyle(.brandText).fixedSize()
                 .accessibilityLabel("Preset actions for \(reuse.section.title)")
             }
         }
@@ -171,7 +171,7 @@ struct ReplaceSectionCopy: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                 Button(selected.map { "Update “\($0.name)”" } ?? "Update") {
                     guard let selected else { return }
                     reuse.replaceCopy(selected, in: library, bar: bar)
@@ -201,7 +201,7 @@ private struct SaveSectionCopy: View {
             if nameTaken { Text("A saved copy already has that name. Choose another name.").font(Brand.caption) }
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                Button("Cancel") { dismiss() }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                 Button("Save", action: save).buttonStyle(.brand).keyboardShortcut(.defaultAction)
                     .disabled(cleanName.isEmpty || nameTaken)
             }

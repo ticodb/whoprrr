@@ -54,7 +54,7 @@ struct BackupReviewSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Cancel") { controller.review = nil }.buttonStyle(.brandQuiet).keyboardShortcut(.cancelAction)
+                Button("Cancel") { controller.review = nil }.buttonStyle(.brandPlain).keyboardShortcut(.cancelAction)
                 Button(buttonTitle, action: proceed).buttonStyle(.brand)
                     .disabled(item.action == .restore && (picked.isEmpty || controller.reviewNeedsRefresh))
             }
@@ -133,6 +133,7 @@ struct BackupReviewSheet: View {
 }
 
 struct BackupsView: View {
+    @Environment(\.isMainWindow) private var isMainWindow
     @ObservedObject var controller: BackupController
     @EnvironmentObject private var recipes: RecipeStore
     @EnvironmentObject private var presets: PresetLibrary
@@ -147,9 +148,9 @@ struct BackupsView: View {
             PanelHeader("Restore and import", symbol: "archivebox", subtitle: "Saved automatically on this Mac")
             HStack(spacing: 8) {
                 if hasSavedSettings {
-                    Button("Export a backup file") { controller.prepareExport() }.buttonStyle(.brandQuiet)
+                    Button("Export a backup file") { controller.prepareExport() }.buttonStyle(.brandOutlined)
                 }
-                Button("Open a backup file") { controller.chooseFile() }.buttonStyle(.brandQuiet)
+                Button("Open a backup file") { controller.chooseFile() }.buttonStyle(.brandOutlined)
             }
             if let failure = controller.pointFailure {
                 BrandCard {
@@ -162,22 +163,46 @@ struct BackupsView: View {
                     }
                 }
             }
-            if let status = controller.status {
+            if (!isMainWindow || controller.pointRestoreToast == nil), let status = controller.status {
                 HStack {
                     Label(status, systemImage: "checkmark.circle").font(Brand.caption)
                     Spacer()
                     if controller.canUndoRestore {
-                        Button("Undo restore") { controller.undoRestore() }.buttonStyle(.brandQuiet)
+                        Button("Undo restore") { controller.undoRestore() }.buttonStyle(.brandOutlined)
                     }
                     if controller.canRedoRestore {
                         Button("Redo restore") { controller.redoRestore() }.buttonStyle(.brandQuiet)
                     }
                     Button { controller.status = nil } label: { Image(systemName: "xmark") }
                         .buttonStyle(.plain).accessibilityLabel("Dismiss backup message")
-                }.foregroundStyle(StatusChip.Tone.good.text)
+                }
+                .padding(10)
+                .background(StatusChip.Tone.good.color.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                .foregroundStyle(StatusChip.Tone.good.text)
             }
             RestorePointsView(controller: controller)
         }
+    }
+}
+
+struct RestoreToast: View {
+    let status: String
+    @ObservedObject var controller: BackupController
+
+    var body: some View {
+        BrandCard {
+            HStack(spacing: 10) {
+                Label(status, systemImage: "checkmark.circle.fill")
+                    .font(Brand.caption)
+                    .foregroundStyle(StatusChip.Tone.good.text)
+                Spacer()
+                Button("Undo") { controller.undoRestore() }.buttonStyle(.brandText)
+                Button { controller.dismissPointRestoreToast() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).accessibilityLabel("Dismiss backup message")
+            }
+        }
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
     }
 }
 
@@ -186,6 +211,10 @@ struct RestorePointsView: View {
     @ObservedObject private var updates = UpdateController.shared
     @EnvironmentObject private var audio: AudioModel
     @EnvironmentObject private var display: AppModel
+
+    @State private var counts: [URL: Int] = [:]
+    @State private var selected: URL?
+    @State private var confirmation: BackupController.PointReview?
 
     @State private var points: [RestorePointStore.Point]?
     @State private var review: BackupController.PointReview?
@@ -203,47 +232,92 @@ struct RestorePointsView: View {
                 } else if let points {
                     if points.isEmpty {
                         Text("No restore points yet. Whoprrr saves one when you finish an editing visit.").font(Brand.body)
+                    } else {
+                        GroupedCard(items: points, id: \.id) { pointRow($0) }
                     }
-                    ForEach(points) { point in pointRow(point) }
                 } else {
                     ProgressView()
                 }
             }
         }
         .task(id: controller.status) {
-            do { points = try await controller.listPoints(); failure = nil }
-            catch { failure = "Could not open restore points." }
+            do {
+                let listed = try await controller.listPoints()
+                points = listed
+                counts = (try? controller.differenceCounts(for: listed)) ?? [:]
+                failure = nil
+            } catch { failure = "Could not open restore points." }
+        }
+        .alert(confirmationTitle,
+               isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
+               presenting: confirmation) { item in
+            Button("Cancel", role: .cancel) {}
+            Button("Restore") {
+                let ids = review == nil ? Set(item.comparison.lines.map(\.id)) : picked
+                if controller.restore(item, picked: ids) { review = nil }
+            }
+        } message: { _ in
+            Text("Today's state is kept as a restore point, so you can undo this.")
         }
     }
 
+    private var confirmationTitle: String {
+        guard let point = confirmation?.point, case .backup(let backup) = point.contents else { return "Restore" }
+        let recipeName = (try? backup.activeRecipeName()) ?? "settings"
+        return "Restore \(recipeName) to \(RecipeWording.restorePointDate(point.date))?"
+    }
+
     private func pointRow(_ point: RestorePointStore.Point) -> some View {
-        BrandCard {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(RecipeWording.restorePointDate(point.date)).font(Brand.subheadline.weight(.semibold))
-                    switch point.contents {
-                    case .backup:
-                        Text(point.reason).font(Brand.caption)
-                        Text(point.summary).font(Brand.caption).foregroundStyle(.secondary)
-                    case .newer: Text("Made by a newer Whoprrr").font(Brand.caption)
-                    case .damaged: Text("Whoprrr could not read this point.").font(Brand.caption)
-                    }
+        GroupedRow(title: RecipeWording.restorePointDate(point.date), detail: restorePointDetail(point)) {
+            switch point.contents {
+            case .backup:
+                if let count = counts[point.id] {
+                    Text(count == 0 ? "No differences from now" : count == 1 ? "1 line differs" : "\(count) lines differ")
+                        .font(Brand.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                } else {
+                    Text("Could not compare this restore point with your current settings.")
+                        .font(Brand.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
-                switch point.contents {
-                case .backup:
-                    Button("See changes") {
-                        do {
-                            review = try controller.compare(point)
-                            picked = Set(review?.comparison.lines.map(\.id) ?? [])
-                        } catch { controller.problem = .message("Could not compare this restore point with your current settings.") }
-                    }.buttonStyle(.brandQuiet)
-                case .newer:
-                    Button("Update Whoprrr") { updates.checkForUpdates() }
-                        .buttonStyle(.brandQuiet).disabled(!updates.canCheck)
-                case .damaged: EmptyView()
+                Button("Restore") {
+                    select(point, showDetails: false)
                 }
+                .buttonStyle(selected == point.id ? .brand : .brandOutlined)
+                .accessibilityLabel("Restore \(RecipeWording.restorePointDate(point.date))")
+                .disabled(counts[point.id] == 0)
+            case .newer:
+                Button("Update Whoprrr") { updates.checkForUpdates() }
+                    .buttonStyle(.brandOutlined).disabled(!updates.canCheck)
+            case .damaged:
+                EmptyView()
             }
+        }
+        .contextMenu {
+            if case .backup = point.contents {
+                Button("See changes") { select(point, showDetails: true) }
+            }
+        }
+        .accessibilityActions {
+            if case .backup = point.contents {
+                Button("See changes") { select(point, showDetails: true) }
+            }
+        }
+    }
+
+    private func select(_ point: RestorePointStore.Point, showDetails: Bool) {
+        selected = point.id
+        do {
+            guard let item = try controller.compare(point) else { return }
+            counts[point.id] = item.comparison.lines.count
+            if showDetails {
+                review = item
+                picked = Set(item.comparison.lines.map(\.id))
+            } else if !item.comparison.lines.isEmpty {
+                confirmation = item
+            }
+        } catch {
+            controller.problem = .message("Could not compare this restore point with your current settings.")
         }
     }
 
@@ -252,7 +326,7 @@ struct RestorePointsView: View {
         return VStack(alignment: .leading, spacing: 12) {
             PanelHeader(RecipeWording.restorePointDate(review.point.date), symbol: "clock.arrow.circlepath",
                         subtitle: "Choose which changes to restore.") {
-                Button("Back") { self.review = nil }.buttonStyle(.brandQuiet)
+                Button("Back") { self.review = nil }.buttonStyle(.brandPlain)
             }
             ForEach(lines) { line in
                 BrandCard {
@@ -275,7 +349,7 @@ struct RestorePointsView: View {
                 .font(Brand.caption).foregroundStyle(.secondary)
             if !lines.isEmpty {
                 Button("Restore \(picked.count) of \(lines.count)") {
-                    if controller.restore(review, picked: picked) { self.review = nil }
+                    confirmation = review
                 }.buttonStyle(.brand).disabled(picked.isEmpty)
             }
         }
@@ -290,38 +364,64 @@ struct RestorePointsView: View {
     }
 }
 
-struct RestoreHistorySheet: View {
+private func restorePointDetail(_ point: RestorePointStore.Point) -> String {
+    switch point.contents {
+    case .backup: RestorePointStore.Reason(rawValue: point.reason)?.rawValue ?? ""
+    case .newer: "Made by a newer Whoprrr"
+    case .damaged: "Whoprrr could not read this point."
+    }
+}
+
+struct RecentRestorePanel: View {
     @ObservedObject var controller: BackupController
-    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var nav: WindowNav
+    let close: () -> Void
+    @State private var points: [RestorePointStore.Point] = []
+    @State private var failed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Recent restores", symbol: "clock.arrow.circlepath",
-                        subtitle: "Backup and restore-point changes in this session")
-            if controller.undoHistory.isEmpty {
-                Text("No applied restores to undo.").font(Brand.body).foregroundStyle(.secondary)
+                        subtitle: "Saved automatically on this Mac") {
+                Button("Close", action: close).buttonStyle(.brandText).keyboardShortcut(.cancelAction)
+            }
+            if failed {
+                Text("Could not open restore points.").font(Brand.body)
+            } else if points.isEmpty {
+                Text("No restore points yet. Whoprrr saves one when you finish an editing visit.").font(Brand.body)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(controller.undoHistory.reversed()) { entry in
-                            Label(entry.title, systemImage: "archivebox").font(Brand.subheadline)
-                                .fixedSize(horizontal: false, vertical: true)
+                GroupedCard(items: points, id: \.id) { point in
+                    Button {
+                        nav.page = .backups
+                        close()
+                    } label: {
+                        GroupedRow(title: RecipeWording.restorePointDate(point.date), detail: restorePointDetail(point)) {
+                            Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
                         }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(maxHeight: 180)
+                    }.buttonStyle(.plain)
+                }
             }
             if let status = controller.status {
                 Text(status).font(Brand.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                Button("Undo last restore") { controller.undoRestore() }.buttonStyle(.brandQuiet)
+                Button("Undo last restore") { controller.undoRestore() }.buttonStyle(.brandOutlined)
                     .disabled(!controller.canUndoRestore)
-                Button("Redo last restore") { controller.redoRestore() }.buttonStyle(.brandQuiet)
+                Button("Redo last restore") { controller.redoRestore() }.buttonStyle(.brandOutlined)
                     .disabled(!controller.canRedoRestore)
-                Spacer()
-                Button("Done") { dismiss() }.buttonStyle(.brand).keyboardShortcut(.cancelAction)
             }
-        }.padding(22).frame(width: 460)
+            Spacer(minLength: 0)
+        }
+        .padding(18)
+        .frame(width: 360)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .task(id: controller.status) {
+            do {
+                points = Array(try await controller.listPoints().prefix(4))
+                failed = false
+            } catch { failed = true }
+        }
+        .onExitCommand(perform: close)
     }
 }

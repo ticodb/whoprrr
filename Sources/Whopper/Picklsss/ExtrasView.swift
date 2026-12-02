@@ -14,6 +14,7 @@ struct ExtrasView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHeader("Extras", symbol: "plus.rectangle.on.rectangle", subtitle: "Your order and what can be added to it")
+            if !license.hasPicklsss { alreadyPaid }
             if c.awaitingPurchase && !license.hasPicklsss { waiting }
             BuyLinkProblem()
             if c.checkStatus == .found {
@@ -21,27 +22,42 @@ struct ExtrasView: View {
                     .padding(12).background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             SectionLabel("Yours")
-            BrandCard { ForEach(Array(owned.enumerated()), id: \.offset) { i, r in
-                row(r.0, r.1, trailing: AnyView(StatusChip(text: "Yours", tone: .good).fixedSize()))
-                if i < owned.count - 1 { Divider() }
-            } }
+            GroupedCard(items: owned, id: \.0) { item in
+                GroupedRow(title: item.0, detail: item.1) {
+                    StatusChip(text: "Yours", tone: .good).fixedSize()
+                }
+            }
             if !addable.isEmpty {
                 SectionLabel("Add to your order").padding(.top, 4)
-                BrandCard { ForEach(Array(addable.enumerated()), id: \.offset) { i, r in
-                    row(r.title, r.detail, trailing: r.available ? AnyView(Button("Add") { Task { await c.openBuyPage(r.item) } }.buttonStyle(.brandQuiet).accessibilityLabel("Add \(r.title)")) : AnyView(StatusChip(text: "Not yet", tone: .neutral).fixedSize()))
-                    if i < addable.count - 1 { Divider() }
-                } }
+                GroupedCard(items: addable, id: \.title) { item in
+                    GroupedRow(title: item.title, detail: item.detail) {
+                        if item.available {
+                            Button("Add") { Task { await c.openBuyPage(item.item) } }
+                                .buttonStyle(.brandOutlined).accessibilityLabel("Add \(item.title)")
+                        } else {
+                            StatusChip(text: "Not yet", tone: .neutral).fixedSize()
+                        }
+                    }
+                }
             }
-            if !license.hasPicklsss { alreadyPaid }
             SectionLabel("Devices").padding(.top, 4)
             BrandCard {
-                Text(deviceLine).font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
+                GroupedRow(title: "This Mac", detail: deviceLine) {
+                    if pass?.mac == true {
+                        StatusChip(text: "Connected", tone: .good).fixedSize()
+                    }
+                }
+                if pass?.tv == true {
+                    Divider()
+                    GroupedRow(title: "Whoprrr TV", detail: "") {
+                        Button("Connect") { Shared.presentSheet { AddTVView() } }
+                            .buttonStyle(.brand).accessibilityLabel("Connect Whoprrr TV")
+                    }
+                }
+                Divider()
                 HStack(spacing: 8) {
                     Button("Manage devices") { c.openPersonalPage() }.buttonStyle(.brandQuiet)
                     Button("I have a key") { enteringKey.toggle() }.buttonStyle(.brandQuiet)
-                    if pass?.tv == true {
-                        Button("Add a TV") { Shared.presentSheet { AddTVView() } }.buttonStyle(.brand)
-                    }
                 }
                 if enteringKey { keyEntry }
             }
@@ -91,17 +107,6 @@ struct ExtrasView: View {
         return license.skipped ? "Development build: no key is used." : "Your order allows up to 3 devices. Removing one you no longer use is done on your page in the browser."
     }
 
-    private func row(_ title: String, _ detail: String, trailing: AnyView) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(Brand.headline)
-                Text(detail).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            trailing
-        }
-    }
-
     // MARK: Paid, but not unlocked yet
 
     private var waiting: some View {
@@ -110,7 +115,7 @@ struct ExtrasView: View {
             Text("whoprrr.app opened in your browser. Pay there; this window updates by itself when you come back.").font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 Button("Open it again") { Task { await c.openBuyPage() } }.buttonStyle(.brandQuiet).disabled(c.makingLink)
-                Button("Cancel") { c.stopWaiting() }.buttonStyle(.brandQuiet)
+                Button("Cancel") { c.stopWaiting() }.buttonStyle(.brandPlain)
             }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -122,7 +127,7 @@ struct ExtrasView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("Already paid?").font(Brand.subheadline)
-                Button(c.checkStatus == .checking ? "Checking" : "Check for updates") { Task { await c.checkNow() } }.buttonStyle(.brandQuiet).disabled(c.checkStatus == .checking)
+                Button(c.checkStatus == .checking ? "Checking" : "Check for updates") { Task { await c.checkNow() } }.buttonStyle(.brandOutlined).disabled(c.checkStatus == .checking)
             }
             switch c.checkStatus {
             case .notYet: Text(PurchaseWords.notYet).font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -138,7 +143,7 @@ struct ExtrasView: View {
             Text("Your key is in your receipt email. Entering a key from another order activates this Mac on that order too.").font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
                 TextField("WHOP-XXXX-XXXX-XXXX-XXXX", text: $key).textFieldStyle(.roundedBorder).font(.system(size: 14, design: .monospaced)).frame(maxWidth: 300).onSubmit(activate).accessibilityLabel("Your key")
-                Button("Use this key", action: activate).buttonStyle(.brand).disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || license.busy)
+                Button("Use this key", action: activate).buttonStyle(.brandOutlined).disabled(key.trimmingCharacters(in: .whitespaces).isEmpty || license.busy)
             }
             if let n = license.notice { Text(n).font(Brand.caption).foregroundStyle(Brand.accentText).fixedSize(horizontal: false, vertical: true) }
         }

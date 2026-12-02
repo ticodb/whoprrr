@@ -250,8 +250,15 @@ struct QuickView: View {
             HStack {
                 Button("Open main window") { Shared.showWindow(page: .quick) }.buttonStyle(.brand).keyboardShortcut("o")
                     .background {
-                        Button("Open main window") { Shared.showWindow(page: .quick) }.keyboardShortcut(",")
-                            .opacity(0).accessibilityHidden(true).allowsHitTesting(false)
+                        ZStack {
+                            Button("Open main window") { Shared.showWindow(page: .quick) }.keyboardShortcut(",")
+                            if LicenseController.shared.isLicensed && !setup.showsSetup {
+                                Button("Search settings") {
+                                    Shared.showWindow()
+                                    Shared.nav.showsSettingsFinder = true
+                                }.keyboardShortcut("k")
+                            }
+                        }.opacity(0).accessibilityHidden(true).allowsHitTesting(false)
                     }
                 Spacer()
                 Button(AppInfo.shortVersionLine) { Shared.openSection(.about) }
@@ -411,5 +418,78 @@ struct ZoneGlyph: View {
             ctx.fill(Path(roundedRect: zone.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 1.5), with: .foreground)
         }
         .frame(width: 28, height: 19)
+    }
+}
+
+struct QuickSettingsView: View {
+    var pins: [SettingsDestination] = []
+    @EnvironmentObject private var nav: WindowNav
+    @EnvironmentObject private var features: FeatureStore
+    @EnvironmentObject private var recipes: RecipeStore
+    @EnvironmentObject private var audio: AudioModel
+    @EnvironmentObject private var windows: WindowModel
+
+    private enum Shortcut: CaseIterable {
+        case recipe, playback, microphone, clipboard, windows
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PanelHeader("Quick controls", symbol: "slider.horizontal.3", subtitle: "See the active recipe and the listening device.")
+            GroupedCard(items: Shortcut.allCases, id: \.self) { row($0) }
+            if !pins.isEmpty {
+                SectionLabel("Pinned settings")
+                ViewThatFits(in: .horizontal) {
+                    HStack { pinnedButtons }
+                    VStack(alignment: .leading, spacing: 6) { pinnedButtons }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func row(_ item: Shortcut) -> some View {
+        switch item {
+        case .recipe:
+            shortcut("Active recipe", detail: recipes.active?.name ?? "No recipe active", action: "Open recipes") { nav.page = .recipes }
+        case .playback:
+            shortcut("Playback", detail: features.isEnabled(.audio) ? "\(audio.playbackRoute) · \(audio.playbackOutputName)" : "Audio is off",
+                     action: "Open playback") {
+                nav.audioSection = AppInfo.soundEnabled ? .sound : .equalizer
+                nav.page = .feature(.audio)
+            }
+        case .microphone:
+            shortcut("Microphone", detail: features.isEnabled(.microphone) ? audio.microphoneCaptureTitle : "Microphone is off",
+                     action: "Open mic settings") { nav.page = .feature(.microphone) }
+        case .clipboard:
+            shortcut("Clipboard", detail: features.isEnabled(.clipboard) ? "Open history and snippets" : "Off in this setup · Your history is kept",
+                     action: "View Clipboard settings") { nav.page = .feature(.clipboard) }
+        case .windows:
+            let canSnap = features.isEnabled(.windows) && windows.trusted
+            shortcut("Window layouts", detail: canSnap ? "Move the previous app’s window to the left half." : "Open settings to check access.",
+                     action: canSnap ? "Snap left" : "Open window layouts") {
+                if canSnap { windows.runOnPreviousApp(.leftHalf) }
+                else { nav.page = .feature(.windows) }
+            }
+        }
+    }
+
+    private var pinnedButtons: some View {
+        ForEach(pins) { item in Button(item.title) { item.open(in: nav) }.buttonStyle(.brandQuiet) }
+    }
+
+    @ViewBuilder private func shortcut(_ title: String, detail: String, action: String, open: @escaping () -> Void) -> some View {
+        if action == "Snap left" {
+            GroupedRow(title: title, detail: detail) {
+                Button(action, action: open).buttonStyle(.brand)
+            }
+        } else {
+            Button(action: open) {
+                GroupedRow(title: title, detail: detail) {
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+            }.buttonStyle(.plain)
+                .accessibilityLabel(action)
+                .accessibilityValue(detail)
+        }
     }
 }
