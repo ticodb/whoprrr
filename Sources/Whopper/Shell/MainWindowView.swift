@@ -136,7 +136,13 @@ struct MainWindowView: View {
         .sheet(isPresented: $showsContextHelp) {
             if let destination { SettingsGuideSheet(destination: destination) }
         }
-        .sheet(isPresented: $showsRestoreHistory) { RestoreHistorySheet(controller: backups) }
+        .overlay(alignment: .trailing) {
+            if showsRestoreHistory {
+                RecentRestorePanel(controller: backups) { showsRestoreHistory = false }
+                    .overlay(alignment: .leading) { Divider() }
+                    .shadow(color: .black.opacity(0.18), radius: 10, x: -3)
+            }
+        }
         .onChange(of: destination?.id) { _, id in
             guard !inDrawer, let id else { return }
             recent.removeAll { $0 == id }
@@ -161,7 +167,7 @@ struct MainWindowView: View {
             .accessibilityInputLabels(["Search settings"])
             .help("Search settings (⌘K)")
             Spacer(minLength: 0)
-            Button("Recent restores") { showsRestoreHistory = true }.buttonStyle(.brandText)
+            Button("Recent restores") { showsRestoreHistory.toggle() }.buttonStyle(.brandText)
         }
         .padding(.horizontal, 24).padding(.vertical, 8)
     }
