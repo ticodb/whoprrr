@@ -7,14 +7,28 @@ struct PermissionsView: View {
     @EnvironmentObject var features: FeatureStore
     @ObservedObject private var setup = SetupController.shared
     @State private var statuses: [Permission: PermissionStatus] = [:]
+    @State private var showsUnused = false
+    private let optionalGrants: Set<Permission> = [.microphone, .micDriver, .camera]
 
     var body: some View {
+        let core = listedPermissions.filter { !optionalGrants.contains($0) }
+        let unused = listedPermissions.filter { optionalGrants.contains($0) && statuses[$0] == .granted && users(of: $0).isEmpty }
+        let visible = listedPermissions.filter { !unused.contains($0) }
+        let allowed = core.count { statuses[$0] == .granted }
         VStack(alignment: .leading, spacing: 10) {
-            PanelHeader("Permissions", symbol: "lock.shield", subtitle: "What each feature needs, and why")
-            GroupedCard(items: listedPermissions, id: \.id) { row($0) }
+            PanelHeader("Permissions", symbol: "lock.shield", subtitle: "What each feature needs, and why") {
+                StatusChip(text: "\(allowed) of \(core.count) allowed", tone: allowed == core.count ? .good : .warn)
+                    .fixedSize()
+            }
+            GroupedCard(items: visible, id: \.id) { row($0) }
+            if !unused.isEmpty {
+                DisclosureGroup("\(unused.count) granted but unused", isExpanded: $showsUnused) {
+                    GroupedCard(items: unused, id: \.id) { row($0) }.padding(.top, 6)
+                }
+            }
             HStack {
-                Button("Check permissions again", action: refresh).buttonStyle(.brandQuiet)
-                Button("Run optional checks") { setup.showTaste() }.buttonStyle(.brandPlain)
+                Button("Check permissions again", action: refresh).buttonStyle(.brandOutlined)
+                Button("Run optional checks") { setup.showTaste() }.buttonStyle(.brandOutlined)
                     .disabled(setup.checking || setup.working)
             }
             Text("Whoprrr asks only for what your installed features need. Each grant or repair starts with an explanation, then one step at a time.")
@@ -29,58 +43,48 @@ struct PermissionsView: View {
         return Permission.setupOrder.filter { $0 != .paste }
     }
 
-    private func row(_ p: Permission) -> some View {
+    private func users(of permission: Permission) -> [Feature] {
+        if permission == .camera { return features.features(needing: permission) }
         let current = setup.requirements(for: features.enabled)
-        let users = p == .camera ? features.features(needing: p) : Feature.allCases.filter { current[$0]?.contains(p) == true }
-        let parked = Set(setup.parkedFeatures.filter { setup.progress.parked[$0]?.grants.contains(p) == true })
+        return Feature.allCases.filter { current[$0]?.contains(permission) == true }
+    }
+
+    private func row(_ permission: Permission) -> some View {
+        let users = users(of: permission)
+        let status = statuses[permission] ?? .unknown
+        let allowed = status == .granted
         let findings = users.compactMap { setup.progress.findings[$0] }
-        let failed = findings.first { $0.result == .notWorking && $0.grants.contains(p) }
-        let checked = setup.progress.renewedGrants.contains(p) || findings.contains { $0.result == .works && $0.grants.contains(p) }
+        let failed = findings.contains { $0.result == .notWorking && $0.grants.contains(permission) }
+        let parked = setup.parkedFeatures.contains { setup.progress.parked[$0]?.grants.contains(permission) == true }
+        let checked = setup.progress.renewedGrants.contains(permission)
+            || findings.contains { $0.result == .works && $0.grants.contains(permission) }
+        let detail = users.isEmpty
+            ? (allowed ? "Granted, but no installed feature uses it. You can revoke it." : "Not needed by any installed feature.")
+            : "Used by \(users.map(\.title).joined(separator: ", ")). \(permission.why)"
 
-        let status = statuses[p] ?? .unknown
-        return HStack(alignment: .top, spacing: 8) {
-            Image(systemName: icon(status, needed: !users.isEmpty))
-                .foregroundStyle(color(status, needed: !users.isEmpty)).frame(width: 18)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(p.title).font(Brand.display(15, .semibold))
-                Text(users.isEmpty
-                     ? (status == .granted ? "Granted, but no installed feature uses it. You can revoke it." : "Not needed by any installed feature.")
-                     : "Used by \(users.map(\.title).joined(separator: ", ")). \(p.why)")
-                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
-                if failed != nil {
-                    if status == .granted { StatusChip(text: "Allowed by macOS", tone: .neutral) }
-                    StatusChip(text: "Feature check failed", tone: .bad)
+        return GroupedRow(title: permission.title, detail: detail,
+                          symbol: allowed ? "checkmark.circle.fill" : "exclamationmark.circle",
+                          symbolColor: allowed ? StatusChip.Tone.good.text : StatusChip.Tone.warn.text) {
+            VStack(alignment: .trailing, spacing: 3) {
+                if allowed {
+                    Text("Allowed by macOS").font(Brand.caption).foregroundStyle(.secondary)
                 }
-                else if !parked.isEmpty { StatusChip(text: TasteResult.parked.title, tone: .warn) }
-                else if checked && (status == .granted || status == .unknown) { StatusChip(text: "Verified by Whoprrr", tone: .good) }
-                else if status == .granted && !users.isEmpty { StatusChip(text: "Allowed by macOS", tone: .neutral) }
-                if !users.isEmpty, p != .camera {
-                    let resuming = setup.permissionFlow?.permission == p && setup.permissionFlow?.stage != .ready
-                    let action = resuming ? "Resume guide" : status == .granted ? "Check access" : "Open guide"
-                    Button(action) { setup.guideGrant(p) }.buttonStyle(.brandQuiet).disabled(setup.working)
-                        .accessibilityLabel(action + " for " + p.title)
+                if failed { StatusChip(text: "Feature check failed", tone: .bad) }
+                else if parked { StatusChip(text: TasteResult.parked.title, tone: .warn) }
+                else if checked && (allowed || status == .unknown) {
+                    StatusChip(text: "Verified by Whoprrr", tone: .good)
                 }
-
+                if !allowed {
+                    Button("Open System Settings") {
+                        if permission == .camera || users.isEmpty {
+                            NSWorkspace.shared.open(permission.settingsURL)
+                        } else {
+                            setup.guideGrant(permission)
+                        }
+                    }.buttonStyle(.brand).disabled(setup.working)
+                        .accessibilityLabel("Open System Settings for \(permission.title)")
+                }
             }
-        }
-    }
-
-    private func icon(_ s: PermissionStatus, needed: Bool) -> String {
-        switch s {
-        case .granted: needed ? "checkmark.circle.fill" : "exclamationmark.circle"
-        case .denied: needed ? "xmark.circle.fill" : "circle"
-        case .notDetermined: "questionmark.circle"
-        case .unknown: "circle.dashed"
-        }
-    }
-    private func color(_ s: PermissionStatus, needed: Bool) -> Color {
-        switch s {
-        case .granted: needed ? .green : .orange
-        case .denied: needed ? .red : .secondary
-        default: .secondary
         }
     }
 
