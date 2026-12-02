@@ -75,7 +75,7 @@ final class WindowNav: ObservableObject {
     /// Questions that belong to the main window wait until it is on screen.
     @Published var windowOpen = false
     @Published var drawerOpen = false
-    @Published var drawerPage: AppPage?
+    @Published private(set) var drawerPage: AppPage?
 
     func openDrawerSection(_ section: AppPage) {
         page = section

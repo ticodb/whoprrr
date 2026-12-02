@@ -15,6 +15,7 @@ struct MainWindowView: View {
     private var presentsAutoSwitch: Bool {
         inDrawer ? nav.drawerOpen : nav.windowOpen && !nav.drawerOpen
     }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject var features: FeatureStore
     @EnvironmentObject var input: InputController
     @EnvironmentObject var nav: WindowNav
@@ -153,33 +154,45 @@ struct MainWindowView: View {
             if let destination { SettingsGuideSheet(destination: destination) }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !inDrawer, nav.page == .backups, let toast = backups.pointRestoreToast, let status = backups.status {
-                RestoreToast(status: status, controller: backups)
-                    .frame(maxWidth: 430).padding(20)
-                    .task(id: toast) {
-                        try? await Task.sleep(for: .seconds(10))
-                        if !Task.isCancelled { backups.dismissPointRestoreToast() }
-                    }
+            ZStack {
+                if !inDrawer, nav.page == .backups, let toast = backups.pointRestoreToast, let status = backups.status {
+                    RestoreToast(status: status, controller: backups)
+                        .frame(maxWidth: 430).padding(20)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        .task(id: toast) {
+                            try? await Task.sleep(for: .seconds(10))
+                            if !Task.isCancelled { backups.dismissPointRestoreToast() }
+                        }
+                }
             }
+            .animation((backups.pointRestoreToast == nil ? Motion.shortExit : .standard).animation,
+                       value: backups.pointRestoreToast)
         }
         .overlay(alignment: .trailing) {
-            if showsRestoreHistory {
-                RecentRestorePanel(controller: backups) { showsRestoreHistory = false }
-                    .overlay(alignment: .leading) { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
-                    .shadow(color: .black.opacity(0.18), radius: 10, x: -3)
+            ZStack {
+                if showsRestoreHistory {
+                    RecentRestorePanel(controller: backups) { showsRestoreHistory = false }
+                        .overlay(alignment: .leading) { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
+                        .shadow(color: .black.opacity(0.18), radius: 10, x: -3)
+                        .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                }
             }
+            .animation(Motion.standard.animation, value: showsRestoreHistory)
         }
         .overlay(alignment: .top) {
-            if !inDrawer && nav.showsSettingsFinder {
-                ZStack(alignment: .top) {
+            ZStack(alignment: .top) {
+                if !inDrawer && nav.showsSettingsFinder {
                     Color.black.opacity(0.25)
                         .contentShape(Rectangle())
                         .onTapGesture(perform: closeFinder)
                         .accessibilityHidden(true)
+                        .transition(.opacity)
                     SettingsFinder(current: destination, recent: recent, pinned: pins, close: closeFinder)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
                         .padding(.top, 78)
                 }
             }
+            .animation((nav.showsSettingsFinder ? Motion.quick : .feedback).animation, value: nav.showsSettingsFinder)
         }
         .onChange(of: nav.windowOpen) { _, open in
             if !inDrawer && !open { nav.showsSettingsFinder = false }
