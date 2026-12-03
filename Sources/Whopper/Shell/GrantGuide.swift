@@ -10,9 +10,10 @@ import WindowCore
 final class GrantGuide: NSObject, NSWindowDelegate {
     private unowned let setup: SetupController
     private var window: NSWindow?
-    private var watch: Task<Void, Never>?
     private var changes: AnyCancellable?
     private var placement: DispatchWorkItem?
+
+    var isVisible: Bool { window?.isVisible == true && !NSApp.isHidden }
 
     init(setup: SetupController) { self.setup = setup }
 
@@ -40,17 +41,14 @@ final class GrantGuide: NSObject, NSWindowDelegate {
         }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        watch = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(650))
-                guard !Task.isCancelled, let self else { return }
-                self.setup.pollPermissionAssistant()
-            }
+        Shared.permissions.setVisible(.assistant) { [weak self] in
+            guard let grant = self?.setup.visibleAssistantGrant else { return [] }
+            return [grant]
         }
     }
 
     func stop() {
-        watch?.cancel(); watch = nil
+        Shared.permissions.setVisible(.assistant, grants: nil)
         placement?.cancel(); placement = nil
         changes = nil
         window?.orderOut(nil); window = nil
@@ -102,7 +100,7 @@ private struct GrantGuideView: View {
                 playChime: setup.runAssistantAudioCheck, finish: setup.finishPermissionAssistant,
                 later: { setup.suspendPermissionAssistant() },
                 repair: { setup.retry(flow.permission, reset: true) }, restart: setup.restartForPermission,
-                recheck: { setup.pollPermissionAssistant(manualRecheck: true) },
+                recheck: { setup.recheckPermissionAssistant() },
                 appName: AppInfo.isQA ? "Whoprrr Beta QA" : AppInfo.name, sizeDidChange: resize)
         }
     }

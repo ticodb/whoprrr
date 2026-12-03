@@ -14,7 +14,6 @@ final class InputController: ObservableObject {
     private let engine = RemapEngine()
     private let poster = EventPoster()
     private lazy var runner = EventTapRunner(engine: engine, poster: poster)
-    private var pollTimer: Timer?
     private(set) var active = false
 
     private var reloadingBackup = false
@@ -87,7 +86,7 @@ final class InputController: ObservableObject {
         runner.setInvertWheel(settings.invertMouseWheel)
         guard settings.enabled else { stopAll(keepActive: true); return }
         if settings.hidMappings.isEmpty { HIDUtil.shared.restore() } else { HIDUtil.shared.apply(settings.hidMappings) }
-        startTap()
+        if !runner.isRunning { updatePermissions(Shared.permissions.check([.accessibility, .inputMonitoring])) }
         syncLogitech()
     }
 
@@ -131,28 +130,33 @@ final class InputController: ObservableObject {
                                   bundle: NSWorkspace.shared.frontmostApplication?.bundleIdentifier, time: ProcessInfo.processInfo.systemUptime))
     }
 
-    private func startTap() {
-        switch runner.start() {
-        case .running: status = engine.panicked ? .paused : .running; stopPolling()
-        case .needsAccessibility: status = .needsAccessibility; startPolling()
-        case .needsInputMonitoring: status = .needsInputMonitoring; startPolling()
-        case .failed: status = .failed; startPolling()
+    func updatePermissions(_ statuses: [Permission: PermissionStatus]) {
+        guard active, settings.enabled,
+              statuses[.accessibility] != nil || statuses[.inputMonitoring] != nil else { return }
+
+        let accessibilityDenied = statuses[.accessibility] == .denied
+        let inputDenied = statuses[.inputMonitoring] == .denied || statuses[.inputMonitoring] == .notDetermined
+        if accessibilityDenied || inputDenied {
+            if runner.isRunning { runner.stop() }
+            let next: Status = accessibilityDenied ? .needsAccessibility : .needsInputMonitoring
+            if status != next { status = next }
+            return
         }
+        guard !runner.isRunning else { return }
+        let next: Status
+        switch runner.start() {
+        case .running: next = engine.panicked ? .paused : .running
+        case .needsAccessibility: next = .needsAccessibility
+        case .needsInputMonitoring: next = .needsInputMonitoring
+        case .failed: next = .failed
+        }
+        if status != next { status = next }
     }
 
     private func stopAll(keepActive: Bool = false) {
-        runner.stop(); hub.stop(); HIDUtil.shared.restore(); stopPolling()
+        runner.stop(); hub.stop(); HIDUtil.shared.restore()
         status = .off
     }
-
-    /// Permissions are granted in System Settings, away from our UI: check back until they are.
-    private func startPolling() {
-        guard pollTimer == nil else { return }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { guard let self, self.active, self.settings.enabled else { return }; self.startTap() }
-        }
-    }
-    private func stopPolling() { pollTimer?.invalidate(); pollTimer = nil }
 
     /// Called as the app quits so Caps Lock and friends are never left remapped.
     func shutdown() { runner.stop(); hub.stop(); HIDUtil.shared.restore() }
@@ -161,6 +165,7 @@ final class InputController: ObservableObject {
 
     /// Remaps a synthetic F13 to F14 and checks the real event tap output.
     func selfTest() {
+        updatePermissions(Shared.permissions.check([.accessibility, .inputMonitoring]))
         guard runner.isRunning, selfTestResult != "Testing…" else {
             if !runner.isRunning { selfTestResult = "Remapping is not running yet. Grant the permissions above first." }
             return

@@ -17,7 +17,7 @@ final class WindowModel: ObservableObject {
     }
     @Published private(set) var registrations: [WindowAction: HotKeyCenter.Registration] = [:]
     @Published private(set) var conflicts: Set<WindowAction> = []
-    @Published private(set) var trusted = AXWindow.isTrusted
+    @Published private(set) var trusted = false
     private(set) var active = false
 
     init() {
@@ -39,7 +39,11 @@ final class WindowModel: ObservableObject {
         if on { manager.apply(settings: settings); manager.start(); trackFrontApp() } else { manager.stop(); registrations = [:] }
     }
 
-    func refreshTrust() { trusted = AXWindow.isTrusted }
+    func updateTrust(_ status: PermissionStatus?) {
+        guard let status else { return }
+        let allowed = status == .granted
+        if trusted != allowed { trusted = allowed }
+    }
     private func updateConflicts() { conflicts = settings.conflicts() }
 
     func shortcut(_ a: WindowAction) -> Shortcut? { settings.shortcut(for: a) }
@@ -57,7 +61,9 @@ final class WindowModel: ObservableObject {
         if on { guard !drawerFull else { return }; set.insert(a.rawValue) } else { set.remove(a.rawValue) }
         settings.drawerActions = set
     }
-    func run(_ a: WindowAction) { _ = manager.perform(a) }
+    func run(_ a: WindowAction) {
+        if manager.perform(a) == .noAccess { updateTrust(.denied) }
+    }
 
     /// The app the user was in before our panel opened.
     private var lastExternalApp: NSRunningApplication?

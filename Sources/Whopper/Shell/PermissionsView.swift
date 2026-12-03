@@ -6,7 +6,7 @@ import WhopperKit
 struct PermissionsView: View {
     @EnvironmentObject var features: FeatureStore
     @ObservedObject private var setup = SetupController.shared
-    @State private var statuses: [Permission: PermissionStatus] = [:]
+    private var statuses: [Permission: PermissionStatus] { setup.states }
     @State private var showsUnused = false
     private let optionalGrants: Set<Permission> = [.microphone, .micDriver, .camera]
 
@@ -35,8 +35,6 @@ struct PermissionsView: View {
             Text("Whoprrr asks only for what your installed features need. Each grant or repair starts with an explanation, then one step at a time.")
                 .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        .onAppear(perform: refresh)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
     }
 
     private var listedPermissions: [Permission] {
@@ -90,7 +88,6 @@ struct PermissionsView: View {
     }
 
     private func refresh() {
-        setup.refreshGrants()
-        statuses = setup.states
+        Shared.permissions.refresh(.manual)
     }
 }

@@ -65,10 +65,6 @@ struct MicPanel: View {
         .onDisappear(perform: stopTest)
         .onChange(of: m.micPermission) { _, permission in if permission != .granted { stopTest() } }
         .onChange(of: m.settings.mic.enabled) { _, enabled in if !enabled { stopTest() } }
-        .onAppear(perform: m.refreshMicPermission)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            m.refreshMicPermission()
-        }
     }
 
     private var microphoneIsInUse: Bool {

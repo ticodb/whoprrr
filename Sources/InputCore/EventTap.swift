@@ -32,12 +32,6 @@ public final class EventTapRunner: @unchecked Sendable {
         guard AXIsProcessTrusted() else { return .needsAccessibility }
         guard CGPreflightListenEventAccess() else { return .needsInputMonitoring }
 
-        frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { [weak self] n in
-            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            self?.lock.lock(); self?.frontBundle = app?.bundleIdentifier; self?.lock.unlock()
-        }
-
         let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .otherMouseDown, .otherMouseUp, .scrollWheel]
         let mask = types.reduce(CGEventMask(0)) { $0 | (CGEventMask(1) << $1.rawValue) }
         let ref = Unmanaged.passUnretained(self).toOpaque()
@@ -47,6 +41,12 @@ public final class EventTapRunner: @unchecked Sendable {
             return me.handle(type, event)
         }, userInfo: ref) else { return .failed }
         tap = t
+
+        frontBundle = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        observer = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil) { [weak self] n in
+            let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self?.lock.lock(); self?.frontBundle = app?.bundleIdentifier; self?.lock.unlock()
+        }
 
         let ready = DispatchSemaphore(value: 0)
         let th = Thread { [weak self] in

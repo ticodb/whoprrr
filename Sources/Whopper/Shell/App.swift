@@ -6,6 +6,7 @@ import WindowCore
 
 @MainActor
 enum Shared {
+    static let permissions = PermissionRefresh(checker: SetupPermissionChecker())
     static let model = AppModel()
     static let features = FeatureStore()
     static let audio = AudioModel()
@@ -33,6 +34,8 @@ enum Shared {
     }
 
     static let drawer = DrawerPanel()
+
+    static var setupWindowIsVisible: Bool { nav.windowOpen && window?.isVisible == true && window?.isMiniaturized == false && !NSApp.isHidden }
 
     static var windowIsKey: Bool { window?.isKeyWindow == true && NSApp.isActive }
 
@@ -114,9 +117,7 @@ enum Shared {
     private static func refreshVisibleMainWindow() {
         DispatchQueue.main.async {
             guard nav.windowOpen else { return }
-            let setup = SetupController.shared
-            setup.refreshGrants()
-            setup.reconcileSetupGrants()
+            permissions.refresh(.windowOpened)
             backups.beginEditingVisit()
         }
     }
@@ -157,6 +158,7 @@ enum Shared {
     /// Release the hosting views when the window closes so hidden settings stop observing shared models.
     fileprivate static func mainWindowWillClose() {
         window = nil
+        permissions.setVisible(.setup, grants: nil)
         SetupController.shared.windowClosed()
         nav.windowOpen = false
         saveBar.noteLeaving()
@@ -201,6 +203,7 @@ enum Shared {
         if !permissionGuideActive { permissionReturnToDrawer = drawerFrame != nil }
         permissionGuideActive = true
         drawer.dismiss(animated: false, endsVisit: false)
+        permissions.setVisible(.setup, grants: nil)
         window?.orderOut(nil)
         nav.windowOpen = false
         NSApp.setActivationPolicy(.regular)
@@ -285,6 +288,23 @@ enum Shared {
             clipboard.setActive(runtime.contains(.clipboard))
             input.setActive(runtime.contains(.remap))
         }.store(in: &bag)
+    }
+
+    static func startPermissionRefresh() {
+        permissions.onRefresh = { event, statuses in
+            let setup = SetupController.shared
+            setup.acceptGrantStatuses(statuses)
+            windows.updateTrust(statuses[.accessibility])
+            audio.updatePermissions(statuses)
+            input.updatePermissions(statuses)
+            clipboard.updatePastePermission(statuses[.paste])
+            model.updateCameraPermission(statuses[.camera])
+            if let grant = setup.visibleAssistantGrant, statuses[grant] != nil {
+                setup.updatePermissionAssistant(manualRecheck: event == .assistantRecheck(grant))
+            }
+            if case .windowOpened = event { setup.reconcileSetupGrants() }
+        }
+        permissions.start()
     }
 
     static func startSetup() {
@@ -391,6 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let dir = ProcessInfo.processInfo.environment["WHOPPER_RENDER_ICON"] { BrandAssets.render(to: dir); NSApp.terminate(nil); return }
         // WHOPPER_NO_START=1 renders the UI without starting any background feature (used for screenshots).
         Shared.startRecipes()
+        Shared.startPermissionRefresh()
         UpdateController.shared.start()
         DemoData.seedAfterGearLoads()
         AppearanceChoice.stored.apply()

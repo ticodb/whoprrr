@@ -71,6 +71,7 @@ final class DrawerPanel: NSPanel {
               let screen = statusWindow.screen ?? NSScreen.main else { return }
         if isVisible {
             if dismissal != nil {
+                Shared.permissions.refresh(.drawerOpened)
                 dismissal = nil
                 fadeIn()
             }
@@ -78,6 +79,7 @@ final class DrawerPanel: NSPanel {
             return
         }
 
+        Shared.permissions.refresh(.drawerOpened)
         let statusRect = statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let visible = screen.visibleFrame
         let topLeft = CGPoint(x: statusRect.minX, y: min(statusRect.minY - 4, visible.maxY - 2))

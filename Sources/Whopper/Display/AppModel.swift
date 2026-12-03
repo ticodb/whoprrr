@@ -424,6 +424,16 @@ final class AppModel: ObservableObject {
 
     var canAutoMatch: Bool { controlsEnabled && !matching && !busy && displays.contains(where: \.isBuiltIn) }
 
+    func updateCameraPermission(_ permission: PermissionStatus?) {
+        guard permission == .denied, previewing || matching else { return }
+        previewing = false
+        if matching { cancelMatch() }
+        else {
+            camera.stop()
+            status = CameraError.denied.description
+        }
+    }
+
     func togglePreview() {
         if previewing { previewing = false; camera.setPreview(false); if !matching { camera.stop() }; return }
         Task {
