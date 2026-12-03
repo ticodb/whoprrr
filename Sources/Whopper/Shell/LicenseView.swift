@@ -12,12 +12,12 @@ struct LicenseView: View {
         VStack(spacing: 18) {
             LogoMark(size: 64)
             if enteringKey || license.prefersManualKey { enterKey }
+            else if license.state.isTrialEntry { TrialEntryView(license: license) }
             else if case .expiredOffline = license.state { offline }
             else { orderPage }
         }
         .padding(40)
-        .frame(maxWidth: 520)
-        .onAppear { if !license.busy { license.resetManualKeyPreference() } }
+        .frame(maxWidth: license.state.isTrialEntry ? 620 : 520)
         .frame(maxWidth: .infinity)
         .tint(Brand.violetBright)
     }
@@ -34,7 +34,7 @@ struct LicenseView: View {
                 Button("Open my order page", action: openOrderPage).buttonStyle(.brand)
                 Button("Type my key instead") { enteringKey = true }.buttonStyle(.brandPlain)
             }.disabled(license.busy)
-            Text("One key works on 3 Macs. An internet connection is needed to activate and renew.")
+            Text(TrialWords.keyNote)
                 .font(Brand.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
     }
@@ -58,8 +58,11 @@ struct LicenseView: View {
                 Button("Activate this Mac", action: activate).buttonStyle(.brand)
                     .disabled(license.busy || key.trimmingCharacters(in: .whitespaces).isEmpty)
                 Button("Open my order page", action: openOrderPage).buttonStyle(.brandPlain)
+                if license.state.isTrialEntry || license.isTrial {
+                    Button("Go back") { enteringKey = false; license.closeKeyEntry() }.buttonStyle(.brandPlain)
+                }
             }
-            Text("One key works on 3 Macs. You can work offline while this Mac’s activation is valid. Whoprrr needs a connection to renew it.")
+            Text(TrialWords.keyNote)
                 .font(Brand.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { focused = true }
@@ -91,10 +94,29 @@ struct LicenseQuickView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) { LogoMark(size: 30); Wordmark(size: 20) }
-            if case .expiredOffline = license.state {
+            switch license.state {
+            case .trialEnded:
+                Text(license.trialWaitingForMic ? TrialWords.micDeferred : TrialWords.pausePanel)
+                    .font(Brand.body).fixedSize(horizontal: false, vertical: true)
+                if !license.trialWaitingForMic {
+                    HStack {
+                        Button("Buy Whoprrr") { license.buyTrial() }.buttonStyle(.brand)
+                        Button("I have a key") { license.showKeyEntry() }.buttonStyle(.brandPlain)
+                    }
+                }
+            case .trialWaiting:
+                Text(TrialWords.offline).font(Brand.body).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Try again") { Task { await license.retryTrial() } }.buttonStyle(.brand)
+                        .disabled(license.trialBusy)
+                    Button("I have a key") { license.showKeyEntry() }.buttonStyle(.brandPlain)
+                }
+            case .trialChecking, .trialOffer:
+                Button("Open main window") { Shared.showWindow() }.buttonStyle(.brand)
+            case .expiredOffline:
                 Text("Connect to the internet to keep Whoprrr unlocked.").font(Brand.body).fixedSize(horizontal: false, vertical: true)
                 Button("Try again") { Task { await license.renewIfDue(force: true) } }.buttonStyle(.brand)
-            } else {
+            default:
                 Text("This Mac is not activated yet.").font(Brand.body)
                 Button("Activate this Mac") { Shared.showWindow() }.buttonStyle(.brand)
             }

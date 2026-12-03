@@ -7,6 +7,7 @@ import AudioCore
 /// The menu-bar panel: what is happening right now and the things you reach for during the day. Nothing here needs
 /// setup; the gear opens the main window for that.
 struct QuickView: View {
+    @ObservedObject private var license = LicenseController.shared
     @EnvironmentObject var features: FeatureStore
     @EnvironmentObject var input: InputController
     @EnvironmentObject var audio: AudioModel
@@ -256,12 +257,25 @@ struct QuickView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let status = license.trialStatus {
+                Divider()
+                HStack {
+                    Text(TrialWords.panel(status)).font(Brand.subheadline)
+                        .foregroundStyle(status.badge == nil ? Color.secondary : Brand.accentText)
+                    Spacer()
+                    Button("Buy") { license.buyTrial() }.buttonStyle(.brandText)
+                }
+                if license.trialClockWarning {
+                    Text("This Mac’s clock moved back. Check Date & Time in System Settings.")
+                        .font(Brand.caption).foregroundStyle(.secondary)
+                }
+            }
             HStack {
                 Button("Open main window") { Shared.showWindow(page: .quick) }.buttonStyle(.brand).keyboardShortcut("o")
                     .background {
                         ZStack {
                             Button("Open main window") { Shared.showWindow(page: .quick) }.keyboardShortcut(",")
-                            if LicenseController.shared.isLicensed && !setup.showsSetup {
+                            if license.canRun && !setup.showsSetup {
                                 Button("Search settings") {
                                     Shared.showWindow()
                                     Shared.nav.showsSettingsFinder = true

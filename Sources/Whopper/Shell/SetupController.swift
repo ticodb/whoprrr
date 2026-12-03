@@ -39,7 +39,7 @@ final class SetupController: ObservableObject {
         progress = store.load(default: SetupProgress(step: debugApp || legacy ? .complete : .gear))
     }
 
-    var step: SetupStep { LicenseController.shared.isLicensed ? progress.step : .key }
+    var step: SetupStep { LicenseController.shared.canRun ? progress.step : .key }
     var showsSetup: Bool { step != .complete || renewalVisible }
     var canAutoSwitch: Bool { progress.step == .complete && !auditing && progress.renewal.isEmpty && !hasPermissionAssistant && !checking }
 
@@ -143,14 +143,14 @@ final class SetupController: ObservableObject {
     }
 
     func refreshGrants() {
-        guard LicenseController.shared.isLicensed else { return }
+        guard LicenseController.shared.canRun else { return }
         Shared.permissions.refresh(.manual)
     }
 
     func acceptGrantStatuses(_ statuses: [Permission: PermissionStatus]) {
         let next = states.merging(statuses) { _, current in current }
         if states != next { states = next }
-        if LicenseController.shared.isLicensed { afterGrantRead() }
+        if LicenseController.shared.canRun { afterGrantRead() }
     }
 
     private func afterGrantRead() {
@@ -162,6 +162,7 @@ final class SetupController: ObservableObject {
     }
 
     func reconcileSetupGrants() {
+        guard LicenseController.shared.canRun else { return }
         guard progress.step == .taste || progress.step == .orderUp else { return }
         let needs = requirements(for: progress.selected)
         let affected = progress.selected.filter { feature in
@@ -173,11 +174,12 @@ final class SetupController: ObservableObject {
     }
 
     func scanGear() async {
-        guard LicenseController.shared.isLicensed, progress.step == .gear, !working else { return }
+        guard LicenseController.shared.canRun, progress.step == .gear, !working else { return }
         working = true
         defer { working = false }
         await Shared.audio.readDevices()
         await Shared.model.registry.refreshNow()
+        guard LicenseController.shared.canRun else { return }
         let scan = GearScanner.current()
         progress.scan = scan
         progress.accepted = Set((plan?.lines ?? []).filter(\.on).map(\.id))
@@ -270,7 +272,7 @@ final class SetupController: ObservableObject {
     }
 
     private func presentPermission(_ grant: Permission, repair: Bool, track: Bool, replace: Bool = false) {
-        guard !working, LicenseController.shared.isLicensed,
+        guard !working, LicenseController.shared.canRun,
               ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" else { return }
         stopGuide()
         if !replace, var flow = progress.permissionFlow, flow.stage != .ready {
@@ -285,11 +287,11 @@ final class SetupController: ObservableObject {
         showPermissionAssistant()
     }
 
-    func showPermissionAssistant() { guide.show() }
+    func showPermissionAssistant() { if LicenseController.shared.canRun { guide.show() } }
 
     /// Continue is the single point that can clear a grant or launch system UI.
     func continuePermissionAssistant() {
-        guard !working, var flow = permissionFlow, flow.begin() else { return }
+        guard LicenseController.shared.canRun, !working, var flow = permissionFlow, flow.begin() else { return }
         progress.permissionFlow = flow
         working = true
         let grant = flow.permission
@@ -299,8 +301,10 @@ final class SetupController: ObservableObject {
             if flow.repair {
                 if progress.reserveReset(grant) {
                     await Shared.audio.stopForPermissionReset(grant)
+                    guard !Task.isCancelled else { working = false; return }
                     resetOK = await taste.reset(grant)
                 } else { resetOK = false }
+                guard !Task.isCancelled else { working = false; return }
                 progress.grantedByTest.remove(grant)
             }
             guard !Task.isCancelled else { working = false; return }
@@ -452,6 +456,13 @@ final class SetupController: ObservableObject {
         catch { note = "Quit and reopen Whoprrr to finish applying this permission." }
     }
 
+    func stopForTrialEnd() {
+        run?.cancel()
+        if auditing || permissionFlow != nil { beganLicensedLaunch = false }
+        stopGuide()
+        cancelTaste()
+    }
+
     func stopGuide() {
         guide.stop()
         audioCheckTimeout?.cancel(); audioCheckTimeout = nil
@@ -503,7 +514,7 @@ final class SetupController: ObservableObject {
     }
 
     func runTaste(force: Bool = false) {
-        guard LicenseController.shared.isLicensed,
+        guard LicenseController.shared.canRun,
               ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1",
               let id = checkRun.begin() else { return }
         stopGuide()
@@ -610,6 +621,7 @@ final class SetupController: ObservableObject {
         let targets = Feature.allCases.filter { features.contains($0) && progress.parked[$0] == nil }
         // Features already run during the check; the deadline only bounds how long the result can take.
         let audit = await taste.auditAfterUpdate(targets, needs: needs, deadline: .seconds(6))
+        guard !Task.isCancelled, LicenseController.shared.canRun else { return }
         progress = progress.applyingAudit(audit, build: AppInfo.build, now: Date())
         auditing = false
         if !audit.park.isEmpty {

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import AudioCore
 import Combine
 import WhopperKit
 import WindowCore
@@ -56,7 +57,7 @@ enum Shared {
     /// Use the drawer's opening corner when it is on screen. Otherwise use the window's saved placement.
     /// `activate: false` shows the window without taking keyboard focus.
     static func showWindow(page: AppPage? = nil, activate: Bool = true, animateHandoff: Bool = true) {
-        if SetupController.shared.hasPermissionAssistant { SetupController.shared.showPermissionAssistant(); return }
+        if LicenseController.shared.canRun, SetupController.shared.hasPermissionAssistant { SetupController.shared.showPermissionAssistant(); return }
         if handoffInProgress {
             if let page { nav.page = page }
             handoffActivates = handoffActivates || activate
@@ -71,6 +72,7 @@ enum Shared {
         if !wasVisible && placement == nil { saveBar.noteLeaving() }
         nav.windowOpen = true
 
+        if !wasVisible { LicenseController.shared.offerTrialReminder() }
         let w = mainWindow()
         if activate, w.isMiniaturized { w.deminiaturize(nil) }
         if let placement {
@@ -158,6 +160,7 @@ enum Shared {
     /// Release the hosting views when the window closes so hidden settings stop observing shared models.
     fileprivate static func mainWindowWillClose() {
         window = nil
+        LicenseController.shared.dismissTrialReminder()
         permissions.setVisible(.setup, grants: nil)
         SetupController.shared.windowClosed()
         nav.windowOpen = false
@@ -227,8 +230,8 @@ enum Shared {
         for s in [audio as RecipeSurface, windows, clipboard, input, featuresSurface, displaySurface] { recipes.register(s) }
         watchSettingsForSaveBar()
         if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" {
-            typingLanguage.start()
             recipes.onApplyRecipe = { recipe, automatic, hadActiveRecipe in
+                guard LicenseController.shared.canRun else { return }
                 typingLanguage.apply(recipe, automatic: automatic, hadActiveRecipe: hadActiveRecipe)
             }
         }
@@ -244,7 +247,7 @@ enum Shared {
             .debounce(for: .milliseconds(1100), scheduler: DispatchQueue.main)
             .sink {
                 MainActor.assumeIsolated {
-                    guard LicenseController.shared.isLicensed, setup.canAutoSwitch else { return }
+                    guard LicenseController.shared.canRun, setup.canAutoSwitch else { return }
                     let connected = Gear.current()
                     let ids = connected.map(\.id).sorted()
                     guard ids != lastGear else { return }
@@ -281,13 +284,84 @@ enum Shared {
         // Without a valid pass nothing runs in the background; features come back the moment one arrives, with no restart.
         let license = LicenseController.shared
         let setup = SetupController.shared
+        var previousState = license.state
         features.$enabled.combineLatest(setup.$progress, license.$state).sink { enabled, progress, state in
-            let runtime = license.skipped || state.isLicensed ? SetupController.allowed(enabled, progress: progress) : []
-            audio.setActive(audio: runtime.contains(.audio), mic: runtime.contains(.microphone))
+            let previous = previousState
+            previousState = state
+            if case .trial(let pass) = previous, state == .trialEnded { pauseForTrialEnd(endsAt: pass.expires) }
+            if state.canRun {
+                micPause?.cancel()
+                micPause = nil
+                micDeadline?.cancel()
+                micDeadline = nil
+                license.setTrialMicDeferred(false)
+                audio.resumeAfterTrial()
+            }
+            let runtime = state.runtimeFeatures(enabled, progress: progress, skipped: license.skipped)
+            audio.setActive(audio: runtime.contains(.audio), mic: runtime.contains(.microphone) || micPause != nil)
             windows.setActive(runtime.contains(.windows))
             clipboard.setActive(runtime.contains(.clipboard))
             input.setActive(runtime.contains(.remap))
         }.store(in: &bag)
+    }
+
+    private static var micPause: Task<Void, Never>?
+    private static var micDeadline: Task<Void, Never>?
+
+    private static func pauseForTrialEnd(endsAt: Date) {
+        // The next instructions in the entitlement sink always turn off output, taps and input rules.
+        // Keep an active microphone only until its current reader stops.
+        audio.prepareTrialPause()
+        let license = LicenseController.shared
+        let remaining = TrialMicPause.remaining(secondsSinceEnd: license.secondsSinceTrialEnd(endsAt))
+        let mightHaveReader = audio.mayDeferTrialMic && remaining > 0
+        audio.setActive(audio: false, mic: mightHaveReader)
+        if mightHaveReader {
+            micDeadline = Task {
+                try? await Task.sleep(for: .seconds(remaining))
+                if !Task.isCancelled { finishTrialMicPause() }
+            }
+            micPause = Task {
+                while !Task.isCancelled {
+                    let inUse = await Task.detached { MicEngine.virtualMicInUse() }.value
+                    guard !Task.isCancelled else { return }
+                    if !TrialMicPause.shouldDefer(inUse: inUse, secondsSinceEnd: license.secondsSinceTrialEnd(endsAt)) { break }
+                    license.setTrialMicDeferred(true)
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                if !Task.isCancelled { finishTrialMicPause() }
+            }
+        } else { audio.finishTrialMicPause() }
+        model.pause()
+        typingLanguage.stop()
+        nav.returnToOverview()
+        nav.showsSettingsFinder = false
+        PicklsssController.shared.sharing = nil
+        PicklsssController.shared.close()
+        Task { @MainActor in
+            if !LicenseController.shared.canRun {
+                setupStopForTrialEnd()
+            }
+        }
+    }
+
+    private static func finishTrialMicPause() {
+        micPause?.cancel()
+        micPause = nil
+        micDeadline?.cancel()
+        micDeadline = nil
+        LicenseController.shared.setTrialMicDeferred(false)
+        audio.setActive(audio: false, mic: false)
+        audio.finishTrialMicPause()
+    }
+
+    private static func setupStopForTrialEnd() {
+        let setup = SetupController.shared
+        setup.stopForTrialEnd()
+        if permissionGuideActive {
+            endPermissionGuide(returnToApp: false)
+            showWindow(activate: false)
+        }
     }
 
     static func startPermissionRefresh() {
@@ -310,13 +384,14 @@ enum Shared {
     static func startSetup() {
         let license = LicenseController.shared
         let setup = SetupController.shared
-        license.$state.map { license.skipped || $0.isLicensed }.removeDuplicates().sink { licensed in
+        license.$state.map { license.skipped || $0.canRun }.removeDuplicates().sink { licensed in
             guard licensed else { return }
             // The publisher emits before the stored state changes.
             Task { @MainActor in
-                guard license.isLicensed else { return }
+                guard license.canRun else { return }
                 model.startDevices()
                 audio.startDevices()
+                if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" { typingLanguage.start() }
                 setup.beginLicensedLaunch()
                 backups.openAfterActivation()
             }
@@ -332,12 +407,13 @@ final class MainWindow: NSWindow {
         }
         switch event.charactersIgnoringModifiers?.lowercased() {
         case "k":
-            guard LicenseController.shared.isLicensed, !SetupController.shared.showsSetup else {
+            guard LicenseController.shared.canRun, !SetupController.shared.showsSetup else {
                 return super.performKeyEquivalent(with: event)
             }
             Shared.nav.showsSettingsFinder = true
             return true
         case "s":
+            guard LicenseController.shared.canRun else { return super.performKeyEquivalent(with: event) }
             Shared.saveBar.save()
             return true
         default: break
@@ -369,6 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         guard !backupRecoveryFailed else { return }
         let didStart = ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1"
+        LicenseController.shared.refreshTrial(persist: true)
         Shared.audio.flushMixerSettings()
         if didStart { Shared.audio.stopEQ() }
         Shared.saveBar.noteLeaving()
@@ -386,8 +463,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if url.scheme?.lowercased() == "whoprrr" {
                 // Any web page can open this scheme. A malformed link is ignored without showing anything.
                 guard let code = SetupCode.fromActivationURL(url) else { continue }
-                Shared.showWindow()
-                Task { await LicenseController.shared.activate(setupCode: code) }
+                let license = LicenseController.shared
+                if !license.isTrial { Shared.showWindow() }
+                Task { await license.activate(setupCode: code) }
             } else if url.isFileURL, url.pathExtension == SharedSetupFile.fileExtension {
                 PicklsssController.shared.openFile(url)
             } else if url.isFileURL, url.pathExtension == WhopperBackup.fileExtension {
@@ -481,7 +559,7 @@ struct QuickRoot: View {
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            if !license.isLicensed {
+            if !license.canRun {
                 overview(LicenseQuickView())
             } else if nav.drawerPage != nil {
                 VStack(spacing: 0) {

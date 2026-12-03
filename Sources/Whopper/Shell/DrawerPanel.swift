@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WindowCore
 
@@ -24,6 +25,8 @@ final class DrawerPanel: NSPanel {
     private var handingOff = false
     private var wasOnScreen = false
     private var mouseMonitors: [Any] = []
+    private var trialBadge: AnyCancellable?
+    private let badgeView = TrialStatusBadge(frame: .zero)
     private var dismissalObservers: [(NotificationCenter, NSObjectProtocol)] = []
 
     init() {
@@ -50,6 +53,26 @@ final class DrawerPanel: NSPanel {
             button.setAccessibilityTitle(AppInfo.name)
             button.target = self
             button.action = #selector(toggle)
+            badgeView.translatesAutoresizingMaskIntoConstraints = false
+            badgeView.setAccessibilityElement(false)
+            badgeView.isHidden = true
+            button.addSubview(badgeView)
+            NSLayoutConstraint.activate([
+                badgeView.widthAnchor.constraint(equalToConstant: 11),
+                badgeView.heightAnchor.constraint(equalToConstant: 11),
+                badgeView.trailingAnchor.constraint(equalTo: button.trailingAnchor, constant: -2),
+                badgeView.topAnchor.constraint(equalTo: button.topAnchor, constant: 1),
+            ])
+        }
+        trialBadge = LicenseController.shared.$trialStatus.map { $0?.badge }.removeDuplicates().sink { [weak self] badge in
+            guard let self, let button = self.statusItem.button else { return }
+            self.badgeView.value = badge ?? ""
+            self.badgeView.isHidden = badge == nil
+            let description = badge.map { value -> String in
+                if value == "!" { return "Free trial ends within an hour" }
+                return "\(value) \(value == "1" ? "day" : "days") left in your free trial"
+            }
+            button.setAccessibilityLabel([AppInfo.name, description].compactMap { $0 }.joined(separator: ", "))
         }
     }
 
@@ -63,7 +86,7 @@ final class DrawerPanel: NSPanel {
     }
 
     func present() {
-        if SetupController.shared.hasPermissionAssistant {
+        if LicenseController.shared.canRun, SetupController.shared.hasPermissionAssistant {
             SetupController.shared.showPermissionAssistant()
             return
         }
@@ -315,5 +338,25 @@ struct DrawerFrameTransition {
         guard pending == change else { return false }
         pending = nil
         return true
+    }
+}
+
+
+/// Part of the status button visually. The button still owns input and accessibility.
+private final class TrialStatusBadge: NSView {
+    var value = "" { didSet { needsDisplay = true } }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(srgbRed: 0.35, green: 0.18, blue: 0.72, alpha: 1).setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ]
+        let text = NSAttributedString(string: value, attributes: attributes)
+        let size = text.size()
+        text.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
     }
 }

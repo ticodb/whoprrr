@@ -61,8 +61,9 @@ public final class HIDUtil: @unchecked Sendable {
     @discardableResult
     public func restore() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        let prev = before ?? []
+        guard let previous = before else { return true }
+        guard run(["property", "--set", Self.json(previous)]).ok else { return false }
         before = nil
-        return run(["property", "--set", Self.json(prev)]).ok
+        return true
     }
 }

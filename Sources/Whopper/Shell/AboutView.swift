@@ -71,12 +71,26 @@ struct AboutView: View {
             }
 
             BrandCard {
-                SectionLabel("Activation")
-                Text(activationLine).font(Brand.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let status = license.trialStatus {
+                    SectionLabel("Free trial")
+                    Text("Free trial until \(TrialWords.date(status))").font(Brand.headline)
+                    Text(Calendar.current.isDate(status.endsAt, inSameDayAs: status.now) ? TrialWords.today(status) : "\(TrialWords.count(status)) left")
+                        .font(Brand.callout).foregroundStyle(status.badge == nil ? Color.secondary : Brand.accentText)
+                    Text("This Mac: \(Host.current().localizedName ?? "Mac")")
+                        .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    TrialBuyButtons(license: license)
+                } else {
+                    SectionLabel("Activation")
+                    Text(activationLine).font(Brand.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             BrandCard {
                 SectionLabel("Privacy")
+                if license.isTrial {
+                    Text("When you start a free trial, Whoprrr tells our server that a trial started on this Mac. It sends a scrambled device ID, the Mac model and the app version. No name, no email, no device name.")
+                        .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Text("Everything stays on this Mac. Whoprrr has no account and no analytics. It talks to whoprrr.app for: a daily check for a newer version, which you can turn off in Features; activation, which sends your key once and then quietly refreshes this Mac’s pass about once a week; a fit report, sent only if you press Send; and, only if you use shared setups, the calls below. Clipboard history, rules, recipes and presets are plain files in the data folder; audio is processed live and never recorded. Otherwise it opens a web page only when you press a button.")
                     .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Shared setups (Picklsss). Browsing the shelf sends only the words you search for, never your gear: setups are ranked for your gear here on this Mac. Opening one sends your pass and which one. Taking one sends that you took it and your answer to “Count what you keep?”; if you said yes, 7 days later one yes or no goes back (still among your recipes, and used on at least 3 days), nothing else. A shared setup holds Whoprrr’s own settings and model names only: never a serial number, a device name you gave, text your rules type, clipboard contents, web addresses or file paths. If you share, your handle, keeps and kitchen time are public, and once a day this Mac’s check also tells the shelf you were here under your handle. Nobody else’s Mac makes that call.")

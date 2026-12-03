@@ -57,7 +57,7 @@ struct SetupView: View {
             HStack(spacing: 10) { LogoMark(size: 40); Wordmark(size: 24) }.padding(.bottom, 14)
             SectionLabel(setup.renewalVisible ? "Finish setup" : "Setup").padding(.leading, 8)
             let current = setup.renewalVisible ? (setup.tasteStarted ? SetupStep.taste : .permissions) : setup.step
-            ForEach(SetupStep.allCases.prefix(5), id: \.self) { step in
+            ForEach(SetupStep.allCases.prefix(5).filter { !license.isTrial || $0 != .key }, id: \.self) { step in
                 HStack(spacing: 10) {
                     let parked = step == .permissions && current.rawValue > step.rawValue && !setup.parkedFeatures.isEmpty
                     Image(systemName: parked ? "pause.circle.fill" : step == current ? "circle.inset.filled" : step.rawValue < current.rawValue ? "checkmark.circle.fill" : "circle")
@@ -93,7 +93,18 @@ struct SetupView: View {
             }
         } else {
             let place = license.deviceCountLine.map { "\($0) on your key" }
-            PanelHeader("This Mac is activated", symbol: "checkmark.seal", subtitle: place)
+            if license.isTrial, let status = license.trialStatus {
+                if license.showsTrialStart {
+                    BrandCard {
+                        Label("Your free trial has started", systemImage: "checkmark.circle").font(Brand.headline)
+                        Text("14 days, until \(TrialWords.date(status)) at \(TrialWords.time(status)). No account, no card.")
+                            .font(Brand.callout).foregroundStyle(.secondary)
+                    }
+                }
+                PanelHeader("Your gear", symbol: "sparkle.magnifyingglass")
+            } else {
+                PanelHeader("This Mac is activated", symbol: "checkmark.seal", subtitle: place)
+            }
             BrandCard {
                 Text("Whoprrr looks at the screens, keyboard, mouse, microphone and speakers connected to this Mac, then proposes one setup you can review.")
                     .font(Brand.body).fixedSize(horizontal: false, vertical: true)

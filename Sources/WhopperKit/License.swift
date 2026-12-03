@@ -16,6 +16,7 @@ public struct LicensePass: Codable, Equatable, Sendable {
     public var pick: Bool
     public var iat: Int
     public var exp: Int
+    public var trial: Bool? = nil
 
     public var issued: Date { Date(timeIntervalSince1970: TimeInterval(iat)) }
     public var expires: Date { Date(timeIntervalSince1970: TimeInterval(exp)) }
@@ -64,13 +65,13 @@ public enum PassVerifier {
         guard p.dev == deviceId else { return .notValid("another device") }
         guard p.kind == kind, kind == "mac" ? p.mac : p.tv else { return .notValid("another app") }
         let t = now.timeIntervalSince1970
-        if TimeInterval(p.exp) > t - slack { return .valid(p) }
-        return .expired(p, renewable: t - TimeInterval(p.exp) <= renewableFor)
+        if TimeInterval(p.exp) > t - (p.trial == true ? 0 : slack) { return .valid(p) }
+        return .expired(p, renewable: p.trial != true && t - TimeInterval(p.exp) <= renewableFor)
     }
 
     /// Renew once the pass is over 7 days old, and not more than once a day.
     public static func needsRenewal(_ p: LicensePass, now: Date = Date(), lastAttempt: Date?) -> Bool {
-        guard now.timeIntervalSince(p.issued) > 7 * 24 * 60 * 60 else { return false }
+        guard p.trial != true, now.timeIntervalSince(p.issued) > 7 * 24 * 60 * 60 else { return false }
         if let lastAttempt, now.timeIntervalSince(lastAttempt) < 24 * 60 * 60 { return false }
         return true
     }
@@ -175,6 +176,20 @@ public enum LicenseState: Equatable, Sendable {
     /// No usable pass. `message`: why, when there is something to say (the server's own words after a removal).
     case needsKey(message: String?)
     case licensed(LicensePass)
+    case trialChecking
+    case trialOffer(retry: Bool)
+    case trialWaiting(retry: Bool)
+    case trial(LicensePass)
+    case trialEnded
+
+    public var isTrial: Bool { if case .trial = self { return true }; return false }
+    public var canRun: Bool { isLicensed || isTrial }
+    public var isTrialEntry: Bool {
+        switch self {
+        case .trialChecking, .trialOffer, .trialWaiting, .trialEnded: return true
+        default: return false
+        }
+    }
     /// The pass ran out and the server could not be reached to refresh it. Kept, not deleted.
     case expiredOffline(LicensePass)
 

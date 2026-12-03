@@ -44,6 +44,10 @@ public final class InputPinner: @unchecked Sendable {
     private var recent: [Date] = []
     private var backoffUntil: Date?
     private var corrections = 0
+    // Only this queue touches ownership; a manual change should never be undone on pause.
+    private var previousInput: String?
+    private var pinnedInput: String?
+    private var generation = 0
     private let work = DispatchQueue(label: "gg.tico.whopper.pinner")
     public var onStatus: (@Sendable (Status) -> Void)?
 
@@ -57,22 +61,55 @@ public final class InputPinner: @unchecked Sendable {
     }
 
     public func start(policy: InputPinPolicy) {
-        lock.lock(); self.policy = policy; let running = cancel != nil; lock.unlock()
+        lock.lock(); self.policy = policy; let running = cancel != nil; if !running { generation &+= 1 }; lock.unlock()
         if !running {
-            let c = system.observe { [weak self] in self?.work.async { self?.reconcile() } }
+            let c = system.observe { [weak self] in self?.work.async { self?.reconcileOnQueue() } }
             lock.lock(); cancel = c; lock.unlock()
         }
-        work.async { [weak self] in self?.reconcile() }
+        work.async { [weak self] in self?.reconcileOnQueue() }
     }
 
     public func update(policy: InputPinPolicy) { start(policy: policy) }
 
-    public func stop() {
-        lock.lock(); cancel?(); cancel = nil; lock.unlock()
+    public func stop(restoreDefault: Bool = false) {
+        lock.lock()
+        policy = InputPinPolicy()
+        generation &+= 1
+        let stoppedGeneration = generation
+        let cancelObservation = cancel
+        cancel = nil
+        lock.unlock()
+        cancelObservation?()
+        if restoreDefault {
+            work.async { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let stillStopped = self.generation == stoppedGeneration
+                self.lock.unlock()
+                if stillStopped { self.restoreOwnedDefault() }
+            }
+        }
+    }
+
+    private func restoreOwnedDefault() {
+        defer { previousInput = nil; pinnedInput = nil }
+        guard let pinnedInput, system.defaultInputUID() == pinnedInput else { return }
+        let candidates = system.devices().filter(WhopperMic.canUseSource)
+        if let previousInput, candidates.contains(where: { $0.uid == previousInput }),
+           system.setDefaultInput(uid: previousInput) { return }
+        guard pinnedInput == WhopperMic.uid else { return }
+        let ordered = candidates.filter { $0.transport == .builtIn } + candidates.filter { $0.transport != .builtIn }
+        for device in ordered where system.defaultInputUID() == pinnedInput {
+            if system.setDefaultInput(uid: device.uid) { return }
+        }
     }
 
     /// One pass: read the world, decide, apply. Exposed for tests.
     public func reconcile() {
+        work.sync { reconcileOnQueue() }
+    }
+
+    private func reconcileOnQueue() {
         lock.lock(); let p = policy; let now = clock(); var until = backoffUntil; lock.unlock()
         let devices = system.devices()
         let current = system.defaultInputUID()
@@ -86,7 +123,11 @@ public final class InputPinner: @unchecked Sendable {
             if tooMany { backoffUntil = now.addingTimeInterval(Self.backoff); recent = [] }
             else { corrections += 1 }
             lock.unlock()
-            if tooMany { backedOff = true } else { system.setDefaultInput(uid: uid) }
+            if tooMany { backedOff = true }
+            else if system.setDefaultInput(uid: uid) {
+                if current != pinnedInput { previousInput = current }
+                pinnedInput = uid
+            }
         }
         lock.lock(); let c = corrections; lock.unlock()
         let preferredConnected = p.preferredUIDs.contains { uid in devices.contains { $0.uid == uid && $0.hasInput } }

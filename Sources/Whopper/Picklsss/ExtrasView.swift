@@ -15,40 +15,11 @@ struct ExtrasView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             PanelHeader("Extras", symbol: "plus.rectangle.on.rectangle", subtitle: "Your order and what can be added to it")
-            if order.canUpgrade || (order.deviceUsage == nil && !order.hasPicklsss) { alreadyPaid }
-            if c.awaitingPurchase && (order.canUpgrade || !order.hasPicklsss) { waiting }
-            BuyLinkProblem()
-            if c.checkStatus == .found {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    Text(order.deviceUsage?.tier == .combo ? "Your key now covers up to 5 devices and includes shared setups." : "Found your order. Picklsss (setups other people shared) is on your key.")
-                        .font(Brand.subheadline)
-                    Spacer(minLength: 0)
-                }
-                    .padding(12).background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            if let status = license.trialStatus {
+                trialOrder(status)
+            } else {
+                paidOrder
             }
-            if order.deviceUsage != nil { devices }
-            SectionLabel("Yours")
-            GroupedCard(items: owned, id: \.0) { item in
-                GroupedRow(title: item.0, detail: item.1) {
-                    StatusChip(text: "Yours", tone: .good).fixedSize()
-                }
-            }
-            if !order.offers.isEmpty {
-                SectionLabel("Add to your order").padding(.top, 4)
-                GroupedCard(items: order.offers, id: \.title) { offer in
-                    GroupedRow(title: offer.title, detail: offer.detail) {
-                        if let item = offer.item {
-                            Button(offer.button) { Task { await c.openBuyPage(item) } }
-                                .buttonStyle(.brandOutlined).disabled(c.makingLink || license.busy)
-                                .accessibilityLabel(offer.button == "Add" ? "Add \(offer.title)" : offer.button)
-                        } else {
-                            StatusChip(text: "Not yet", tone: .neutral).fixedSize()
-                        }
-                    }
-                }
-            }
-            if order.deviceUsage == nil { devices }
             SectionLabel("Count what you keep").padding(.top, 4)
             BrandCard {
                 Toggle(isOn: Binding(get: { c.countChoice == .yes }, set: { c.setCount($0 ? .yes : .no) })) {
@@ -62,6 +33,69 @@ struct ExtrasView: View {
         }
         .task { await c.refreshMine() }
         .onAppear { c.refreshPagePass(forExtras: true) }
+    }
+
+    @ViewBuilder private var paidOrder: some View {
+        if order.canUpgrade || (order.deviceUsage == nil && !order.hasPicklsss) { alreadyPaid }
+        if c.awaitingPurchase && (order.canUpgrade || !order.hasPicklsss) { waiting }
+        BuyLinkProblem()
+        if c.checkStatus == .found {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text(order.deviceUsage?.tier == .combo ? "Your key now covers up to 5 devices and includes shared setups." : "Found your order. Picklsss (setups other people shared) is on your key.")
+                    .font(Brand.subheadline)
+                Spacer(minLength: 0)
+            }
+                .padding(12).background(Color.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        if order.deviceUsage != nil { devices }
+        SectionLabel("Yours")
+        GroupedCard(items: owned, id: \.0) { item in
+            GroupedRow(title: item.0, detail: item.1) {
+                StatusChip(text: "Yours", tone: .good).fixedSize()
+            }
+        }
+        if !order.offers.isEmpty {
+            SectionLabel("Add to your order").padding(.top, 4)
+            GroupedCard(items: order.offers, id: \.title) { offer in
+                GroupedRow(title: offer.title, detail: offer.detail) {
+                    if let item = offer.item {
+                        Button(offer.button) { Task { await c.openBuyPage(item) } }
+                            .buttonStyle(.brandOutlined).disabled(c.makingLink || license.busy)
+                            .accessibilityLabel(offer.button == "Add" ? "Add \(offer.title)" : offer.button)
+                    } else {
+                        StatusChip(text: "Not yet", tone: .neutral).fixedSize()
+                    }
+                }
+            }
+        }
+        if order.deviceUsage == nil { devices }
+    }
+
+    private func trialOrder(_ status: TrialStatus) -> some View {
+        Group {
+            SectionLabel("Yours")
+            BrandCard {
+                GroupedRow(title: "Free trial", detail: Calendar.current.isDate(status.endsAt, inSameDayAs: status.now)
+                           ? TrialWords.today(status) : "\(TrialWords.count(status)) left, until \(TrialWords.date(status))") {
+                    StatusChip(text: Calendar.current.isDate(status.endsAt, inSameDayAs: status.now) ? "Ends today" : TrialWords.count(status),
+                               tone: status.badge == nil ? .neutral : .warn)
+                }
+            }
+            SectionLabel("Add to your order")
+            BrandCard {
+                GroupedRow(title: "Picklsss", detail: "Included during your free trial. Taking and sharing both work.") {
+                    StatusChip(text: "Included", tone: .good)
+                }
+            }
+            SectionLabel("Devices")
+            BrandCard {
+                GroupedRow(title: Host.current().localizedName ?? "Mac", detail: "This Mac · on the free trial") {
+                    EmptyView()
+                }
+                TrialBuyButtons(license: license)
+            }
+        }
     }
 
     // MARK: What is owned, what can be added
