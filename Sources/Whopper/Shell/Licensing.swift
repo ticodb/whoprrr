@@ -9,17 +9,16 @@ import WhopperKit
 final class LicenseController: ObservableObject {
     static let shared = LicenseController()
 
-    struct Stored: Codable, Sendable {
-        var pass: String?
-        var lastRenewAttempt: Date?
-        /// "Mac 2 of 3", as the server said at activation.
-        var slot: Int?
-        var of: Int?
-        var deviceUsage: LicenseDeviceUsage?
-    }
+    typealias Stored = StoredLicense
 
     @Published private(set) var state: LicenseState = .needsKey(message: nil)
     @Published private(set) var busy = false
+    @Published private(set) var trialBusy = false
+    @Published private(set) var trialWaitingForMic = false
+    @Published private(set) var trialStatus: TrialStatus?
+    @Published private(set) var trialClockWarning = false
+    @Published private(set) var showsTrialStart = false
+    @Published private(set) var showsTrialReminder = false
     /// What to show under the key field after a failed try.
     @Published var notice: String?
     @Published private(set) var prefersManualKey = false
@@ -30,6 +29,15 @@ final class LicenseController: ObservableObject {
     private var timer: Timer?
     private var trace: AnyCancellable?
     private var wake: NSObjectProtocol?
+    private var sleep: NSObjectProtocol?
+    private var trialTimer: Timer?
+    private var trialClock: TrialClock
+    private var retryMode = TrialMode.resume
+    private let trialDeviceId: String
+    private static let trialClockDefaultsKey = "whoprrr.trialClock"
+    #if DEBUG
+    private var trialTimeOffset: TimeInterval?
+    #endif
 
     let deviceId: String
     let server: URL
@@ -39,9 +47,16 @@ final class LicenseController: ObservableObject {
 
     var isLicensed: Bool { skipped || state.isLicensed }
 
-    /// The pass this Mac holds, whether or not it has run out (the server decides what an old one may do).
+    var canRun: Bool { skipped || state.canRun }
+    var isTrial: Bool { state.isTrial }
+    var ownKeyIDs: Set<String> { stored.ownKeyIDs ?? [] }
+
+    /// The pass for this Mac's current entitlement. Paid renewal still recognizes an expired paid pass.
     var currentPass: LicensePass? {
-        switch state { case .licensed(let p), .expiredOffline(let p): return p; case .needsKey: return nil }
+        switch state {
+        case .licensed(let p), .expiredOffline(let p), .trial(let p): return p
+        default: return nil
+        }
     }
 
     /// Whether the pass says the buyer has the shared-setups extra. The server has the last word on a take.
@@ -53,17 +68,26 @@ final class LicenseController: ObservableObject {
 
     /// The pass text for a shelf call: nil without one (nothing to send), after refreshing one that has run out.
     func passForShelf() async -> String? {
-        guard !skipped, stored.pass != nil else { return nil }
+        guard !skipped else { return nil }
+        if isTrial {
+            refreshTrial()
+            return isTrial ? stored.trialPass : nil
+        }
+        guard stored.pass != nil else { return nil }
+        if case .expiredOffline = state { await renewIfDue(force: true) }
+        return state.isLicensed ? stored.pass : nil
+    }
+
+    func passForPurchase() async -> String? {
         if case .expiredOffline = state { await renewIfDue(force: true) }
         return state.isLicensed ? stored.pass : nil
     }
 
     /// A shelf call was turned away because this Mac is not allowed to use its pass (removed, key off, not ours).
     /// The same handling as a refused renewal: drop the pass and say why in the server's words.
-    func passRejected(_ message: String) {
-        guard !skipped, stored.pass != nil else { return }
-        save { $0 = Stored() }
-        state = .needsKey(message: message)
+    func passRejected(_ message: String, sentPass: String) {
+        guard !skipped, stored.pass == sentPass else { return }
+        dropActivation(message: message)
     }
 
     /// "Check now": asks the server for a fresh pass at once.
@@ -72,8 +96,15 @@ final class LicenseController: ObservableObject {
     }
 
     private init() {
-        stored = store.load(default: Stored())
-        deviceId = DeviceID.derive(platformUUID: Self.platformUUID())
+        let loaded = store.load(default: Stored())
+        stored = loaded
+        let device = DeviceID.derive(platformUUID: Self.platformUUID())
+        deviceId = device
+        var trialDevice = device
+        let mirroredClock = UserDefaults.standard.data(forKey: Self.trialClockDefaultsKey)
+            .flatMap { try? JSONDecoder().decode(TrialClock.Sample.self, from: $0) }
+        // The file has priority after a server correction. The mirror survives deleting the file.
+        trialClock = TrialClock(saved: loaded.trialClock ?? mirroredClock, wall: Date(), uptime: Self.uptime)
         var server = URL(string: "https://whoprrr.app")!
         var spki = LicenseKeys.productionSPKI
         var skip = false
@@ -82,14 +113,17 @@ final class LicenseController: ObservableObject {
         let env = ProcessInfo.processInfo.environment
         if let s = env["WHOPRRR_SERVER"], let u = URL(string: s) { server = u }
         if let k = env["WHOPRRR_PASS_KEY"], !k.isEmpty { spki = k }
+        if let id = env["WHOPRRR_TRIAL_DEVICE"], id.hasPrefix("test-") { trialDevice = id }
         let developmentLaunch = env["WHOPPER_DEMO"] == "1"
             || env["WHOPPER_NO_START"] == "1" || env["WHOPPER_RENDER_ICON"] != nil
         skip = env["WHOPPER_LICENSE"] == "skip" || (env["WHOPPER_LICENSE"] == nil && developmentLaunch)
         #endif
+        trialDeviceId = trialDevice
         self.server = server
         publicKey = LicenseKeys.rawKey(fromSPKI: spki)
         skipped = skip
         state = evaluate()
+        if stored.pass == nil, stored.trialPass != nil { refreshTrial() }
     }
 
     /// Call once at launch: refresh an expired pass at once, and check for the weekly renewal now, daily, and after waking.
@@ -101,28 +135,216 @@ final class LicenseController: ObservableObject {
         if env["WHOPRRR_LICENSE_TRACE"] == "1" {
             trace = $state.combineLatest($notice).sink { st, n in
                 let name: String
-                switch st { case .licensed(let p): name = "licensed iat=\(p.iat) exp=\(p.exp)"; case .expiredOffline: name = "expiredOffline"; case .needsKey(let m): name = "needsKey [\(m ?? "")]" }
+                switch st {
+                case .licensed(let p): name = "licensed iat=\(p.iat) exp=\(p.exp)"
+                case .expiredOffline: name = "expiredOffline"
+                case .needsKey(let m): name = "needsKey [\(m ?? "")]"
+                case .trial(let p): name = "trial exp=\(p.exp)"
+                case .trialEnded: name = "trialEnded"
+                case .trialChecking: name = "trialChecking"
+                case .trialOffer: name = "trialOffer"
+                case .trialWaiting: name = "trialWaiting"
+                }
                 FileHandle.standardError.write(Data("license: \(name) | notice: \(n ?? "")\n".utf8))
             }
         }
         if let k = env["WHOPRRR_TEST_KEY"] { Task { await renewIfDue(); await activate(key: k) }; return }
         if env["WHOPRRR_FORCE_RENEW"] == "1" { Task { await renewIfDue(force: true) }; return }
         #endif
-        Task { await renewIfDue() }
-        timer = Timer.scheduledTimer(withTimeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in Task { @MainActor in await self?.renewIfDue() } }
-        wake = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in await self?.renewIfDue() }
+        Task { await maintenance(launch: true) }
+        timer = Timer.scheduledTimer(withTimeInterval: 6 * 60 * 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in await self?.maintenance() }
+        }
+        let center = NSWorkspace.shared.notificationCenter
+        wake = center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshTrial(persist: true)
+                await self?.maintenance()
+            }
+        }
+        sleep = center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshTrial(persist: true) }
         }
     }
 
-    /// The stored pass against the six checks. Never touches the network.
+    private static let clockOrigin = ContinuousClock.now
+    private static var uptime: TimeInterval {
+        let elapsed = clockOrigin.duration(to: .now).components
+        return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+    }
+
+    private var trialNow: Date {
+        let now = trialClock.now(uptime: Self.uptime)
+        #if DEBUG
+        return now.addingTimeInterval(trialTimeOffset ?? 0)
+        #else
+        return now
+        #endif
+    }
+
     private func evaluate(now: Date = Date()) -> LicenseState {
-        guard let pass = stored.pass, let publicKey else { return .needsKey(message: nil) }
-        switch PassVerifier.check(pass, deviceId: deviceId, publicKeyRaw: publicKey, now: now) {
-        case .valid(let p): return .licensed(p)
-        case .expired(let p, renewable: true): return .expiredOffline(p)
-        case .expired(_, renewable: false): return .needsKey(message: "This Mac’s activation ran out. Enter your key to activate it again.")
-        case .notValid: return .needsKey(message: nil)
+        stored.evaluate(deviceId: deviceId, trialDeviceId: trialDeviceId, publicKey: publicKey, now: now, trialNow: trialNow)
+    }
+
+    private func maintenance(launch: Bool = false) async {
+        if stored.pass != nil { await renewIfDue(); return }
+        if launch, state == .trialChecking { await requestTrial(.resume); return }
+        guard stored.trialPass != nil, !prefersManualKey else { return }
+        if launch || trialClock.now(uptime: Self.uptime).timeIntervalSince(stored.lastTrialCheck ?? .distantPast) >= 86_400 {
+            await requestTrial(.resume, background: true)
+        }
+    }
+
+    func startTrial() async {
+        guard case .trialOffer(retry: false) = state else { return }
+        await requestTrial(.start)
+    }
+    func retryTrial() async {
+        guard state.isTrialEntry, state != .trialEnded else { return }
+        await requestTrial(retryMode)
+    }
+
+    private func requestTrial(_ mode: TrialMode, background: Bool = false) async {
+        guard !skipped, stored.pass == nil, !trialBusy, !busy, !prefersManualKey else { return }
+        if !background { retryMode = mode }
+        trialBusy = true
+        defer { trialBusy = false }
+        let request = TrialRequest(mode: mode, deviceId: trialDeviceId, model: Self.sysctl("hw.model"), appVersion: AppInfo.version)
+        let (status, data) = await post("api/trial", encoded: try? JSONEncoder().encode(request))
+        guard stored.pass == nil else { return }
+        switch TrialReply.parse(status: status, body: data) {
+        case .found(let pass, let now, let ended):
+            guard let publicKey else {
+                if !background { state = .trialOffer(retry: true) }
+                return
+            }
+            let checked = PassVerifier.check(pass, deviceId: trialDeviceId, publicKeyRaw: publicKey, now: now)
+            let verified: LicensePass?
+            switch checked {
+            case .valid(let p) where !ended: verified = p
+            case .expired(let p, _): verified = p
+            default: verified = nil
+            }
+            guard let verified, verified.trial == true, verified.pick, verified.kid.hasPrefix("t") else {
+                if !background { state = .trialOffer(retry: true) }
+                return
+            }
+            trialClock.synchronize(server: now, wall: Date(), uptime: Self.uptime)
+            let sample = trialClock.snapshot(wall: Date(), uptime: Self.uptime)
+            #if DEBUG
+            if trialTimeOffset == nil { setDebugTrialClock(endsAt: verified.expires, now: now) }
+            #endif
+            save {
+                $0.trialPass = pass
+                $0.trialClock = sample
+                $0.lastTrialCheck = now
+                $0.rememberKey(verified.kid)
+            }
+            showsTrialStart = mode == .start && !ended && !prefersManualKey
+            refreshTrial(persist: true)
+        case .noTrial:
+            if !background { state = .trialOffer(retry: mode == .start) }
+        case .disabled:
+            if !background { state = .needsKey(message: nil) }
+        case .busy:
+            if !background { state = .trialOffer(retry: true) }
+        case .unreachable:
+            if !background {
+                let wasWaiting = state == .trialWaiting(retry: false) || state == .trialWaiting(retry: true)
+                state = .trialWaiting(retry: wasWaiting)
+            }
+        }
+    }
+
+    #if DEBUG
+    private func setDebugTrialClock(endsAt: Date, now: Date) {
+        let env = ProcessInfo.processInfo.environment
+        if let remaining = env["WHOPRRR_TRIAL_END_IN"].flatMap(Double.init), remaining.isFinite {
+            trialTimeOffset = endsAt.timeIntervalSince(now) - remaining
+        }
+    }
+    #endif
+
+    func refreshTrial(persist: Bool = false) {
+        guard !skipped, stored.pass == nil, stored.trialPass != nil else { return }
+        var next = evaluate()
+        #if DEBUG
+        if trialTimeOffset == nil, case .trial(let pass) = next {
+            setDebugTrialClock(endsAt: pass.expires, now: trialNow)
+            next = evaluate()
+        }
+        #endif
+        let sample = trialClock.snapshot(wall: Date(), uptime: Self.uptime)
+        if persist || sample.seen.timeIntervalSince(stored.trialClock?.seen ?? .distantPast) >= 600 {
+            persistTrialClock(sample)
+        }
+        if trialClockWarning != trialClock.rolledBack { trialClockWarning = trialClock.rolledBack }
+        if case .trial(let pass) = next {
+            let status = TrialStatus(endsAt: pass.expires, now: trialNow)
+            if trialStatus != status { trialStatus = status }
+            scheduleTrialRefresh(after: status.secondsLeft)
+        } else {
+            trialStatus = nil
+            trialTimer?.invalidate()
+            if next == .trialEnded {
+                if state.isTrial { persistTrialClock(sample) }
+                showsTrialStart = false
+                showsTrialReminder = false
+            }
+        }
+        if next != state { state = next }
+    }
+
+    private func persistTrialClock(_ sample: TrialClock.Sample) {
+        if stored.trialClock != sample { save { $0.trialClock = sample } }
+        if let mirror = try? JSONEncoder().encode(sample) {
+            UserDefaults.standard.set(mirror, forKey: Self.trialClockDefaultsKey)
+        }
+    }
+
+    private func scheduleTrialRefresh(after seconds: TimeInterval) {
+        trialTimer?.invalidate()
+        let lastHour = seconds > 3600 ? seconds - 3600 : seconds
+        let dailyBoundary = seconds.truncatingRemainder(dividingBy: 86_400)
+        let interval = max(0.01, min(30, seconds, lastHour, dailyBoundary == 0 ? 30 : dailyBoundary))
+        let next = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshTrial() }
+        }
+        RunLoop.main.add(next, forMode: .common)
+        trialTimer = next
+    }
+
+    func secondsSinceTrialEnd(_ endsAt: Date) -> TimeInterval {
+        trialNow.timeIntervalSince(endsAt)
+    }
+
+    func setTrialMicDeferred(_ deferred: Bool) {
+        if trialWaitingForMic != deferred { trialWaitingForMic = deferred }
+    }
+
+    func offerTrialReminder() {
+        guard trialStatus?.badge != nil, !SetupController.shared.showsSetup else { return }
+        let key = "whoprrr.trialReminderDay"
+        let today = Calendar.current.startOfDay(for: trialNow)
+        guard UserDefaults.standard.object(forKey: key) as? Date != today else { return }
+        UserDefaults.standard.set(today, forKey: key)
+        showsTrialReminder = true
+    }
+
+    func dismissTrialReminder() { showsTrialReminder = false }
+
+    private func dropActivation(message: String?) {
+        let previousKey = currentPass?.kid
+        save {
+            if let previousKey { $0.rememberKey(previousKey) }
+            $0.clearActivation()
+        }
+        if stored.trialPass != nil { refreshTrial() }
+        else {
+            state = .needsKey(message: message)
+            Task {
+                await requestTrial(.resume, background: message != nil)
+            }
         }
     }
 
@@ -148,17 +370,33 @@ final class LicenseController: ObservableObject {
             return
         }
         await activate(using: "setupCode", value: code)
+        if isTrial, notice != nil { showKeyEntry() }
     }
 
     /// From the hand-over notice: the key screen while not activated, otherwise Extras, which has "I have a key".
+    func buyTrial(combo: Bool = false) {
+        var checkout = URLComponents(url: server, resolvingAgainstBaseURL: false)
+        checkout?.queryItems = [
+            URLQueryItem(name: "from", value: "app-mac"),
+            URLQueryItem(name: "buy", value: combo ? "combo" : "single"),
+            URLQueryItem(name: "kind", value: "mac"),
+        ]
+        if let url = checkout?.url { NSWorkspace.shared.open(url) }
+    }
+
     func showKeyEntry() {
         handoverNotice = nil
-        if isLicensed { Shared.nav.page = .extras } else { prefersManualKey = true }
+        if isLicensed { Shared.nav.page = .extras }
+        else { prefersManualKey = true }
         Shared.showWindow()
     }
 
-    /// Each time the key screen opens it starts from the order-page view again.
-    func resetManualKeyPreference() { prefersManualKey = false }
+    func closeKeyEntry() {
+        prefersManualKey = false
+        notice = nil
+    }
+
+    func chooseKeyEntry() { prefersManualKey = true }
 
     private func activate(using field: String, value: String) async {
         guard !busy else { return }
@@ -171,11 +409,25 @@ final class LicenseController: ObservableObject {
         switch LicenseReplies.activate(status: status, body: data) {
         case .activated(let pass, let slot, let of, let usage):
             // Trust nothing the check does not confirm: the pass must verify here before it counts.
-            guard let publicKey, case .valid(let p) = PassVerifier.check(pass, deviceId: deviceId, publicKeyRaw: publicKey) else {
-                notice = "The server answered, but its pass does not match this Mac. Try again, and write to hello@whoprrr.app if it keeps happening."
+            guard let publicKey, case .valid(let p) = PassVerifier.check(pass, deviceId: deviceId, publicKeyRaw: publicKey), p.trial != true else {
+                notice = "The response didn’t match this Mac. Try again, and write to hello@whoprrr.app if it keeps happening."
                 return
             }
-            save { $0 = Stored(pass: pass, slot: slot, of: of, deviceUsage: usage) }
+            let previousKey = currentPass?.kid
+            save {
+                if let previousKey { $0.rememberKey(previousKey) }
+                $0.clearActivation()
+                $0.pass = pass
+                $0.slot = slot
+                $0.of = of
+                $0.deviceUsage = usage
+                $0.rememberKey(p.kid)
+            }
+            trialTimer?.invalidate()
+            trialStatus = nil
+            showsTrialStart = false
+            showsTrialReminder = false
+            closeKeyEntry()
             state = .licensed(p)
         case .refused(let code, let message):
             notice = message
@@ -201,8 +453,9 @@ final class LicenseController: ObservableObject {
             // Expired: try on every check, but not more than once a minute.
             if !force, let last = stored.lastRenewAttempt, now.timeIntervalSince(last) < 60 { return }
         case .needsKey(let message):
-            save { $0 = Stored() }
-            state = .needsKey(message: message)
+            dropActivation(message: message)
+            return
+        default:
             return
         }
         busy = true
@@ -212,11 +465,15 @@ final class LicenseController: ObservableObject {
         switch LicenseReplies.renew(status: status, body: data) {
         case .renewed(let fresh, let usage):
             guard let publicKey, case .valid(let p) = PassVerifier.check(fresh, deviceId: deviceId, publicKeyRaw: publicKey) else { return }   // keep the old one
-            save { $0.pass = fresh; $0.deviceUsage = usage }
+            let previousKey = currentPass?.kid
+            save {
+                $0.pass = fresh
+                $0.deviceUsage = usage
+                if let previousKey, previousKey != p.kid { $0.rememberKey(previousKey) }
+            }
             state = .licensed(p); notice = nil
         case .revoked(let message):
-            save { $0 = Stored() }
-            state = .needsKey(message: message)
+            dropActivation(message: message)
         case .tryLater:
             break       // network trouble never costs anyone their pass
         }
@@ -246,11 +503,15 @@ final class LicenseController: ObservableObject {
 
     /// (status, body). Status nil when no answer came back.
     private func post(_ path: String, _ body: [String: Any]) async -> (Int?, Data?) {
+        await post(path, encoded: try? JSONSerialization.data(withJSONObject: body))
+    }
+
+    private func post(_ path: String, encoded: Data?) async -> (Int?, Data?) {
         var req = URLRequest(url: server.appendingPathComponent(path), timeoutInterval: 10)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        req.httpBody = encoded
         guard let (data, resp) = try? await URLSession.shared.data(for: req), let http = resp as? HTTPURLResponse else { return (nil, nil) }
         return (http.statusCode, data)
     }

@@ -69,13 +69,27 @@ final class AppModel: ObservableObject {
         registry.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &bag)
     }
 
-    func startDevices() { registry.start() }
+    private var active = false
+
+    func startDevices() {
+        active = true
+        registry.start()
+    }
+
+    func pause() {
+        active = false
+        cancelMatch()
+        previewing = false
+        camera.stop()
+        patterns.close()
+        registry.stop()
+    }
 
     var transportKind: TransportKind { controller.transport.kind }
     var displays: [DisplayDescriptor] { registry.displays }
     var selected: DisplayDescriptor? { displays.first { $0.uuid == selectedUUID } }
     var controlsEnabled: Bool {
-        guard let t = target, registry.snapshotIsCurrent, t.generation == controller.generation.current else { return false }
+        guard active, let t = target, registry.snapshotIsCurrent, t.generation == controller.generation.current else { return false }
         if case .value = states[.brightness] { return true }
         return false
     }
@@ -435,9 +449,13 @@ final class AppModel: ObservableObject {
     }
 
     func togglePreview() {
+        guard active else { return }
         if previewing { previewing = false; camera.setPreview(false); if !matching { camera.stop() }; return }
         Task {
-            do { try await camera.start(preview: true); previewing = true }
+            do {
+                try await camera.start(preview: true)
+                if active { previewing = true } else { camera.stop() }
+            }
             catch { status = "\(error)" }
         }
     }
@@ -480,6 +498,7 @@ final class AppModel: ObservableObject {
     // MARK: Patterns and export
 
     func openPatterns() {
+        guard active else { return }
         let ids = displays.filter { $0.isBuiltIn || $0.uuid == selectedUUID }.map(\.displayID)
         let n = patterns.open(on: ids)
         status = n >= 2 ? "Pattern open on both displays. Drag the windows side by side." : "Pattern opened on \(n) display(s). Select the Samsung to open on both."

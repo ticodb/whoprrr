@@ -239,7 +239,7 @@ final class BackupController: ObservableObject {
     }
 
     func open(_ url: URL) {
-        guard LicenseController.shared.isLicensed else {
+        guard LicenseController.shared.canRun else {
             waitingForActivation = url
             Shared.showWindow(page: .backups)
             return
@@ -250,7 +250,7 @@ final class BackupController: ObservableObject {
         do {
             let backup = try WhopperBackup.decode(Data(contentsOf: url, options: .mappedIfSafe))
             let contents = try BackupContents(backup)
-            let own = PicklsssLock.isOwnFile(madeBy: backup.madeWithKeyID, pass: LicenseController.shared.currentPass)
+            let own = PicklsssLock.isOwnFile(madeBy: backup.madeWithKeyID, pass: LicenseController.shared.currentPass, ownKeyIDs: LicenseController.shared.ownKeyIDs)
             let baseline = own ? try localBackup() : nil
             let current = try baseline.map { try BackupContents($0).summary }
             let comparison = try baseline.map { try compare(current: $0, target: backup) }
@@ -268,7 +268,9 @@ final class BackupController: ObservableObject {
     func restore(_ item: Review, picked: Set<BackupComparison.Line.ID>) {
         reviewFailure = nil
         reviewNeedsRefresh = false
-        guard let keyID, keyID == item.contents.backup.madeWithKeyID else {
+        let license = LicenseController.shared
+        guard license.canRun, let keyID, PicklsssLock.isOwnFile(madeBy: item.contents.backup.madeWithKeyID, pass: license.currentPass,
+                                                     ownKeyIDs: license.ownKeyIDs) else {
             reviewFailure = "Your activation changed. Close this review, then reopen the backup."
             return
         }
@@ -444,7 +446,7 @@ final class BackupController: ObservableObject {
     func take(_ item: Review, recipe: Recipe) {
         review = nil
         let action = PicklsssLock.Action.takeFromFile(madeBy: item.contents.backup.madeWithKeyID)
-        guard PicklsssLock.decision(action, pass: LicenseController.shared.currentPass) == .free else {
+        guard PicklsssLock.decision(action, pass: LicenseController.shared.currentPass, ownKeyIDs: LicenseController.shared.ownKeyIDs) == .free else {
             problem = .picklsssNeeded
             return
         }

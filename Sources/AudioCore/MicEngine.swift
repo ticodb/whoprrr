@@ -283,6 +283,11 @@ public final class MicEngine: @unchecked Sendable {
         demandTimer = timer
     }
 
+    public static func virtualMicInUse() -> Bool {
+        guard let device = HAL.device(uid: WhopperMic.uid) else { return false }
+        return hasReader(of: device.objectID)
+    }
+
     /// A process must have active input IO on the virtual mic. Its own playback and the
     /// physical capture opened by this engine cannot keep the mic running.
     private static func hasReader(of device: AudioObjectID) -> Bool {

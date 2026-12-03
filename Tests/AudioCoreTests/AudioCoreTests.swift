@@ -43,6 +43,21 @@ final class InputPinTests: XCTestCase {
         XCTAssertEqual(InputPinLogic.decide(policy: .init(enabled: true, preferredUIDs: ["spk"]), devices: [spk], currentUID: nil), .leave)
     }
 
+    func testPauseRestoresPreviousInputOnlyWhileItOwnsTheDefault() {
+        for changedManually in [false, true] {
+            let mic = dev(WhopperMic.uid, in: 1, out: 2, .virtual)
+            let sys = FakeAudio(devs: [pod, bt, builtin, mic], input: pod.uid)
+            let pinner = InputPinner(system: sys)
+            pinner.start(policy: .init(enabled: true, preferredUIDs: [mic.uid]))
+            pinner.reconcile()
+            XCTAssertEqual(sys.input, mic.uid)
+            if changedManually { sys.input = bt.uid }
+            pinner.stop(restoreDefault: true)
+            pinner.reconcile() // Wait for the queued restoration without a sleep.
+            XCTAssertEqual(sys.input, changedManually ? bt.uid : pod.uid)
+        }
+    }
+
     func testPinnerCorrectsAndBacksOffWhenFought() {
         let sys = FakeAudio(devs: [pod, bt], input: "bt")
         let pinner = InputPinner(system: sys, clock: { Date(timeIntervalSince1970: 1000) })

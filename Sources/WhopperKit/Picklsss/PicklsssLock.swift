@@ -22,20 +22,20 @@ public enum PicklsssLock {
     public static func price(tier: LicenseDeviceUsage.Tier?) -> String { tier == nil ? "$4" : "$5" }
     public static var coverage: String { "Free if a setup you share is accepted." }
 
-    public static func decision(_ action: Action, pass: LicensePass?) -> Decision {
+    public static func decision(_ action: Action, pass: LicensePass?, ownKeyIDs: Set<String> = []) -> Decision {
         switch action {
         case .browse, .open, .matchGear, .review, .openFile, .makeFile, .share, .update, .takedown, .putBack: return .free
         case .take, .takePart: return hasExtra(pass) ? .free : .locked
-        case .takeFromFile(let madeBy): return isOwnFile(madeBy: madeBy, pass: pass) || hasExtra(pass) ? .free : .locked
+        case .takeFromFile(let madeBy): return isOwnFile(madeBy: madeBy, pass: pass, ownKeyIDs: ownKeyIDs) || hasExtra(pass) ? .free : .locked
         }
     }
 
     public static func hasExtra(_ pass: LicensePass?) -> Bool { pass?.pick == true }
 
     /// A file made under the person's own key always opens free. Without a pass nothing can be called "own".
-    public static func isOwnFile(madeBy: String?, pass: LicensePass?) -> Bool {
+    public static func isOwnFile(madeBy: String?, pass: LicensePass?, ownKeyIDs: Set<String> = []) -> Bool {
         guard let madeBy, !madeBy.isEmpty, let kid = pass?.kid, !kid.isEmpty else { return false }
-        return madeBy == kid
+        return madeBy == kid || ownKeyIDs.contains(madeBy)
     }
 }
 

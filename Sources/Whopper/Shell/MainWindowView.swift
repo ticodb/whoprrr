@@ -54,9 +54,16 @@ struct MainWindowView: View {
     }
 
     var body: some View {
-        if license.isLicensed && !setup.showsSetup { app }
-        else if inDrawer { SetupDrawerSummary() }
-        else { SetupView() }
+        Group {
+            if license.canRun && !setup.showsSetup { app }
+            else if inDrawer { SetupDrawerSummary() }
+            else if license.state.isTrialEntry { LicenseView().frame(maxHeight: .infinity) }
+            else { SetupView() }
+        }
+        .sheet(isPresented: Binding(get: { !inDrawer && license.isTrial && license.prefersManualKey },
+                                    set: { if !$0 { license.closeKeyEntry() } })) {
+            LicenseView().frame(width: 540)
+        }
     }
 
     private var app: some View {
@@ -76,6 +83,9 @@ struct MainWindowView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             HandoverNotice()
+                            if !inDrawer, license.showsTrialReminder, let status = license.trialStatus {
+                                TrialReminderCard(license: license, status: status)
+                            }
                             NoticesBar()
                             if case .feature(let feature) = nav.page, !features.isEnabled(feature) {
                                 FeatureOffView(feature: feature)

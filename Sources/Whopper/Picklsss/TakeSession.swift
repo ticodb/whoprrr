@@ -250,7 +250,7 @@ final class TakeSession: ObservableObject, Identifiable {
         #else
         let skipLock = false
         #endif
-        if !skipLock, PicklsssLock.decision(action, pass: controller.license.currentPass) == .locked { showLock = true; return }
+        if !skipLock, PicklsssLock.decision(action, pass: controller.license.currentPass, ownKeyIDs: controller.license.ownKeyIDs) == .locked { showLock = true; return }
         showLock = false
         if !isFile, controller.countChoice == .unasked { askCount = true; return }
         Task { await commit() }
@@ -267,7 +267,7 @@ final class TakeSession: ObservableObject, Identifiable {
     // MARK: Taking
 
     private func commit() async {
-        guard let setup, let plan, !busy else { return }
+        guard controller.license.canRun, let setup, let plan, !busy else { return }
         busy = true
         defer { busy = false }
         let selectedRecipe = destination
@@ -293,6 +293,7 @@ final class TakeSession: ObservableObject, Identifiable {
             catch let e as ShelfFailure { message = e.message; stage = retryStage; return }
             catch { message = ShelfFailure.offline.message; return }
         }
+        guard controller.license.canRun else { return }
         if let selectedRecipe, let section {
             guard let name = save(section, in: selectedRecipe) else {
                 message = "Could not save this section to the recipe. Check your settings and try again."
@@ -317,6 +318,7 @@ final class TakeSession: ObservableObject, Identifiable {
                 cookinDone += 1
             }
         }
+        guard controller.license.canRun else { return }
         guard saveOnly || Shared.saveBar.flush() else {
             message = "Could not save the current recipe. Try again before applying this setup."
             stage = .review

@@ -51,6 +51,22 @@ enum DebugDriver {
         let str = { (k: String) in s[k] as? String ?? "" }
         switch name {
         case "wait": try? await Task.sleep(nanoseconds: UInt64((s["secs"] as? Double ?? 1) * 1e9))
+        case "trial-start":
+            guard AppInfo.isQA else { return }
+            await LicenseController.shared.startTrial()
+        case "trial-retry":
+            guard AppInfo.isQA else { return }
+            await LicenseController.shared.retryTrial()
+        case "trial-activate":
+            guard AppInfo.isQA, let code = SetupCode.normalize(str("code")) else { return }
+            await LicenseController.shared.activate(setupCode: code)
+        case "trial-status":
+            guard AppInfo.isQA else { return }
+            let license = LicenseController.shared
+            let progress = SetupController.shared.progress
+            let runtime = license.state.runtimeFeatures(Shared.features.enabled, progress: progress)
+            let features = runtime.map(\.rawValue).sorted().joined(separator: ",")
+            emit("trial: active=\(license.isTrial) paid=\(license.isLicensed) canRun=\(license.canRun) days=\(license.trialStatus?.daysLeft ?? 0) badge=\(license.trialStatus?.badge ?? "-") micDeferred=\(license.trialWaitingForMic) step=\(SetupController.shared.step) runtime=\(features)")
         case "page": Shared.nav.page = AppPage(name: str("name")) ?? .recipes
         case "audio-section":
             guard env["WHOPPER_NO_START"] == "1", let section = AudioSection(rawValue: str("name")) else { return }
@@ -381,6 +397,10 @@ enum DebugDriver {
         }
         if name.hasPrefix("recipe-mark") {
             write(Shared.wrap(RecipeSaveMark().padding(12)), name, w, h)
+            return
+        }
+        if name.hasPrefix("trial-panel") {
+            write(Shared.wrap(QuickRoot()), name, LicenseController.shared.canRun ? 400 : 320, nil)
             return
         }
         if name.hasPrefix("window-") {

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import WindowCore
 
@@ -24,6 +25,7 @@ final class DrawerPanel: NSPanel {
     private var handingOff = false
     private var wasOnScreen = false
     private var mouseMonitors: [Any] = []
+    private var trialBadge: AnyCancellable?
     private var dismissalObservers: [(NotificationCenter, NSObjectProtocol)] = []
 
     init() {
@@ -51,6 +53,14 @@ final class DrawerPanel: NSPanel {
             button.target = self
             button.action = #selector(toggle)
         }
+        trialBadge = LicenseController.shared.$trialStatus.map { $0?.badge }.removeDuplicates().sink { [weak self] badge in
+            guard let button = self?.statusItem.button else { return }
+            button.title = badge ?? ""
+            button.imagePosition = badge == nil ? .imageOnly : .imageLeading
+            button.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+            let description = badge.map { $0 == "!" ? "Free trial ends within an hour" : "\($0) days left in your free trial" }
+            button.setAccessibilityLabel([AppInfo.name, description].compactMap { $0 }.joined(separator: ", "))
+        }
     }
 
     override var canBecomeKey: Bool { true }
@@ -63,7 +73,7 @@ final class DrawerPanel: NSPanel {
     }
 
     func present() {
-        if SetupController.shared.hasPermissionAssistant {
+        if LicenseController.shared.canRun, SetupController.shared.hasPermissionAssistant {
             SetupController.shared.showPermissionAssistant()
             return
         }

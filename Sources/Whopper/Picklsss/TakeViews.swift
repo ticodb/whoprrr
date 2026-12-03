@@ -106,7 +106,7 @@ private struct DetailStep: View {
 
     private var fileNote: some View {
         BrandCard {
-            let own = PicklsssLock.isOwnFile(madeBy: s.fileMadeBy, pass: c.license.currentPass)
+            let own = PicklsssLock.isOwnFile(madeBy: s.fileMadeBy, pass: c.license.currentPass, ownKeyIDs: c.license.ownKeyIDs)
             Text(own ? "You made this file with your own key. It opens free." : "Looking at how this fits your gear is free. Putting it on your Mac needs Picklsss (setups other people shared).")
                 .font(Brand.subheadline).fixedSize(horizontal: false, vertical: true)
         }

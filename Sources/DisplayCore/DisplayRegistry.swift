@@ -43,6 +43,18 @@ public final class DisplayRegistry: ObservableObject {
         scheduleRefresh(after: 0)
     }
 
+    public func stop() {
+        guard started else { return }
+        started = false
+        CGDisplayRemoveReconfigurationCallback(Self.callback, Unmanaged.passUnretained(self).toOpaque())
+        let center = NSWorkspace.shared.notificationCenter
+        observers.forEach { center.removeObserver($0) }
+        observers.removeAll()
+        refreshTask?.cancel()
+        refreshTask = nil
+        controller.generation.bump()
+    }
+
     nonisolated private static let callback: CGDisplayReconfigurationCallBack = { displayID, flags, userInfo in
         guard let userInfo else { return }
         let registry = Unmanaged<DisplayRegistry>.fromOpaque(userInfo).takeUnretainedValue()
@@ -79,6 +91,7 @@ public final class DisplayRegistry: ObservableObject {
     }
 
     public func scheduleRefresh(after delay: TimeInterval) {
+        guard started else { return }
         refreshTask?.cancel()
         refreshTask = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
@@ -89,6 +102,7 @@ public final class DisplayRegistry: ObservableObject {
 
     public func refreshNow() async {
         let snap = await controller.refresh()
+        guard !Task.isCancelled else { return }
         snapshot = snap
         displays = snap.displays
         needsRefresh = false

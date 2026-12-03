@@ -180,7 +180,7 @@ final class PicklsssController: ObservableObject {
             guard let fresh = await license.passForShelf() else { throw ShelfFailure.invalidPass("This Mac’s activation needs to be refreshed. Connect to the internet and try again.") }
             return try await op(client, fresh)
         } catch let e as ShelfFailure where e.dropsThePass {
-            license.passRejected(e.message)
+            license.passRejected(e.message, sentPass: pass)
             throw e
         }
     }
@@ -317,22 +317,22 @@ final class PicklsssController: ObservableObject {
 
     /// `item` nil opens the page again for whatever was asked last.
     func openBuyPage(_ item: BuyItem? = nil) async {
-        guard !makingLink else { return }
+        guard !license.isTrial, !makingLink else { return }
         if let item { lastBuyItem = item; checkStatus = .idle }
         makingLink = true; linkProblem = nil
         defer { makingLink = false }
-        guard var pass = await license.passForShelf() else { openPersonalPage(); return }   // no pass: nothing to trade, the old page it is
+        guard var pass = await license.passForPurchase() else { openPersonalPage(); return }   // no pass: nothing to trade, the old page it is
         var outcome = await linkClient.request(pass: pass)
         if outcome == .passExpired {
             await license.renewIfDue(force: true)
-            if let fresh = await license.passForShelf() { pass = fresh; outcome = await linkClient.request(pass: pass) } else { outcome = .unavailable }
+            if let fresh = await license.passForPurchase() { pass = fresh; outcome = await linkClient.request(pass: pass) } else { outcome = .unavailable }
         }
         switch outcome {
         case .ready(let url):
             awaitingPurchase = true
             openInBrowser(lastBuyItem.select(in: url))
         case .revoked(let message):
-            license.passRejected(message)
+            license.passRejected(message, sentPass: pass)
         case .busy(let message):
             linkProblem = message
         case .passExpired, .unavailable:
@@ -421,6 +421,7 @@ final class PicklsssController: ObservableObject {
     // MARK: Active days and the day-7 answer
 
     private func noteActive() {
+        guard license.state != .trialEnded else { return }
         var takes = state.takes
         if tracker.noteActive(recipeID: recipes.activeID, in: &takes) { save { $0.takes = takes } }
     }
@@ -558,6 +559,7 @@ final class PicklsssController: ObservableObject {
     /// The timer only speaks for someone who uses shared setups (took one or shared one); nobody else's Mac makes a call
     /// because of it.
     func runDailyIfDue(fromUpdateCheck: Bool) async {
+        guard license.canRun || license.currentPass != nil else { return }
         guard DailyCheck.isDue(last: state.lastDaily, now: Date()) else { return }
         if !fromUpdateCheck { guard !state.takes.isEmpty || !state.shared.isEmpty else { return } }
         await runDaily()
@@ -568,6 +570,7 @@ final class PicklsssController: ObservableObject {
         guard license.currentPass != nil else { return }
         save { $0.lastDaily = Date() }
         await refreshNotices()
+        guard license.state != .trialEnded else { return }
         await answerKeeps()
         // Nobody else's app makes these two calls: they are for people who have shared something.
         guard !state.shared.isEmpty else { return }

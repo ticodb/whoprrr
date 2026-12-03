@@ -37,11 +37,16 @@ final class TypingLanguageController: ObservableObject {
         observe(kTISNotifyEnabledKeyboardInputSourcesChanged) { [weak self] in self?.refresh() }
     }
 
+    func stop() {
+        observers.forEach { DistributedNotificationCenter.default().removeObserver($0) }
+        observers.removeAll()
+    }
+
     private func observe(_ name: CFString, _ action: @escaping @MainActor () -> Void) {
         let token = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name(name as String), object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in action() }
+            Task { @MainActor in if LicenseController.shared.canRun { action() } }
         }
         observers.append(token)
     }

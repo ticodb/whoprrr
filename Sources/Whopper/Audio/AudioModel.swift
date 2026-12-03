@@ -15,6 +15,8 @@ final class AudioModel: ObservableObject {
     private var audioActive = false
     private var micActive = false
     private var testingEQ = false
+    private var trialPaused = false
+    private var restoreSoundOnResume = false
     @Published private(set) var testingMic = false
     private(set) var processedPeak: Float = 0
     private(set) var latestMicSignal: Float = 0
@@ -143,7 +145,36 @@ final class AudioModel: ObservableObject {
         micActive = mic
         if startsMic { readMicPermission() }
         applySettings()
+        if audio, restoreSoundOnResume {
+            restoreSoundOnResume = false
+            startSound()
+        }
     }
+
+    /// Prepare the common shutdown path without changing settings or an unrelated default device.
+    func prepareTrialPause() {
+        trialPaused = true
+        restoreSoundOnResume = soundRequested
+        testingEQ = false
+        testingMic = false
+        pinner.stop()
+        cancelObserve?()
+        cancelObserve = nil
+    }
+
+    var mayDeferTrialMic: Bool {
+        guard micActive, settings.mic.enabled else { return false }
+        switch micState {
+        case .running, .waiting: return true
+        default: return false
+        }
+    }
+
+    func finishTrialMicPause() {
+        pinner.stop(restoreDefault: true)
+    }
+
+    func resumeAfterTrial() { trialPaused = false }
 
     func refreshDevices() { Task { await readDevices() } }
 
@@ -153,6 +184,7 @@ final class AudioModel: ObservableObject {
         devices = list
         defaultInputUID = din
         defaultOutputUID = dout
+        guard !trialPaused else { return }
         var named = settings
         for device in list { named.knownNames[device.uid] = device.name }
         if named != settings { settings = named }
@@ -461,6 +493,7 @@ final class AudioModel: ObservableObject {
 
     /// Make the virtual input available to apps before they request capture.
     private func updatePin() {
+        guard !trialPaused else { return }
         guard audioActive || micActive else { pinner.stop(); pinStatus = nil; return }
         var policy = settings.inputPin
         if micActive, settings.mic.enabled {
