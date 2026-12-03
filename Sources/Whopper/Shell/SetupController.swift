@@ -102,7 +102,6 @@ final class SetupController: ObservableObject {
     func beginLicensedLaunch() {
         guard !beganLicensedLaunch else { return }
         beganLicensedLaunch = true
-        refreshGrants()
         if var flow = progress.permissionFlow {
             flow.reopened()
             if (!flow.suspended || !Shared.nav.windowOpen),
@@ -145,18 +144,13 @@ final class SetupController: ObservableObject {
 
     func refreshGrants() {
         guard LicenseController.shared.isLicensed else { return }
-        let previous = states
-        let next = taste.readGrants()
-        if previous != next { states = next }
-        afterGrantRead()
+        Shared.permissions.refresh(.manual)
     }
 
-    /// Reads only the one grant the guide card is waiting for.
-    private func refreshGrant(_ grant: Permission) {
-        guard LicenseController.shared.isLicensed else { return }
-        let next = taste.checker.status(grant)
-        if states[grant] != next { states[grant] = next }
-        afterGrantRead()
+    func acceptGrantStatuses(_ statuses: [Permission: PermissionStatus]) {
+        let next = states.merging(statuses) { _, current in current }
+        if states != next { states = next }
+        if LicenseController.shared.isLicensed { afterGrantRead() }
     }
 
     private func afterGrantRead() {
@@ -321,7 +315,7 @@ final class SetupController: ObservableObject {
             progress.permissionFlow = flow
             working = false
             if !flow.repair, states[grant] == .granted {
-                pollPermissionAssistant(manualRecheck: true)
+                recheckPermissionAssistant()
                 return
             }
             switch grant {
@@ -371,11 +365,20 @@ final class SetupController: ObservableObject {
 
     func playChime() { runAssistantAudioCheck() }
 
-    func pollPermissionAssistant(manualRecheck: Bool = false) {
-        guard var flow = permissionFlow, !flow.suspended,
+    var visibleAssistantGrant: Permission? {
+        guard guide.isVisible, let flow = permissionFlow, !flow.suspended, flow.stage != .ready,
+              flow.stage != .working else { return nil }
+        return flow.permission
+    }
+
+    func recheckPermissionAssistant() {
+        guard let grant = visibleAssistantGrant else { return }
+        Shared.permissions.refresh(.assistantRecheck(grant))
+    }
+
+    func updatePermissionAssistant(manualRecheck: Bool) {
+        guard let grant = visibleAssistantGrant, var flow = permissionFlow,
               flow.stage == .waiting || flow.stage == .checkAudio else { return }
-        let grant = flow.permission
-        refreshGrant(grant)
         if grant == .systemAudio {
             if audioCheckRunning, checks.heardChime {
                 checks.rememberAudioProof()

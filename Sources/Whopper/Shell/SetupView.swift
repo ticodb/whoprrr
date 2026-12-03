@@ -16,7 +16,6 @@ struct SetupView: View {
         }
         .frame(minWidth: 860, minHeight: 620)
         .tint(Brand.violetBright)
-        .onAppear { setup.refreshGrants() }
         .confirmationDialog(skipGrant.map { "Skip \($0.title)?" } ?? "Skip this grant?",
                             isPresented: Binding(get: { skipGrant != nil }, set: { if !$0 { skipGrant = nil } }),
                             titleVisibility: .visible) {
@@ -139,7 +138,18 @@ struct SetupView: View {
         }
     }
 
-    @ViewBuilder private var grants: some View {
+    private var grants: some View {
+        grantContent
+            .onAppear {
+                Shared.permissions.setVisible(.setup) { [weak setup = setup] in
+                    guard Shared.setupWindowIsVisible, let setup else { return [] }
+                    return Set(setup.grants)
+                }
+            }
+            .onDisappear { Shared.permissions.setVisible(.setup, grants: nil) }
+    }
+
+    @ViewBuilder private var grantContent: some View {
         if let grant = setup.currentGrant {
             let index = setup.grants.firstIndex(of: grant).map { "Grant \($0 + 1) of \(setup.grants.count)" }
             PanelHeader(grant.title, symbol: "lock.shield", subtitle: index)

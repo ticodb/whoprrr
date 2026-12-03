@@ -49,8 +49,9 @@ final class CameraSource: NSObject, ObservableObject, FrameSource, AVCaptureVide
     func start(preview: Bool) async throws {
         wantPreview = preview
         if running { return }
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
-        case .authorized: break
+        let authorization = await MainActor.run { Shared.permissions.check([.camera])[.camera] }
+        switch authorization {
+        case .granted: break
         case .notDetermined:
             await MainActor.run { NSApp.activate(ignoringOtherApps: true) }
             guard await AVCaptureDevice.requestAccess(for: .video) else { throw CameraError.denied }

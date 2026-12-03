@@ -28,8 +28,6 @@ struct WindowPanel: View {
             Text("Defaults match Rectangle. Quit Rectangle first; two apps cannot own the same shortcut.")
                 .font(Brand.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-        .onAppear { m.refreshTrust() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in m.refreshTrust() }
     }
 
     private var groups: [String] {
@@ -50,7 +48,7 @@ struct WindowPanel: View {
                 HStack {
                     Button("Open Accessibility guide") { SetupController.shared.guideGrant(.accessibility) }
                         .controlSize(.regular)
-                    Button("Check access again") { m.refreshTrust() }.buttonStyle(.link).font(Brand.caption)
+                    Button("Check access again") { Shared.permissions.refresh(.manual) }.buttonStyle(.link).font(Brand.caption)
                 }
             }
         }

@@ -39,7 +39,7 @@ final class AudioModel: ObservableObject {
     let micLevelMeter = MicLevelMeter()
     @Published private(set) var driverInstalled = WhopperMic.isInstalled
     @Published private(set) var micDriverNeedsUpdate = AudioModel.readMicDriverUpdate()
-    @Published private(set) var micPermission = LivePermissionChecker().status(.microphone)
+    @Published private(set) var micPermission: PermissionStatus = .unknown
     @Published var installMessage: String?
     /// Load state of every effect plugin on the mic and the system output, by slot id.
     @Published var lastAppliedPresets: [String: String] = [:]
@@ -53,11 +53,28 @@ final class AudioModel: ObservableObject {
         eqEngine = OutputEQEngine(system: system)
         micEngine = MicEngine(system: system)
         settings = store.load(default: AudioSettings())
-        micEngine.onState = { [weak self] st in Task { @MainActor in self?.micState = st; self?.updatePin() } }
+        micEngine.onState = { [weak self] state in
+            Task { @MainActor in
+                guard let self else { return }
+                self.micState = state
+                if case .failed = state {
+                    self.updatePermissions(Shared.permissions.check([.microphone]))
+                }
+                self.updatePin()
+            }
+        }
         micEngine.onLevels = { [weak self] i, o in
             Task { @MainActor in self?.receiveMicLevels(input: i, output: o) }
         }
-        eqEngine.onState = { [weak self] st in Task { @MainActor in self?.eqState = st } }
+        eqEngine.onState = { [weak self] state in
+            Task { @MainActor in
+                guard let self, !self.eqPausedForPermission || self.testingEQ || self.soundRequested else { return }
+                self.eqState = state
+                if case .failed = state {
+                    self.updatePermissions(Shared.permissions.check([.systemAudio]))
+                }
+            }
+        }
         eqEngine.onSoundState = { [weak self] state in
             Task { @MainActor in
                 guard let self else { return }
@@ -68,7 +85,8 @@ final class AudioModel: ObservableObject {
                 if case .failed(let reason) = state {
                     self.lastSoundTransition = reason
                     self.soundRequested = false
-                    self.watchForAudioGrant()
+                    self.standardCaptureRequested = self.audioActive && self.settings.eq.enabled
+                    self.updatePermissions(Shared.permissions.check([.systemAudio]))
                 }
             }
         }
@@ -121,7 +139,9 @@ final class AudioModel: ObservableObject {
         guard audio != audioActive || mic != micActive else { return }
         audioActive = audio
         if !audio { mixApps = []; mixFailures = [] }
+        let startsMic = mic && !micActive && settings.mic.enabled
         micActive = mic
+        if startsMic { readMicPermission() }
         applySettings()
     }
 
@@ -172,6 +192,8 @@ final class AudioModel: ObservableObject {
 
     func beginMicTest() {
         latestMicSignal = 0
+        readMicPermission()
+        guard micPermission == .granted else { return }
         testingMic = true
         applyMicSettings()
     }
@@ -206,6 +228,13 @@ final class AudioModel: ObservableObject {
                 applyEQ(settings.eq, mix: settings.mix)
             }
         } else {
+            if micActive, settings.mic.enabled,
+               !oldValue.mic.enabled || settings.mic.sourceUID != oldValue.mic.sourceUID {
+                readMicPermission()
+            }
+            if audioActive, settings.eq.enabled, oldValue.eq.enabled, settings.eq.targetUID != oldValue.eq.targetUID {
+                updatePermissions(Shared.permissions.check([.systemAudio]))
+            }
             applySettings()
         }
     }
@@ -238,7 +267,7 @@ final class AudioModel: ObservableObject {
             test.enabled = true
             test.plugins = []
             applyMic(test, preview: true)
-        } else if micActive, LivePermissionChecker().status(.microphone) == .granted {
+        } else if micActive, settings.mic.enabled, micPermission == .granted {
             applyMic(settings.mic)
         } else { stopMic() }
     }
@@ -251,25 +280,32 @@ final class AudioModel: ObservableObject {
     private let engineControl = DispatchQueue(label: "gg.tico.whopper.audio.control", qos: .userInitiated)
 
     private var grantWatch = LateGrantWatch()
-    private var grantTimer: Timer?
+    private var systemAudioPermission: PermissionStatus = .unknown
+    private var standardCaptureRequested = false
+    private var eqPausedForPermission = false
 
-    /// While the equalizer runs without the System Audio Recording permission, look for it once a second.
-    private func watchForAudioGrant() {
-        _ = grantWatch.grantArrived(LivePermissionChecker().status(.systemAudio))
-        guard grantWatch.wasMissing, grantTimer == nil else { return }
-        grantTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.grantWatch.grantArrived(LivePermissionChecker().status(.systemAudio)) else { return }
-                self.stopWatchingForAudioGrant()
-                let engine = self.eqEngine
-                self.engineControl.async { engine.restartCapture() }
-            }
+    func updatePermissions(_ statuses: [Permission: PermissionStatus]) {
+        if let status = statuses[.microphone], status != micPermission {
+            micPermission = status
+            if testingMic, status != .granted { testingMic = false }
+            applyMicSettings()
         }
-    }
+        guard let status = statuses[.systemAudio] else { return }
+        let previous = systemAudioPermission
+        systemAudioPermission = status
+        guard standardCaptureRequested else { return }
 
-    private func stopWatchingForAudioGrant() {
-        grantTimer?.invalidate()
-        grantTimer = nil
+        let grantArrived = grantWatch.grantArrived(status)
+        if previous == .granted, status == .denied, !testingEQ {
+            eqPausedForPermission = true
+            pauseEQForPermission()
+        } else if status == .granted, eqPausedForPermission {
+            eqPausedForPermission = false
+            applyEQ(settings.eq, mix: settings.mix)
+        } else if grantArrived {
+            let engine = eqEngine
+            engineControl.async { engine.restartCapture() }
+        }
     }
 
     private func applyEQ(_ s: OutputEQSettings, mix: MixSettings = MixSettings()) {
@@ -277,7 +313,22 @@ final class AudioModel: ObservableObject {
             soundRequested = false
             if case .starting = soundState { soundState = .off }
         }
-        if s.enabled && !soundRequested { watchForAudioGrant() } else { stopWatchingForAudioGrant() }
+        let needsCapture = s.enabled && !soundRequested
+        if needsCapture && !standardCaptureRequested {
+            if let status = Shared.permissions.check([.systemAudio])[.systemAudio] {
+                systemAudioPermission = status
+                if status == .granted { eqPausedForPermission = false }
+                _ = grantWatch.grantArrived(status)
+            }
+        } else if !needsCapture {
+            grantWatch = LateGrantWatch()
+        }
+        standardCaptureRequested = needsCapture
+        if !s.enabled { eqPausedForPermission = false }
+        guard !eqPausedForPermission || testingEQ || soundRequested else {
+            pauseEQForPermission()
+            return
+        }
         eqRunning = true
         let engine = eqEngine
         let enabledMix = AppInfo.mixerEnabled ? mix : MixSettings()
@@ -289,9 +340,20 @@ final class AudioModel: ObservableObject {
     }
 
     func stopEQ() {
-        stopWatchingForAudioGrant()
+        standardCaptureRequested = false
+        eqPausedForPermission = false
+        grantWatch = LateGrantWatch()
         soundRequested = false
         if case .starting = soundState { soundState = .off }
+        stopEQEngine()
+    }
+
+    private func pauseEQForPermission() {
+        eqState = .failed("Audio access is still off.")
+        stopEQEngine()
+    }
+
+    private func stopEQEngine() {
         guard eqRunning else { return }
         eqRunning = false
         let engine = eqEngine
@@ -513,11 +575,10 @@ final class AudioModel: ObservableObject {
         self.settings = settings
     }
 
-    func refreshMicPermission() {
-        let current = LivePermissionChecker().status(.microphone)
-        guard current != micPermission else { return }
-        micPermission = current
-        if micActive && settings.mic.enabled && !testingMic { applyMicSettings() }
+    private func readMicPermission() {
+        if let current = Shared.permissions.check([.microphone])[.microphone], current != micPermission {
+            micPermission = current
+        }
     }
 
     func setPinned(_ uid: String?) {

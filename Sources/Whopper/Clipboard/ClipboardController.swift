@@ -35,9 +35,12 @@ final class ClipboardController: ObservableObject {
     init() { settings = settingsStore.load(default: ClipboardSettings()) }
 
     /// False when macOS 15.4+ may prompt every time we read the pasteboard.
-    var pasteboardAlwaysAllowed: Bool {
-        if #available(macOS 15.4, *) { return NSPasteboard.general.accessBehavior == .alwaysAllow }
-        return true
+    @Published private(set) var pasteboardAlwaysAllowed = false
+
+    func updatePastePermission(_ status: PermissionStatus?) {
+        guard let status else { return }
+        let allowed = status == .granted
+        if pasteboardAlwaysAllowed != allowed { pasteboardAlwaysAllowed = allowed }
     }
 
     func reloadAfterBackup() {
@@ -50,6 +53,7 @@ final class ClipboardController: ObservableObject {
         guard on != active else { return }
         active = on
         if on {
+            updatePastePermission(Shared.permissions.check([.paste])[.paste])
             do {
                 let s = try ClipStore(directory: ClipStore.defaultDirectory())
                 store = s

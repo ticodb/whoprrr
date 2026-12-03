@@ -17,8 +17,6 @@ struct QuickView: View {
     @ObservedObject private var typingLanguage = Shared.typingLanguage
     @ObservedObject private var setup = SetupController.shared
     @ObservedObject private var updates = UpdateController.shared
-    @State private var missing: [Permission]?
-    private let checker: PermissionChecking = LivePermissionChecker()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -56,8 +54,7 @@ struct QuickView: View {
         .background(Color(nsColor: .windowBackgroundColor).opacity(0.94))
         .sheet(item: Binding(get: { recipes.pendingSwitch },
                              set: { if $0 == nil { recipes.resolveSwitch(.stay) } })) { AutoSwitchSheet(pending: $0) }
-        .onAppear { refreshPermissions(); windows.refreshTrust(); updates.lookQuietly() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshPermissions() }
+        .onAppear { updates.lookQuietly() }
     }
 
     // Keep a single line of space as Sparkle moves through its check states.
@@ -283,18 +280,11 @@ struct QuickView: View {
         .padding(.top, 2)
     }
 
-    private var blockedPermissions: [Permission] { missing ?? readBlockedPermissions() }
-
-    private func refreshPermissions() {
-        let next = readBlockedPermissions()
-        if missing != next { missing = next }
-    }
-
-    private func readBlockedPermissions() -> [Permission] {
+    private var blockedPermissions: [Permission] {
         // Camera and Microphone ask by themselves the first time they are used, and Paste can ask each time,
         // so "not asked yet" is a problem only for grants that never ask on their own.
         let grants = Set(setup.requirements(for: features.enabled).values.flatMap { $0 })
-        return grants.sorted { $0.title < $1.title }.filter { TasteTest.definitelyBlocked($0, checker.status($0)) }
+        return grants.sorted { $0.title < $1.title }.filter { TasteTest.definitelyBlocked($0, setup.states[$0] ?? .unknown) }
     }
 }
 
