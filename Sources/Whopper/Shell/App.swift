@@ -203,6 +203,7 @@ enum Shared {
         if !permissionGuideActive { permissionReturnToDrawer = drawerFrame != nil }
         permissionGuideActive = true
         drawer.dismiss(animated: false, endsVisit: false)
+        permissions.setVisible(.setup, grants: nil)
         window?.orderOut(nil)
         nav.windowOpen = false
         NSApp.setActivationPolicy(.regular)

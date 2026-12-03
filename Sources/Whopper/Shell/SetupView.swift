@@ -3,6 +3,7 @@ import SwiftUI
 import WhopperKit
 
 struct SetupView: View {
+    @EnvironmentObject private var nav: WindowNav
     @ObservedObject var setup = SetupController.shared
     @ObservedObject private var license = LicenseController.shared
     @State private var skipGrant: Permission?
@@ -140,7 +141,11 @@ struct SetupView: View {
 
     private var grants: some View {
         grantContent
-            .onAppear {
+            .onChange(of: nav.windowOpen, initial: true) { _, open in
+                guard open else {
+                    Shared.permissions.setVisible(.setup, grants: nil)
+                    return
+                }
                 Shared.permissions.setVisible(.setup) { [weak setup = setup] in
                     guard Shared.setupWindowIsVisible, let setup else { return [] }
                     return Set(setup.grants)
