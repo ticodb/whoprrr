@@ -4,6 +4,10 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 22
+
+- Whoprrr now checks its macOS permissions only when something could have changed, such as when you open it or your Mac wakes, instead of every few seconds. Less background work, same behaviour. While a permission guide is open, it still notices a new grant right away.
+
 ## 0.9.0 beta 21
 
 - Smoother, still-fast transitions. The menu bar panel opens and closes with a quick fade, opening a section grows it in one motion instead of snapping, and switching to the main window cross-fades. Disclosure rows, the settings finder and restore messages animate too. With Reduce Motion on, movement becomes a simple fade.
