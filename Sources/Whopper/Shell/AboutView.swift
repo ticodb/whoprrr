@@ -88,7 +88,7 @@ struct AboutView: View {
             BrandCard {
                 SectionLabel("Privacy")
                 if license.isTrial {
-                    Text("When you start a free trial, Whoprrr tells our server that a trial started on this Mac. It sends an anonymous id, Mac or TV, the model and the app version. No name, no email, no device name.")
+                    Text("When you start a free trial, Whoprrr tells our server that a trial started on this Mac. It sends a scrambled device ID, the Mac model and the app version. No name, no email, no device name.")
                         .font(Brand.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Text("Everything stays on this Mac. Whoprrr has no account and no analytics. It talks to whoprrr.app for: a daily check for a newer version, which you can turn off in Features; activation, which sends your key once and then quietly refreshes this Mac’s pass about once a week; a fit report, sent only if you press Send; and, only if you use shared setups, the calls below. Clipboard history, rules, recipes and presets are plain files in the data folder; audio is processed live and never recorded. Otherwise it opens a web page only when you press a button.")

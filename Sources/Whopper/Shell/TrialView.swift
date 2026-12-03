@@ -98,7 +98,7 @@ struct TrialEntryView: View {
                 }
                 keyButton
             }
-            detail("Starting the trial tells our server that a trial began on this device. It sends an anonymous id, Mac or TV, the model and the app version. No name, no email.")
+            detail("Starting the trial tells our server that a trial began on this device. It sends a scrambled device ID, the Mac model and the app version. No name, no email.")
         }
     }
 
