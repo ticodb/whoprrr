@@ -71,6 +71,7 @@ final class DrawerPanel: NSPanel {
               let screen = statusWindow.screen ?? NSScreen.main else { return }
         if isVisible {
             if dismissal != nil {
+                Shared.permissions.refresh(.drawerOpened)
                 dismissal = nil
                 fadeIn()
             }

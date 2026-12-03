@@ -297,6 +297,7 @@ enum Shared {
             audio.updatePermissions(statuses)
             input.updatePermissions(statuses)
             clipboard.updatePastePermission(statuses[.paste])
+            model.updateCameraPermission(statuses[.camera])
             if let grant = setup.visibleAssistantGrant, statuses[grant] != nil {
                 setup.updatePermissionAssistant(manualRecheck: event == .assistantRecheck(grant))
             }
