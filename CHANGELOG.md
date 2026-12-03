@@ -4,6 +4,10 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 23
+
+- Whoprrr is now free to try for 14 days. On a new Mac, start the trial from the first screen, with no account and no card. When it ends, Whoprrr pauses and keeps your settings; buy once and it picks up where you left off. If you already bought Whoprrr, nothing changes for you.
+
 ## 0.9.0 beta 22
 
 - Whoprrr now checks its macOS permissions only when something could have changed, such as when you open it or your Mac wakes, instead of every few seconds. Less background work, same behaviour. While a permission guide is open, it still notices a new grant right away.
