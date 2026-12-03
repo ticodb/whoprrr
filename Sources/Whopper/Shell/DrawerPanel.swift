@@ -214,6 +214,11 @@ final class DrawerPanel: NSPanel {
         }
     }
 
+    override func becomeKey() {
+        super.becomeKey()
+        Task { await LicenseController.shared.checkPausedTrial() }
+    }
+
     override func resignKey() {
         super.resignKey()
         // The new key window is available after AppKit finishes transferring focus.

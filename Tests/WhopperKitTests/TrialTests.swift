@@ -28,6 +28,12 @@ final class TrialTests: XCTestCase {
                         now: date, trialNow: date)
     }
 
+    func testTrialIDMatchesServerVectors() {
+        XCTAssertEqual(TrialID.derive(deviceId: String(repeating: "0", count: 64)), "FGR-ARV")
+        XCTAssertEqual(TrialID.derive(deviceId: String(repeating: "a", count: 64)), "27E-CDJ")
+        XCTAssertEqual(TrialID.derive(deviceId: "3f2b9c4e1d7a8b6c5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d"), "ZD3-BH4")
+    }
+
     func testNoTrialWithoutVerifiedRegistrationAndTrialStopsAtTheSignedSecond() throws {
         var stored = StoredLicense()
         XCTAssertEqual(state(stored, at: end), .trialChecking)

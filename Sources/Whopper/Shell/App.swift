@@ -119,6 +119,7 @@ enum Shared {
     private static func refreshVisibleMainWindow() {
         DispatchQueue.main.async {
             guard nav.windowOpen else { return }
+            if !windowIsKey { Task { await LicenseController.shared.checkPausedTrial() } }
             permissions.refresh(.windowOpened)
             backups.beginEditingVisit()
         }
@@ -424,6 +425,10 @@ final class MainWindow: NSWindow {
 
 @MainActor
 final class MainWindowDelegate: NSObject, NSWindowDelegate {
+    func windowDidBecomeKey(_ notification: Notification) {
+        Task { await LicenseController.shared.checkPausedTrial() }
+    }
+
     /// Flush recipe edits and end the editing visit when the window closes.
     func windowWillClose(_ notification: Notification) {
         Shared.mainWindowWillClose()

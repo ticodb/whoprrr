@@ -1,4 +1,17 @@
+import CryptoKit
 import Foundation
+
+public enum TrialID {
+    public static func derive(deviceId: String) -> String {
+        let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+        let digest = SHA256.hash(data: Data("whoprrr-trial-id-v1:\(deviceId)".utf8))
+        let bits = digest.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) } >> 2
+        let characters = stride(from: 25, through: 0, by: -5).map { shift in
+            alphabet[Int((bits >> shift) & 31)]
+        }
+        return String(characters.prefix(3)) + "-" + String(characters.suffix(3))
+    }
+}
 
 /// Trial time advances monotonically during a run. The wall clock fills in time between launches,
 /// while a saved high-water mark prevents a rollback from giving back time already used.

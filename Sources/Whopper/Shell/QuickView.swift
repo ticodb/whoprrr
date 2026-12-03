@@ -265,6 +265,7 @@ struct QuickView: View {
                     Spacer()
                     Button("Buy") { license.buyTrial() }.buttonStyle(.brandText)
                 }
+                if let id = license.trialID { TrialIDView(id: id) }
                 if license.trialClockWarning {
                     Text("This Mac’s clock moved back. Check Date & Time in System Settings.")
                         .font(Brand.caption).foregroundStyle(.secondary)

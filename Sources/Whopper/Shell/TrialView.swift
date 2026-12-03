@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import WhopperKit
 
@@ -29,6 +30,29 @@ enum TrialWords {
         if Calendar.current.isDate(status.endsAt, inSameDayAs: status.now) { return today(status) }
         if status.daysLeft <= 3 { return "\(count(status)) left in your free trial" }
         return "Free trial · \(count(status)) left"
+    }
+}
+
+struct TrialIDView: View {
+    let id: String
+    var alignment: HorizontalAlignment = .leading
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Trial ID").font(Brand.caption)
+                Text(id).font(Brand.caption.monospaced().weight(.semibold))
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(id, forType: .string)
+                }
+                .buttonStyle(.brandText)
+                .accessibilityLabel("Copy Trial ID")
+            }
+            Text("Tell us this ID if you write to us.")
+                .font(Brand.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -131,11 +155,18 @@ struct TrialEntryView: View {
     private var paused: some View {
         Group {
             title("Your free trial has ended")
+                .onAppear { Task { await license.checkPausedTrial() } }
             bodyText("Whoprrr is paused. Your settings and recipes are saved. Everything comes back the moment you buy.")
             if license.busy { status("Activating this Mac") }
             if let notice = license.notice { detail(notice) }
+            if let notice = license.trialRestartNotice { detail(notice) }
+            if license.canRestartTrial {
+                Button("Start free trial") { Task { await license.startTrial() } }.buttonStyle(.brand)
+                    .disabled(license.trialBusy || license.busy)
+            }
             HStack {
-                Button("Buy for this Mac · $10") { license.buyTrial() }.buttonStyle(.brand)
+                Button("Buy for this Mac · $10") { license.buyTrial() }
+                    .buttonStyle(license.canRestartTrial ? .brandQuiet : .brand)
                 Button("Get The Combo · $21") { license.buyTrial(combo: true) }.buttonStyle(.brandQuiet)
                 keyButton
             }.disabled(license.busy)
@@ -145,6 +176,7 @@ struct TrialEntryView: View {
                 if license.trialWaitingForMic { detail(TrialWords.micDeferred) }
                 detail("If an app still uses Whoprrr Mic, pick your own microphone in that app.")
             }
+            if let id = license.trialID { TrialIDView(id: id, alignment: .center) }
         }
     }
 }

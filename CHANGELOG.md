@@ -4,6 +4,11 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+## 0.9.0 beta 24
+
+- Copy your Trial ID from the menu bar panel, About, Help or the pause screen if you need to write to us.
+- Whoprrr picks up trial extensions automatically. If we reset your trial, open Whoprrr and choose **Start free trial** to begin again.
+
 ## 0.9.0 beta 23
 
 - Whoprrr is now free to try for 14 days. On a new Mac, start the trial from the first screen, with no account and no card. When it ends, Whoprrr pauses and keeps your settings; buy once and it picks up where you left off. If you already bought Whoprrr, nothing changes for you.
