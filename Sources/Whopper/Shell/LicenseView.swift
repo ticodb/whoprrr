@@ -98,12 +98,23 @@ struct LicenseQuickView: View {
             case .trialEnded:
                 Text(license.trialWaitingForMic ? TrialWords.micDeferred : TrialWords.pausePanel)
                     .font(Brand.body).fixedSize(horizontal: false, vertical: true)
+                    .onAppear { Task { await license.checkPausedTrial() } }
+                if let notice = license.trialRestartNotice {
+                    Text(notice).font(Brand.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if license.canRestartTrial {
+                    Button("Start free trial") { Task { await license.startTrial() } }.buttonStyle(.brand)
+                        .disabled(license.trialBusy || license.busy)
+                }
                 if !license.trialWaitingForMic {
                     HStack {
-                        Button("Buy Whoprrr") { license.buyTrial() }.buttonStyle(.brand)
+                        Button("Buy Whoprrr") { license.buyTrial() }
+                            .buttonStyle(license.canRestartTrial ? .brandQuiet : .brand)
                         Button("I have a key") { license.showKeyEntry() }.buttonStyle(.brandPlain)
                     }
                 }
+                if let id = license.trialID { TrialIDView(id: id) }
             case .trialWaiting:
                 Text(TrialWords.offline).font(Brand.body).fixedSize(horizontal: false, vertical: true)
                 HStack {

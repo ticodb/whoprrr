@@ -258,12 +258,14 @@ struct SettingsFinder: View {
 
 struct SettingsGuideSheet: View {
     let destination: SettingsDestination
+    @ObservedObject private var license = LicenseController.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             PanelHeader("Help with \(destination.title)", symbol: "questionmark.circle")
             Text(destination.guide).font(Brand.body).fixedSize(horizontal: false, vertical: true)
+            if let id = license.trialID { TrialIDView(id: id) }
             HStack {
                 Spacer()
                 Button("Done") { dismiss() }.buttonStyle(.brand).keyboardShortcut(.cancelAction)

@@ -83,6 +83,7 @@ struct AboutView: View {
                     SectionLabel("Activation")
                     Text(activationLine).font(Brand.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                if let id = license.trialID { TrialIDView(id: id) }
             }
 
             BrandCard {

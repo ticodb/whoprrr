@@ -17,6 +17,8 @@ final class LicenseController: ObservableObject {
     @Published private(set) var trialWaitingForMic = false
     @Published private(set) var trialStatus: TrialStatus?
     @Published private(set) var trialClockWarning = false
+    @Published private(set) var canRestartTrial = false
+    @Published private(set) var trialRestartNotice: String?
     @Published private(set) var showsTrialStart = false
     @Published private(set) var showsTrialReminder = false
     /// What to show under the key field after a failed try.
@@ -25,7 +27,9 @@ final class LicenseController: ObservableObject {
     @Published var handoverNotice: String?
     @Published private(set) var stored: Stored
 
-    private let store = JSONStore<Stored>(name: "license")
+    private let store: JSONStore<Stored>
+    private let defaults: UserDefaults
+    private let send: (URLRequest) async -> (Int?, Data?)
     private var timer: Timer?
     private var trace: AnyCancellable?
     private var wake: NSObjectProtocol?
@@ -34,6 +38,7 @@ final class LicenseController: ObservableObject {
     private var trialClock: TrialClock
     private var retryMode = TrialMode.resume
     private let trialDeviceId: String
+    private let trialSupportID: String
     private static let trialClockDefaultsKey = "whoprrr.trialClock"
     #if DEBUG
     private var trialTimeOffset: TimeInterval?
@@ -49,6 +54,12 @@ final class LicenseController: ObservableObject {
 
     var canRun: Bool { skipped || state.canRun }
     var isTrial: Bool { state.isTrial }
+
+    var trialID: String? {
+        guard !skipped, stored.pass == nil, state.isTrial || state == .trialEnded else { return nil }
+        return trialSupportID
+    }
+
     var ownKeyIDs: Set<String> { stored.ownKeyIDs ?? [] }
 
     /// The pass for this Mac's current entitlement. Paid renewal still recognizes an expired paid pass.
@@ -95,16 +106,9 @@ final class LicenseController: ObservableObject {
         await renewIfDue(force: true)
     }
 
-    private init() {
-        let loaded = store.load(default: Stored())
-        stored = loaded
+    private convenience init() {
         let device = DeviceID.derive(platformUUID: Self.platformUUID())
-        deviceId = device
         var trialDevice = device
-        let mirroredClock = UserDefaults.standard.data(forKey: Self.trialClockDefaultsKey)
-            .flatMap { try? JSONDecoder().decode(TrialClock.Sample.self, from: $0) }
-        // The file has priority after a server correction. The mirror survives deleting the file.
-        trialClock = TrialClock(saved: loaded.trialClock ?? mirroredClock, wall: Date(), uptime: Self.uptime)
         var server = URL(string: "https://whoprrr.app")!
         var spki = LicenseKeys.productionSPKI
         var skip = false
@@ -118,10 +122,32 @@ final class LicenseController: ObservableObject {
             || env["WHOPPER_NO_START"] == "1" || env["WHOPPER_RENDER_ICON"] != nil
         skip = env["WHOPPER_LICENSE"] == "skip" || (env["WHOPPER_LICENSE"] == nil && developmentLaunch)
         #endif
-        trialDeviceId = trialDevice
+        self.init(store: JSONStore(name: "license"), defaults: .standard, deviceId: device, trialDeviceId: trialDevice,
+                  server: server, publicKey: LicenseKeys.rawKey(fromSPKI: spki), skipped: skip) { request in
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  let http = response as? HTTPURLResponse else { return (nil, nil) }
+            return (http.statusCode, data)
+        }
+    }
+
+    init(store: JSONStore<Stored>, defaults: UserDefaults, deviceId: String, trialDeviceId: String,
+         server: URL, publicKey: Data?, skipped: Bool = false,
+         send: @escaping (URLRequest) async -> (Int?, Data?)) {
+        self.store = store
+        self.defaults = defaults
+        self.deviceId = deviceId
+        self.trialDeviceId = trialDeviceId
+        trialSupportID = TrialID.derive(deviceId: trialDeviceId)
         self.server = server
-        publicKey = LicenseKeys.rawKey(fromSPKI: spki)
-        skipped = skip
+        self.publicKey = publicKey
+        self.skipped = skipped
+        self.send = send
+        let loaded = store.load(default: Stored())
+        stored = loaded
+        let mirroredClock = defaults.data(forKey: Self.trialClockDefaultsKey)
+            .flatMap { try? JSONDecoder().decode(TrialClock.Sample.self, from: $0) }
+        // The file has priority after a server correction. The mirror survives deleting the file.
+        trialClock = TrialClock(saved: loaded.trialClock ?? mirroredClock, wall: Date(), uptime: Self.uptime)
         state = evaluate()
         if stored.pass == nil, stored.trialPass != nil { refreshTrial() }
     }
@@ -186,7 +212,7 @@ final class LicenseController: ObservableObject {
         stored.evaluate(deviceId: deviceId, trialDeviceId: trialDeviceId, publicKey: publicKey, now: now, trialNow: trialNow)
     }
 
-    private func maintenance(launch: Bool = false) async {
+    func maintenance(launch: Bool = false) async {
         if stored.pass != nil { await renewIfDue(); return }
         if launch, state == .trialChecking { await requestTrial(.resume); return }
         guard stored.trialPass != nil, !prefersManualKey else { return }
@@ -195,8 +221,13 @@ final class LicenseController: ObservableObject {
         }
     }
 
+    func checkPausedTrial() async {
+        guard state == .trialEnded else { return }
+        await requestTrial(.resume, background: true)
+    }
+
     func startTrial() async {
-        guard case .trialOffer(retry: false) = state else { return }
+        guard state == .trialOffer(retry: false) || (state == .trialEnded && canRestartTrial) else { return }
         await requestTrial(.start)
     }
     func retryTrial() async {
@@ -206,18 +237,18 @@ final class LicenseController: ObservableObject {
 
     private func requestTrial(_ mode: TrialMode, background: Bool = false) async {
         guard !skipped, stored.pass == nil, !trialBusy, !busy, !prefersManualKey else { return }
+        let restarting = mode == .start && state == .trialEnded
+        if restarting { trialRestartNotice = nil }
         if !background { retryMode = mode }
         trialBusy = true
         defer { trialBusy = false }
         let request = TrialRequest(mode: mode, deviceId: trialDeviceId, model: Self.sysctl("hw.model"), appVersion: AppInfo.version)
         let (status, data) = await post("api/trial", encoded: try? JSONEncoder().encode(request))
         guard stored.pass == nil else { return }
-        switch TrialReply.parse(status: status, body: data) {
+        let reply = TrialReply.parse(status: status, body: data)
+        switch reply {
         case .found(let pass, let now, let ended):
-            guard let publicKey else {
-                if !background { state = .trialOffer(retry: true) }
-                return
-            }
+            guard let publicKey else { break }
             let checked = PassVerifier.check(pass, deviceId: trialDeviceId, publicKeyRaw: publicKey, now: now)
             let verified: LicensePass?
             switch checked {
@@ -225,10 +256,7 @@ final class LicenseController: ObservableObject {
             case .expired(let p, _): verified = p
             default: verified = nil
             }
-            guard let verified, verified.trial == true, verified.pick, verified.kid.hasPrefix("t") else {
-                if !background { state = .trialOffer(retry: true) }
-                return
-            }
+            guard let verified, verified.trial == true, verified.pick, verified.kid.hasPrefix("t") else { break }
             trialClock.synchronize(server: now, wall: Date(), uptime: Self.uptime)
             let sample = trialClock.snapshot(wall: Date(), uptime: Self.uptime)
             #if DEBUG
@@ -240,18 +268,39 @@ final class LicenseController: ObservableObject {
                 $0.lastTrialCheck = now
                 $0.rememberKey(verified.kid)
             }
+            canRestartTrial = false
+            trialRestartNotice = nil
             showsTrialStart = mode == .start && !ended && !prefersManualKey
             refreshTrial(persist: true)
-        case .noTrial:
-            if !background { state = .trialOffer(retry: mode == .start) }
+            return
+        case .noTrial where mode == .resume:
+            if state == .trialEnded {
+                // Keep the expired pass for the ID and stay paused until a start returns a valid pass.
+                canRestartTrial = true
+                trialRestartNotice = nil
+            } else if !background {
+                state = .trialOffer(retry: false)
+            }
+            return
+        case .disabled where state == .trialEnded:
+            canRestartTrial = false
+            trialRestartNotice = restarting ? "Free trials are unavailable right now." : nil
+            return
         case .disabled:
             if !background { state = .needsKey(message: nil) }
-        case .busy:
-            if !background { state = .trialOffer(retry: true) }
-        case .unreachable:
-            if !background {
+            return
+        default:
+            break
+        }
+
+        if restarting {
+            trialRestartNotice = reply == .unreachable ? "Connect to the internet and try again." : TrialWords.retry
+        } else if !background {
+            if reply == .unreachable {
                 let wasWaiting = state == .trialWaiting(retry: false) || state == .trialWaiting(retry: true)
                 state = .trialWaiting(retry: wasWaiting)
+            } else {
+                state = .trialOffer(retry: true)
             }
         }
     }
@@ -298,7 +347,7 @@ final class LicenseController: ObservableObject {
     private func persistTrialClock(_ sample: TrialClock.Sample) {
         if stored.trialClock != sample { save { $0.trialClock = sample } }
         if let mirror = try? JSONEncoder().encode(sample) {
-            UserDefaults.standard.set(mirror, forKey: Self.trialClockDefaultsKey)
+            defaults.set(mirror, forKey: Self.trialClockDefaultsKey)
         }
     }
 
@@ -425,6 +474,8 @@ final class LicenseController: ObservableObject {
             }
             trialTimer?.invalidate()
             trialStatus = nil
+            canRestartTrial = false
+            trialRestartNotice = nil
             showsTrialStart = false
             showsTrialReminder = false
             closeKeyEntry()
@@ -512,8 +563,7 @@ final class LicenseController: ObservableObject {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         req.httpBody = encoded
-        guard let (data, resp) = try? await URLSession.shared.data(for: req), let http = resp as? HTTPURLResponse else { return (nil, nil) }
-        return (http.statusCode, data)
+        return await send(req)
     }
 
     private static func platformUUID() -> String {
