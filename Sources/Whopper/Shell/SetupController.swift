@@ -304,6 +304,7 @@ final class SetupController: ObservableObject {
                     guard !Task.isCancelled else { working = false; return }
                     resetOK = await taste.reset(grant)
                 } else { resetOK = false }
+                guard !Task.isCancelled else { working = false; return }
                 progress.grantedByTest.remove(grant)
             }
             guard !Task.isCancelled else { working = false; return }
@@ -457,6 +458,7 @@ final class SetupController: ObservableObject {
 
     func stopForTrialEnd() {
         run?.cancel()
+        if auditing || permissionFlow != nil { beganLicensedLaunch = false }
         stopGuide()
         cancelTaste()
     }
@@ -619,6 +621,7 @@ final class SetupController: ObservableObject {
         let targets = Feature.allCases.filter { features.contains($0) && progress.parked[$0] == nil }
         // Features already run during the check; the deadline only bounds how long the result can take.
         let audit = await taste.auditAfterUpdate(targets, needs: needs, deadline: .seconds(6))
+        guard !Task.isCancelled, LicenseController.shared.canRun else { return }
         progress = progress.applyingAudit(audit, build: AppInfo.build, now: Date())
         auditing = false
         if !audit.park.isEmpty {

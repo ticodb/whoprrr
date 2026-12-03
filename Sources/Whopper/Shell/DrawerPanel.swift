@@ -58,7 +58,10 @@ final class DrawerPanel: NSPanel {
             button.title = badge ?? ""
             button.imagePosition = badge == nil ? .imageOnly : .imageLeading
             button.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-            let description = badge.map { $0 == "!" ? "Free trial ends within an hour" : "\($0) days left in your free trial" }
+            let description = badge.map { value -> String in
+                if value == "!" { return "Free trial ends within an hour" }
+                return "\(value) \(value == "1" ? "day" : "days") left in your free trial"
+            }
             button.setAccessibilityLabel([AppInfo.name, description].compactMap { $0 }.joined(separator: ", "))
         }
     }
