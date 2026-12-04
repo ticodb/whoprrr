@@ -39,39 +39,44 @@ enum BluetoothMicNotification {
         _ request: UNNotificationRequest,
         center: BluetoothMicNotificationCenter,
         isEnabled: () -> Bool,
-        waitForSettings: () async throws -> Void = { try await Task.sleep(for: .milliseconds(500)) }
+        waitForSettings: (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        now: () -> ContinuousClock.Instant = { .now }
     ) async {
         var status = await center.authorizationStatus()
         guard isEnabled() else { return }
         if status == .notDetermined {
-            do { _ = try await center.requestAuthorization(options: [.alert]) }
+            let granted: Bool
+            do { granted = try await center.requestAuthorization(options: [.alert]) }
             catch {
+                granted = false
                 let error = error as NSError
                 logger.notice("Notification authorization request failed: \(error.domain, privacy: .public) (\(error.code))")
             }
 
-            // macOS can complete the permission request with an error before the user picks Allow.
-            // Keep this warning until settings record the decision or the retry window ends.
-            let deadline = ContinuousClock.now + .seconds(60)
-            status = await center.authorizationStatus()
-            while status == .notDetermined && isEnabled() && ContinuousClock.now < deadline {
-                do { try await waitForSettings() } catch { return }
+            // macOS can report a failed request and denied settings while Allow is still on screen.
+            let deadline = now() + .seconds(60)
+            while isEnabled() {
                 status = await center.authorizationStatus()
+                if canPost(status) || (granted && status != .notDetermined) { break }
+
+                let remaining = now().duration(to: deadline)
+                guard isEnabled(), remaining > .zero else { return }
+                do { try await waitForSettings(min(.milliseconds(500), remaining)) } catch { return }
             }
         }
 
-        guard isEnabled() else { return }
+        guard isEnabled(), canPost(status) else { return }
+        do { try await center.add(request) }
+        catch {
+            let error = error as NSError
+            logger.error("Bluetooth microphone warning could not be posted: \(error.domain, privacy: .public) (\(error.code))")
+        }
+    }
+
+    private static func canPost(_ status: UNAuthorizationStatus) -> Bool {
         switch status {
-        case .authorized, .provisional, .ephemeral:
-            do { try await center.add(request) }
-            catch {
-                let error = error as NSError
-                logger.error("Bluetooth microphone warning could not be posted: \(error.domain, privacy: .public) (\(error.code))")
-            }
-        case .denied, .notDetermined:
-            break
-        @unknown default:
-            break
+        case .authorized, .provisional, .ephemeral: return true
+        default: return false
         }
     }
 

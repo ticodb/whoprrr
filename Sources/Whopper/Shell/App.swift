@@ -632,7 +632,7 @@ struct WhopperApp: App {
             let profile: String
             switch Bundle.main.bundleIdentifier {
             case "gg.tico.whopper.qa.call": profile = "Whopper Call QA"
-            case "gg.tico.whopper.qa.notify": profile = "Whopper Notify QA"
+            case "gg.tico.whopper.qa.notify2": profile = "Whopper Notify QA 2"
             default: profile = "Whopper Beta QA"
             }
             let directory = support.appendingPathComponent(profile, isDirectory: true)

@@ -72,18 +72,34 @@ final class BluetoothMicNotificationTests: XCTestCase {
             $0.status = .denied
             return false
         }
-        await BluetoothMicNotification.post(request(bundleID: appID), center: center, isEnabled: { true })
+        let start = center.now
+        await BluetoothMicNotification.post(request(bundleID: appID), center: center, isEnabled: { true },
+                                            waitForSettings: center.wait, now: { center.now })
+        XCTAssertEqual(start.duration(to: center.now), .seconds(60))
+        XCTAssertEqual(center.statusReads.count, 122)
         XCTAssertEqual(center.authorizationRequests, [.alert])
         XCTAssertTrue(center.posted.isEmpty)
     }
 
+    func testAlreadyDeniedDropsWarningWithoutPromptingOrPolling() async {
+        let center = FakeNotificationCenter(status: .denied)
+        await BluetoothMicNotification.post(request(bundleID: appID), center: center, isEnabled: { true },
+                                            waitForSettings: { _ in
+            XCTFail("Unexpected retry for an existing denial")
+            throw CancellationError()
+        })
+        XCTAssertEqual(center.statusReads, [.denied])
+        XCTAssertTrue(center.authorizationRequests.isEmpty)
+        XCTAssertTrue(center.posted.isEmpty)
+    }
+
     func testEarlyErrorOrFalseWaitsForSettingsToRecordAllow() async {
-        let replies: [Result<Bool, Error>] = [.failure(AuthorizationError.earlyReply), .success(false)]
+        let replies: [Result<Bool, Error>] = [.failure(UNError(.notificationsNotAllowed)), .success(false)]
         for result in replies {
             let center = FakeNotificationCenter(status: .notDetermined)
             center.request = { _ in try result.get() }
             let warning = request(bundleID: appID)
-            await BluetoothMicNotification.post(warning, center: center, isEnabled: { true }, waitForSettings: {
+            await BluetoothMicNotification.post(warning, center: center, isEnabled: { true }, waitForSettings: { _ in
                 XCTAssertTrue(center.posted.isEmpty)
                 center.status = .authorized
             })
@@ -92,12 +108,35 @@ final class BluetoothMicNotificationTests: XCTestCase {
         }
     }
 
+    func testFirstWarningSurvivesInterimDenialAfterAuthorizationError() async {
+        let center = FakeNotificationCenter(status: .notDetermined)
+        center.request = {
+            $0.status = .denied
+            throw UNError(.notificationsNotAllowed)
+        }
+        let warning = request(bundleID: appID)
+        let allowTime = center.now + .seconds(3)
+        await BluetoothMicNotification.post(warning, center: center, isEnabled: { true }, waitForSettings: { duration in
+            XCTAssertEqual(duration, .milliseconds(500))
+            XCTAssertTrue(center.posted.isEmpty)
+            center.wait(duration)
+            if center.now >= allowTime { center.status = .authorized }
+        }, now: { center.now })
+        XCTAssertEqual(center.now, allowTime)
+        XCTAssertEqual(center.statusReads, [.notDetermined] + Array(repeating: .denied, count: 6) + [.authorized])
+        XCTAssertEqual(center.authorizationRequests, [.alert])
+        XCTAssertEqual(center.posted, [warning.identifier])
+    }
+
     func testEarlyErrorFollowedByDenialDoesNotPost() async {
         let center = FakeNotificationCenter(status: .notDetermined)
-        center.request = { _ in throw AuthorizationError.earlyReply }
-        await BluetoothMicNotification.post(request(bundleID: appID), center: center, isEnabled: { true }, waitForSettings: {
+        center.request = { _ in throw UNError(.notificationsNotAllowed) }
+        let start = center.now
+        await BluetoothMicNotification.post(request(bundleID: appID), center: center, isEnabled: { true }, waitForSettings: { duration in
+            center.wait(duration)
             center.status = .denied
-        })
+        }, now: { center.now })
+        XCTAssertEqual(start.duration(to: center.now), .seconds(60))
         XCTAssertEqual(center.authorizationRequests, [.alert])
         XCTAssertTrue(center.posted.isEmpty)
     }
@@ -105,22 +144,21 @@ final class BluetoothMicNotificationTests: XCTestCase {
     func testWarningIsDiscardedIfAudioIsDisabledWhileWaiting() async {
         let center = FakeNotificationCenter(status: .notDetermined)
         var enabled = true
-        await BluetoothMicNotification.post(request(bundleID: appID), center: center, isEnabled: { enabled }, waitForSettings: {
+        await BluetoothMicNotification.post(request(bundleID: appID), center: center, isEnabled: { enabled }, waitForSettings: { _ in
             center.status = .authorized
             enabled = false
         })
+        XCTAssertEqual(center.statusReads, [.notDetermined, .notDetermined])
         XCTAssertTrue(center.posted.isEmpty)
     }
-}
-
-private enum AuthorizationError: Error {
-    case earlyReply
 }
 
 @MainActor
 private final class FakeNotificationCenter: BluetoothMicNotificationCenter {
     var status: UNAuthorizationStatus
     var request: (FakeNotificationCenter) throws -> Bool = { _ in false }
+    private(set) var now = ContinuousClock.now
+    private(set) var statusReads: [UNAuthorizationStatus] = []
     private(set) var authorizationRequests: [UNAuthorizationOptions] = []
     private(set) var posted: [String] = []
 
@@ -128,7 +166,12 @@ private final class FakeNotificationCenter: BluetoothMicNotificationCenter {
         self.status = status
     }
 
-    func authorizationStatus() async -> UNAuthorizationStatus { status }
+    func wait(_ duration: Duration) { now += duration }
+
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        statusReads.append(status)
+        return status
+    }
 
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
         authorizationRequests.append(options)
