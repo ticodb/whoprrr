@@ -242,6 +242,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private let work = DispatchQueue(label: "gg.tico.whopper.eq")
     private var mix = MixSettings()
     private var processMonitor: MixProcessMonitor?
+    private var watchesBluetoothMic = false
     private var liveApps: [MixApp] = []
     private var callBypass = CallBypass(processIDs: [], names: [])
     private var handsFreeDevice: String?
@@ -278,6 +279,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     public var onPermissionVerified: (@Sendable () -> Void)?
     public var onProcessedLevel: (@Sendable (Float) -> Void)?
     public var onMixApps: (@Sendable ([MixApp]) -> Void)?
+    public var onBluetoothMicUse: (@Sendable (BluetoothMicUse) -> Void)?
     public var onCallBypass: (@Sendable ([String]) -> Void)?
     public var onMixFailures: (@Sendable (Set<String>) -> Void)?
 
@@ -307,6 +309,16 @@ public final class OutputEQEngine: @unchecked Sendable {
             self.suspendIfUnprotected(settings: settings, mix: mix)
             if self.chain == nil && self.attemptedRoute == nil { self.reconcile() }
             else { self.scheduleReconcile() }
+        }
+    }
+
+    public func watchBluetoothMic(_ enabled: Bool) {
+        work.async { [weak self] in
+            guard let self, self.watchesBluetoothMic != enabled else { return }
+            self.watchesBluetoothMic = enabled
+            if enabled { self.observeProcessesIfNeeded() }
+            self.updateBluetoothMicWatch()
+            if !enabled && !self.configuration().settings.enabled { self.stopObservingProcesses() }
         }
     }
 
@@ -382,7 +394,20 @@ public final class OutputEQEngine: @unchecked Sendable {
             self.scheduleReconcile()
         }
         processMonitor = monitor
+        updateBluetoothMicWatch()
         monitor.refresh()
+    }
+
+    private func updateBluetoothMicWatch() {
+        processMonitor?.onBluetoothMicUse = watchesBluetoothMic ? { [weak self] use in
+            self?.onBluetoothMicUse?(use)
+        } : nil
+    }
+
+    private func stopObservingProcesses() {
+        processMonitor?.stop(); processMonitor = nil
+        liveApps = []; onMixApps?([])
+        callBypass = CallBypass(processIDs: [], names: [])
     }
 
     private func logCallChange(from previous: CallBypass, to current: CallBypass) {
@@ -465,9 +490,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func turnOff(reason: String) {
         pendingReconcile?.cancel(); pendingReconcile = nil
         observeRate(on: nil)
-        processMonitor?.stop(); processMonitor = nil
-        liveApps = []; onMixApps?([])
-        callBypass = CallBypass(processIDs: [], names: [])
+        if !watchesBluetoothMic { stopObservingProcesses() }
         onCallBypass?([])
         handsFreeDevice = nil
         stopSound()

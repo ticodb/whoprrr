@@ -168,6 +168,43 @@ final class CallRoutingTests: XCTestCase {
         XCTAssertTrue(coverage.covers(desired, on: "usb"))
     }
 
+    func testSpeakerWarningRequiresTheBluetoothInputAndIgnoresWhoprrr() {
+        var warnings = BluetoothMicWarnings()
+        let now = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+        let speaker = BluetoothMicWarnings.Speaker(id: 9, name: "Xiaomi SO New", uid: "xiaomi")
+        let usbCapture = BluetoothMicWarnings.Capture(appID: "whatsapp", appName: "WhatsApp",
+                                                      inputDevices: [42], belongsToWhoprrr: false)
+        let ownCapture = BluetoothMicWarnings.Capture(appID: "gg.tico.whopper.qa.call", appName: "Whoprrr Call QA",
+                                                      inputDevices: [9], belongsToWhoprrr:
+                                                        BluetoothMicWarnings.isWhoprrr("gg.tico.whopper.qa.call"))
+        XCTAssertNil(warnings.update(captures: [usbCapture, ownCapture], speaker: speaker, now: now))
+
+        let headsetCapture = BluetoothMicWarnings.Capture(appID: "whatsapp", appName: "WhatsApp",
+                                                          inputDevices: [9], belongsToWhoprrr: false)
+        XCTAssertNil(warnings.update(captures: [headsetCapture], speaker: nil, now: now))
+        XCTAssertEqual(warnings.update(captures: [headsetCapture], speaker: speaker, now: now),
+                       BluetoothMicUse(appName: "WhatsApp", speakerName: "Xiaomi SO New", speakerUID: "xiaomi"))
+    }
+
+    func testSpeakerWarningRateLimitsNewCallsAndDoesNotRepeatDuringTheSameCall() {
+        var warnings = BluetoothMicWarnings()
+        let now = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+        let speaker = BluetoothMicWarnings.Speaker(id: 9, name: "Speaker", uid: "bt")
+        let wrong = BluetoothMicWarnings.Capture(appID: "app", appName: "App", inputDevices: [9], belongsToWhoprrr: false)
+        let corrected = BluetoothMicWarnings.Capture(appID: "app", appName: "App", inputDevices: [42], belongsToWhoprrr: false)
+
+        XCTAssertNotNil(warnings.update(captures: [wrong], speaker: speaker, now: now))
+        XCTAssertNil(warnings.update(captures: [], speaker: speaker, now: now + .seconds(2)))
+        XCTAssertNil(warnings.update(captures: [corrected], speaker: speaker, now: now + .seconds(3)))
+        XCTAssertNil(warnings.update(captures: [], activePlayback: ["app"], speaker: speaker, now: now + .seconds(63)))
+        XCTAssertNil(warnings.update(captures: [wrong], speaker: speaker, now: now + .seconds(65)))
+
+        XCTAssertNil(warnings.update(captures: [], speaker: speaker, now: now + .seconds(80)))
+        XCTAssertNotNil(warnings.update(captures: [wrong], speaker: speaker, now: now + .seconds(81)))
+        XCTAssertNil(warnings.update(captures: [], speaker: speaker, now: now + .seconds(90)))
+        XCTAssertNil(warnings.update(captures: [wrong], speaker: speaker, now: now + .seconds(91)))
+    }
+
     private final class MuteEvents {
         var steps: [String] = []
     }

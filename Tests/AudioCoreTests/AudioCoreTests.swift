@@ -7,12 +7,33 @@ final class FakeAudio: AudioSystem, @unchecked Sendable {
     var output: String?
     var setCalls: [String] = []
     private var handlers: [@Sendable () -> Void] = []
+    private var inputRoutingHandler: (DispatchQueue, @Sendable (Bool) -> Void)?
+    var routingSteps: [String] = []
     init(devs: [AudioDeviceInfo], input: String?) { self.devs = devs; self.input = input }
-    func devices() -> [AudioDeviceInfo] { devs }
+    func devices() -> [AudioDeviceInfo] { routingSteps.append("list devices"); return devs }
     func defaultInputUID() -> String? { input }
     func defaultOutputUID() -> String? { output }
     func setDefaultInput(uid: String) -> Bool { setCalls.append(uid); input = uid; return true }
     func observe(_ h: @escaping @Sendable () -> Void) -> @Sendable () -> Void { handlers.append(h); return {} }
+
+    func observeInputRouting(on queue: DispatchQueue, _ handler: @escaping @Sendable (Bool) -> Void) -> @Sendable () -> Void {
+        inputRoutingHandler = (queue, handler)
+        return { [weak self] in self?.inputRoutingHandler = nil }
+    }
+
+    func restorePinnedInputIfUsingBluetoothOutput(_ preferred: AudioDeviceInfo) -> String? {
+        guard let input, input == output, input != preferred.uid,
+              devs.contains(where: { $0.uid == input && $0.transport == .bluetooth }) else { return nil }
+        routingSteps.append("restore pin")
+        _ = setDefaultInput(uid: preferred.uid)
+        return input
+    }
+
+    func changeDefaultInput(to uid: String) {
+        input = uid
+        if let (queue, handler) = inputRoutingHandler { queue.sync { handler(true) } }
+    }
+
 }
 
 func dev(_ uid: String, in i: Int = 0, out o: Int = 0, _ t: AudioTransport = .usb) -> AudioDeviceInfo {
@@ -56,6 +77,26 @@ final class InputPinTests: XCTestCase {
             pinner.reconcile() // Wait for the queued restoration without a sleep.
             XCTAssertEqual(sys.input, changedManually ? bt.uid : pod.uid)
         }
+    }
+
+    func testDefaultInputListenerRestoresPinBeforeScanningDevices() {
+        let sys = FakeAudio(devs: [pod, bt, builtin], input: pod.uid)
+        sys.output = bt.uid
+        let pinner = InputPinner(system: sys)
+        pinner.start(policy: .init(enabled: true, preferredUIDs: [pod.uid]))
+        pinner.reconcile()
+        sys.routingSteps.removeAll()
+
+        sys.changeDefaultInput(to: bt.uid)
+        XCTAssertEqual(sys.input, pod.uid)
+        XCTAssertEqual(sys.setCalls, [pod.uid])
+        XCTAssertEqual(sys.routingSteps.prefix(2), ["restore pin", "list devices"])
+
+        sys.routingSteps.removeAll()
+        sys.output = builtin.uid
+        sys.changeDefaultInput(to: bt.uid)
+        XCTAssertEqual(sys.input, pod.uid)
+        XCTAssertEqual(sys.routingSteps.first, "list devices", "Use the ordinary pin when Bluetooth is not the output")
     }
 
     func testPinnerCorrectsAndBacksOffWhenFought() {

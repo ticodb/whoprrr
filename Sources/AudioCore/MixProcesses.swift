@@ -1,6 +1,7 @@
 import AppKit
 import CoreAudio
 import Darwin
+import os
 
 struct SoundClientAddress: Equatable, Sendable {
     let pid: Int32
@@ -169,6 +170,53 @@ struct CallActivity {
     }
 }
 
+public struct BluetoothMicUse: Sendable, Equatable {
+    public let appName: String
+    public let speakerName: String
+    public let speakerUID: String
+}
+
+struct BluetoothMicWarnings {
+    struct Capture {
+        let appID: String
+        let appName: String
+        let inputDevices: Set<AudioObjectID>
+        let belongsToWhoprrr: Bool
+    }
+
+    struct Speaker {
+        let id: AudioObjectID
+        let name: String
+        let uid: String
+    }
+
+    private var lastActiveAt: [String: DispatchTime] = [:]
+    private var warned = Set<String>()
+    private var lastWarning: DispatchTime?
+
+    mutating func update(captures: [Capture], activePlayback: Set<String> = [],
+                         speaker: Speaker?, now: DispatchTime) -> BluetoothMicUse? {
+        let otherApps = captures.filter { !$0.belongsToWhoprrr }
+        // A call may keep receiving sound while it temporarily closes its input.
+        for appID in activePlayback.union(otherApps.map(\.appID)) { lastActiveAt[appID] = now }
+        lastActiveAt = lastActiveAt.filter { now < $0.value + .seconds(8) }
+        warned.formIntersection(lastActiveAt.keys)
+
+        guard let speaker, lastWarning.map({ now >= $0 + .seconds(60) }) ?? true,
+              let app = otherApps.first(where: {
+                  $0.inputDevices.contains(speaker.id) && !warned.contains($0.appID)
+              }) else { return nil }
+        warned.insert(app.appID)
+        lastWarning = now
+        return BluetoothMicUse(appName: app.appName, speakerName: speaker.name, speakerUID: speaker.uid)
+    }
+
+    static func isWhoprrr(_ bundleID: String?) -> Bool {
+        guard let id = bundleID?.lowercased() else { return false }
+        return id == "gg.tico.whopper" || id.hasPrefix("gg.tico.whopper.")
+    }
+}
+
 /// Owns the HAL listeners on the engine's work queue. No tap or device is opened here.
 final class MixProcessMonitor: @unchecked Sendable {
     private let queue: DispatchQueue
@@ -180,6 +228,8 @@ final class MixProcessMonitor: @unchecked Sendable {
     private var playback = MixPlaybackHistory()
     private var calls = CallActivity()
     private var lastBypass: CallBypass?
+    private var micWarnings = BluetoothMicWarnings()
+    var onBluetoothMicUse: ((BluetoothMicUse) -> Void)?
     private var listening = true
     private var poller: DispatchSourceTimer?
     private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
@@ -240,6 +290,10 @@ final class MixProcessMonitor: @unchecked Sendable {
         }
         let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: getpid()))
         let exempt = calls.update(processes, now: .now())
+        if let onBluetoothMicUse, let warning = bluetoothMicUse(in: processes, apps: current) {
+            MixerTrace.logger.notice("Bluetooth speaker microphone in use app=\(warning.appName, privacy: .public) speaker=\(warning.speakerName, privacy: .public)")
+            onBluetoothMicUse(warning)
+        }
         let names = Set(processes.filter { exempt.contains($0.objectID) }.map { process in
             guard let bundleID = process.bundleID, !bundleID.isEmpty else { return process.name ?? "An app" }
             return current.first { $0.processIDs.contains(process.objectID) }?.name ?? process.name ?? bundleID
@@ -250,6 +304,42 @@ final class MixProcessMonitor: @unchecked Sendable {
             lastBypass = bypass
             changed(current, bypass)
         }
+    }
+
+    private func bluetoothMicUse(in processes: [MixProcess], apps: [MixApp]) -> BluetoothMicUse? {
+        let recording = processes.filter(\.isRecording).sorted { $0.pid < $1.pid }
+        var speaker: BluetoothMicWarnings.Speaker?
+        if !recording.isEmpty, let id = HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice),
+           let transport = HAL.get(id, kAudioDevicePropertyTransportType, UInt32(0)),
+           AudioTransport(transport) == .bluetooth, let uid = HAL.string(id, kAudioDevicePropertyDeviceUID),
+           let name = HAL.string(id, kAudioObjectPropertyName) {
+            speaker = .init(id: id, name: name, uid: uid)
+        }
+        let captures = recording.map { process in
+            let app = apps.first { $0.processIDs.contains(process.objectID) }
+            let appID = app?.id ?? process.bundleID ?? "pid-\(process.pid)"
+            let name = app?.name ?? process.name ?? Self.executableName(process.pid) ?? process.bundleID ?? "An app"
+            // The input scope is essential. The output list also includes apps
+            // using a separate microphone while playing through this speaker.
+            let inputs = speaker == nil ? [] : HAL.objectIDs(
+                process.objectID, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput
+            )
+            return BluetoothMicWarnings.Capture(appID: appID, appName: name, inputDevices: Set(inputs),
+                                                belongsToWhoprrr: BluetoothMicWarnings.isWhoprrr(process.bundleID)
+                                                    || BluetoothMicWarnings.isWhoprrr(app?.id))
+        }
+        let playing = Set(processes.filter(\.isPlaying).map { process in
+            apps.first { $0.processIDs.contains(process.objectID) }?.id
+                ?? process.bundleID ?? "pid-\(process.pid)"
+        })
+        return micWarnings.update(captures: captures, activePlayback: playing, speaker: speaker, now: .now())
+    }
+
+    private static func executableName(_ pid: pid_t) -> String? {
+        var name = [CChar](repeating: 0, count: 256)
+        let count = proc_name(pid, &name, UInt32(name.count))
+        guard count > 0 else { return nil }
+        return String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     func stop() {
