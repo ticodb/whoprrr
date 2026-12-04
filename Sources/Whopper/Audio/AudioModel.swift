@@ -530,9 +530,14 @@ final class AudioModel: ObservableObject {
             }
             guard status != .denied, !trialPaused, audioActive || micActive else { return }
 
-            let preferred = InputPinLogic.preferredDevice(policy: settings.inputPin,
-                                                           devices: devices.filter { $0.uid != use.speakerUID })
-            let choice = preferred.map { "Choose \($0.name) as the microphone" } ?? "Choose a different microphone"
+            let alternatives = devices.filter { $0.uid != use.speakerUID && $0.hasInput }
+            let choice: String
+            if case .set(let uid) = InputPinLogic.decide(policy: settings.inputPin, devices: alternatives, currentUID: nil),
+               let preferred = alternatives.first(where: { $0.uid == uid }) {
+                choice = "Choose \(preferred.name) as the microphone"
+            } else {
+                choice = "Choose a different microphone"
+            }
             let content = UNMutableNotificationContent()
             content.title = "\(use.appName) is using the speaker’s microphone"
             content.body = "That switches \(use.speakerName) to call quality. \(choice) in \(use.appName)’s settings."

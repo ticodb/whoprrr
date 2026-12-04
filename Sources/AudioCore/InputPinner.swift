@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 /// "This microphone, always." Pure decision logic plus a runner that applies it.
 public struct InputPinPolicy: Codable, Equatable, Sendable {
@@ -19,16 +18,10 @@ public enum InputPinDecision: Equatable, Sendable {
 public enum InputPinLogic {
     /// Returns the device to switch to, or `.leave` when nothing should change.
     public static func decide(policy: InputPinPolicy, devices: [AudioDeviceInfo], currentUID: String?) -> InputPinDecision {
-        guard let want = preferredDevice(policy: policy, devices: devices) else { return .leave }
-        return want.uid == currentUID ? .leave : .set(uid: want.uid)
-    }
-
-    public static func preferredDevice(policy: InputPinPolicy, devices: [AudioDeviceInfo]) -> AudioDeviceInfo? {
-        guard policy.enabled else { return nil }
-        for uid in policy.preferredUIDs {
-            if let device = devices.first(where: { $0.uid == uid && $0.hasInput }) { return device }
-        }
-        return nil
+        guard policy.enabled else { return .leave }
+        let usable = Set(devices.filter(\.hasInput).map(\.uid))
+        guard let want = policy.preferredUIDs.first(where: usable.contains) else { return .leave }
+        return want == currentUID ? .leave : .set(uid: want)
     }
 }
 
@@ -47,9 +40,7 @@ public final class InputPinner: @unchecked Sendable {
     private let clock: @Sendable () -> Date
     private let lock = NSLock()
     private var policy = InputPinPolicy()
-    private var observing = false
     private var cancel: (@Sendable () -> Void)?
-    private var preferredInput: AudioDeviceInfo?
     private var recent: [Date] = []
     private var backoffUntil: Date?
     private var corrections = 0
@@ -70,23 +61,12 @@ public final class InputPinner: @unchecked Sendable {
     }
 
     public func start(policy: InputPinPolicy) {
-        lock.lock()
-        if self.policy != policy || !observing { generation &+= 1 }
-        self.policy = policy
-        observing = true
-        let startedGeneration = generation
-        lock.unlock()
-        work.async { [weak self] in
-            guard let self, self.isCurrent(startedGeneration) else { return }
-            if self.cancel == nil {
-                self.cancel = self.system.observeInputRouting(on: self.work) { [weak self] changedInput in
-                    guard let self else { return }
-                    if changedInput { self.restoreBluetoothDefault() }
-                    self.reconcileOnQueue()
-                }
-            }
-            self.reconcileOnQueue()
+        lock.lock(); self.policy = policy; let running = cancel != nil; if !running { generation &+= 1 }; lock.unlock()
+        if !running {
+            let c = system.observe { [weak self] in self?.work.async { self?.reconcileOnQueue() } }
+            lock.lock(); cancel = c; lock.unlock()
         }
+        work.async { [weak self] in self?.reconcileOnQueue() }
     }
 
     public func update(policy: InputPinPolicy) { start(policy: policy) }
@@ -94,45 +74,21 @@ public final class InputPinner: @unchecked Sendable {
     public func stop(restoreDefault: Bool = false) {
         lock.lock()
         policy = InputPinPolicy()
-        observing = false
         generation &+= 1
         let stoppedGeneration = generation
+        let cancelObservation = cancel
+        cancel = nil
         lock.unlock()
-        work.async { [weak self] in
-            guard let self, self.isCurrent(stoppedGeneration) else { return }
-            self.cancel?()
-            self.cancel = nil
-            self.preferredInput = nil
-            if restoreDefault { self.restoreOwnedDefault() }
+        cancelObservation?()
+        if restoreDefault {
+            work.async { [weak self] in
+                guard let self else { return }
+                self.lock.lock()
+                let stillStopped = self.generation == stoppedGeneration
+                self.lock.unlock()
+                if stillStopped { self.restoreOwnedDefault() }
+            }
         }
-    }
-
-    private func isCurrent(_ generation: Int) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return self.generation == generation
-    }
-
-    private func restoreBluetoothDefault() {
-        lock.lock(); let p = policy; lock.unlock()
-        let now = clock()
-        guard p.enabled, let preferredInput, p.preferredUIDs.contains(preferredInput.uid),
-              backoffUntil.map({ $0 <= now }) ?? true else { return }
-        recent = recent.filter { now.timeIntervalSince($0) < Self.window }
-        guard recent.count < Self.maxCorrections,
-              let previous = system.restorePinnedInputIfUsingBluetoothOutput(preferredInput) else { return }
-        recordCorrection(at: now)
-        rememberPin(from: previous, to: preferredInput.uid)
-        MixerTrace.logger.notice("input pin restored fast input=\(preferredInput.name, privacy: .public) previous=Bluetooth output")
-    }
-
-    private func recordCorrection(at time: Date) {
-        recent.append(time)
-        corrections += 1
-    }
-
-    private func rememberPin(from current: String?, to uid: String) {
-        if current != pinnedInput { previousInput = current }
-        pinnedInput = uid
     }
 
     private func restoreOwnedDefault() {
@@ -154,24 +110,28 @@ public final class InputPinner: @unchecked Sendable {
     }
 
     private func reconcileOnQueue() {
-        lock.lock(); let p = policy; lock.unlock()
-        let now = clock()
+        lock.lock(); let p = policy; let now = clock(); var until = backoffUntil; lock.unlock()
         let devices = system.devices()
         let current = system.defaultInputUID()
-        preferredInput = InputPinLogic.preferredDevice(policy: p, devices: devices)
-        var backedOff = backoffUntil.map({ $0 > now }) ?? false
-        if !backedOff, let preferredInput, preferredInput.uid != current {
-            recent = recent.filter { now.timeIntervalSince($0) < Self.window }
-            if recent.count >= Self.maxCorrections {
-                backoffUntil = now.addingTimeInterval(Self.backoff)
-                recent = []
-                backedOff = true
-            } else {
-                recordCorrection(at: now)
-                if system.setDefaultInput(uid: preferredInput.uid) { rememberPin(from: current, to: preferredInput.uid) }
+        var backedOff = false
+        if let u = until, u > now { backedOff = true } else if until != nil { until = nil }
+
+        if !backedOff, case .set(let uid) = InputPinLogic.decide(policy: p, devices: devices, currentUID: current) {
+            lock.lock()
+            recent = recent.filter { now.timeIntervalSince($0) < Self.window } + [now]
+            let tooMany = recent.count > Self.maxCorrections
+            if tooMany { backoffUntil = now.addingTimeInterval(Self.backoff); recent = [] }
+            else { corrections += 1 }
+            lock.unlock()
+            if tooMany { backedOff = true }
+            else if system.setDefaultInput(uid: uid) {
+                if current != pinnedInput { previousInput = current }
+                pinnedInput = uid
             }
         }
-        onStatus?(Status(activeUID: system.defaultInputUID(), preferredConnected: preferredInput != nil,
-                         backedOff: backedOff, corrections: corrections))
+        lock.lock(); let c = corrections; lock.unlock()
+        let preferredConnected = p.preferredUIDs.contains { uid in devices.contains { $0.uid == uid && $0.hasInput } }
+        onStatus?(Status(activeUID: system.defaultInputUID(), preferredConnected: preferredConnected,
+                         backedOff: backedOff, corrections: c))
     }
 }

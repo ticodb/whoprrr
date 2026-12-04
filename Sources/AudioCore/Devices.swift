@@ -163,9 +163,6 @@ public protocol AudioSystem: AnyObject, Sendable {
     @discardableResult func setDefaultInput(uid: String) -> Bool
     /// Calls `handler` (on an arbitrary queue) when devices or defaults change. Returns a cancel closure.
     func observe(_ handler: @escaping @Sendable () -> Void) -> @Sendable () -> Void
-    func observeInputRouting(on queue: DispatchQueue, _ handler: @escaping @Sendable (Bool) -> Void) -> @Sendable () -> Void
-    func restorePinnedInputIfUsingBluetoothOutput(_ preferred: AudioDeviceInfo) -> String?
-
 }
 
 public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
@@ -212,56 +209,6 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         return { [weak self] in
             self?.lock.lock(); self?.handlers[token] = nil; self?.lock.unlock()
         }
-    }
-
-    public func observeInputRouting(on queue: DispatchQueue, _ handler: @escaping @Sendable (Bool) -> Void) -> @Sendable () -> Void {
-        let listener: AudioObjectPropertyListenerBlock = { count, addresses in
-            let changedInput = UnsafeBufferPointer(start: addresses, count: Int(count)).contains {
-                $0.mSelector == kAudioHardwarePropertyDefaultInputDevice
-            }
-            handler(changedInput)
-        }
-        for selector in Self.selectors {
-            var address = HAL.address(selector)
-            AudioObjectAddPropertyListenerBlock(HAL.system, &address, queue, listener)
-        }
-        return {
-            for selector in Self.selectors {
-                var address = HAL.address(selector)
-                AudioObjectRemovePropertyListenerBlock(HAL.system, &address, queue, listener)
-            }
-        }
-    }
-
-    public func restorePinnedInputIfUsingBluetoothOutput(_ preferred: AudioDeviceInfo) -> String? {
-        // This runs on the pin's listener queue, ahead of a full device
-        // refresh. Avoid queuing behind the shared device enumeration.
-        Self.restorePinnedInputIfUsingBluetoothOutput(
-            preferred,
-            defaultInput: { HAL.defaultDevice(kAudioHardwarePropertyDefaultInputDevice) },
-            defaultOutput: { HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice) },
-            bluetoothDevice: HAL.bluetoothDevice,
-            deviceUID: { HAL.string($0, kAudioDevicePropertyDeviceUID) },
-            setDefaultInput: { HAL.set(HAL.system, kAudioHardwarePropertyDefaultInputDevice, $0) == noErr }
-        )
-    }
-
-    static func restorePinnedInputIfUsingBluetoothOutput(
-        _ preferred: AudioDeviceInfo,
-        defaultInput: () -> AudioObjectID?,
-        defaultOutput: () -> AudioObjectID?,
-        bluetoothDevice: (AudioObjectID) -> BluetoothAudioDevice?,
-        deviceUID: (AudioObjectID) -> String?,
-        setDefaultInput: (AudioObjectID) -> Bool
-    ) -> String? {
-        guard let inputID = defaultInput(), inputID != preferred.objectID,
-              let outputID = defaultOutput(), let input = bluetoothDevice(inputID),
-              let output = inputID == outputID ? input : bluetoothDevice(outputID),
-              input.sharesHardware(with: output),
-              deviceUID(preferred.objectID) == preferred.uid,
-              defaultOutput() == outputID, defaultInput() == inputID,
-              setDefaultInput(preferred.objectID) else { return nil }
-        return input.uid
     }
 
     private func fire() {
