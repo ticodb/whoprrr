@@ -28,6 +28,10 @@ if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then
     APP_NAME="Whoprrr Call QA"
     BUNDLE_ID=gg.tico.whopper.qa.call
     LABEL="Call QA"
+  elif [[ "${WHOPRRR_NOTIFY_QA:-0}" == 1 ]]; then
+    APP_NAME="Whoprrr Notify QA"
+    BUNDLE_ID=gg.tico.whopper.qa.notify
+    LABEL="Notify QA"
   fi
 fi
 if [[ "${WHOPRRR_EQ_ONLY:-0}" == 1 ]]; then MIXER=false; SOUND=false; fi

@@ -1,7 +1,6 @@
 import SwiftUI
 import Combine
 import AudioCore
-import UserNotifications
 import WhopperKit
 
 @MainActor
@@ -15,6 +14,7 @@ final class AudioModel: ObservableObject {
     private var cancelObserve: (@Sendable () -> Void)?
     private var audioActive = false
     private var micActive = false
+    private var postingBluetoothMicWarning = false
     private var testingEQ = false
     private var trialPaused = false
     private var restoreSoundOnResume = false
@@ -521,30 +521,23 @@ final class AudioModel: ObservableObject {
     }
 
     private func notifyBluetoothMicUse(_ use: BluetoothMicUse) async {
-        guard !trialPaused, audioActive || micActive else { return }
-        let center = UNUserNotificationCenter.current()
-        let status = await center.notificationSettings().authorizationStatus
-        do {
-            if status == .notDetermined {
-                guard try await center.requestAuthorization(options: [.alert]) else { return }
-            }
-            guard status != .denied, !trialPaused, audioActive || micActive else { return }
+        guard !trialPaused, audioActive || micActive, !postingBluetoothMicWarning,
+              let center = BluetoothMicNotification.center else { return }
+        postingBluetoothMicWarning = true
+        defer { postingBluetoothMicWarning = false }
 
-            let alternatives = devices.filter { $0.uid != use.speakerUID && $0.hasInput }
-            let choice: String
-            if case .set(let uid) = InputPinLogic.decide(policy: settings.inputPin, devices: alternatives, currentUID: nil),
-               let preferred = alternatives.first(where: { $0.uid == uid }) {
-                choice = "Choose \(preferred.name) as the microphone"
-            } else {
-                choice = "Choose a different microphone"
-            }
-            let content = UNMutableNotificationContent()
-            content.title = "\(use.appName) is using the speaker’s microphone"
-            content.body = "That switches \(use.speakerName) to call quality. \(choice) in \(use.appName)’s settings."
-            try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
-        } catch {
-            // macOS can suppress app notifications. Audio routing is independent of delivery.
+        let alternatives = devices.filter { $0.uid != use.speakerUID && $0.hasInput }
+        let choice: String
+        if case .set(let uid) = InputPinLogic.decide(policy: settings.inputPin, devices: alternatives, currentUID: nil),
+           let preferred = alternatives.first(where: { $0.uid == uid }) {
+            choice = "Choose \(preferred.name) as the microphone"
+        } else {
+            choice = "Choose a different microphone"
         }
+        let request = BluetoothMicNotification.request(for: use, microphoneChoice: choice)
+        await BluetoothMicNotification.post(request, center: center, isEnabled: {
+            !trialPaused && (audioActive || micActive)
+        })
     }
 
     private func mergePluginStatus(_ st: [UUID: PluginStatus]) {

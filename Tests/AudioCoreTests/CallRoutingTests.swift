@@ -181,19 +181,20 @@ final class CallRoutingTests: XCTestCase {
         var warnings = BluetoothMicWarnings()
         let now = DispatchTime(uptimeNanoseconds: 1_000_000_000)
         let speaker = BluetoothMicWarnings.Speaker(device: bluetoothOutput, name: "Xiaomi SO New", nominalRate: 44_100)
-        let echoReference = BluetoothMicWarnings.Capture(appID: "whatsapp", appName: "WhatsApp",
+        let echoReference = BluetoothMicWarnings.Capture(appBundleID: "net.whatsapp.WhatsApp", appPID: 123, appName: "WhatsApp",
                                                          inputDevices: [42, bluetoothOutput.id], belongsToWhoprrr: false)
-        let ownCapture = BluetoothMicWarnings.Capture(appID: "gg.tico.whopper.qa.call", appName: "Whoprrr Call QA",
+        let ownCapture = BluetoothMicWarnings.Capture(appBundleID: "gg.tico.whopper.qa.call", appPID: 456, appName: "Whoprrr Call QA",
                                                       inputDevices: [bluetoothInput.id], belongsToWhoprrr:
                                                         BluetoothMicWarnings.isWhoprrr("gg.tico.whopper.qa.call"))
         XCTAssertNil(warnings.update(captures: [echoReference], speaker: speaker, now: now, inputDevice: fakeBluetoothInput))
         XCTAssertNil(warnings.update(captures: [ownCapture], speaker: speaker, now: now, inputDevice: fakeBluetoothInput))
 
-        let headsetCapture = BluetoothMicWarnings.Capture(appID: "whatsapp", appName: "WhatsApp",
+        let headsetCapture = BluetoothMicWarnings.Capture(appBundleID: "net.whatsapp.WhatsApp", appPID: 123, appName: "WhatsApp",
                                                           inputDevices: [bluetoothInput.id], belongsToWhoprrr: false)
         XCTAssertNil(warnings.update(captures: [headsetCapture], speaker: nil, now: now, inputDevice: fakeBluetoothInput))
         XCTAssertEqual(warnings.update(captures: [headsetCapture], speaker: speaker, now: now, inputDevice: fakeBluetoothInput),
-                       BluetoothMicUse(appName: "WhatsApp", speakerName: "Xiaomi SO New", speakerUID: bluetoothOutput.uid))
+                       BluetoothMicUse(appName: "WhatsApp", appBundleID: "net.whatsapp.WhatsApp", appPID: 123,
+                                       speakerName: "Xiaomi SO New", speakerUID: bluetoothOutput.uid))
     }
 
     func testSpeakerWarningFallsBackWhenOutputDropsToHandsFreeDuringRecording() {
@@ -201,7 +202,7 @@ final class CallRoutingTests: XCTestCase {
         let now = DispatchTime(uptimeNanoseconds: 1_000_000_000)
         let stereo = BluetoothMicWarnings.Speaker(device: bluetoothOutput, name: "Xiaomi SO New", nominalRate: 44_100)
         let handsFree = BluetoothMicWarnings.Speaker(device: bluetoothOutput, name: "Xiaomi SO New", nominalRate: 16_000)
-        let recording = BluetoothMicWarnings.Capture(appID: "whatsapp", appName: "WhatsApp",
+        let recording = BluetoothMicWarnings.Capture(appBundleID: "net.whatsapp.WhatsApp", appPID: 123, appName: "WhatsApp",
                                                       inputDevices: [bluetoothOutput.id], belongsToWhoprrr: false)
 
         // An output first seen in hands-free mode does not establish a rate drop.
@@ -212,7 +213,8 @@ final class CallRoutingTests: XCTestCase {
         XCTAssertNil(warnings.update(captures: [recording], speaker: stereo, now: now, inputDevice: fakeBluetoothInput))
         XCTAssertEqual(
             warnings.update(captures: [recording], speaker: handsFree, now: now + .seconds(1), inputDevice: fakeBluetoothInput),
-            BluetoothMicUse(appName: "WhatsApp", speakerName: "Xiaomi SO New", speakerUID: bluetoothOutput.uid)
+            BluetoothMicUse(appName: "WhatsApp", appBundleID: "net.whatsapp.WhatsApp", appPID: 123,
+                            speakerName: "Xiaomi SO New", speakerUID: bluetoothOutput.uid)
         )
     }
 
@@ -220,9 +222,10 @@ final class CallRoutingTests: XCTestCase {
         var warnings = BluetoothMicWarnings()
         let now = DispatchTime(uptimeNanoseconds: 1_000_000_000)
         let speaker = BluetoothMicWarnings.Speaker(device: bluetoothOutput, name: "Xiaomi SO New", nominalRate: 44_100)
-        let wrong = BluetoothMicWarnings.Capture(appID: "app", appName: "App",
+        let wrong = BluetoothMicWarnings.Capture(appBundleID: "app", appPID: 123, appName: "App",
                                                  inputDevices: [bluetoothInput.id], belongsToWhoprrr: false)
-        let corrected = BluetoothMicWarnings.Capture(appID: "app", appName: "App", inputDevices: [42], belongsToWhoprrr: false)
+        let corrected = BluetoothMicWarnings.Capture(appBundleID: "app", appPID: 123, appName: "App",
+                                                     inputDevices: [42], belongsToWhoprrr: false)
 
         func update(_ captures: [BluetoothMicWarnings.Capture], after seconds: Int, playing: Set<String> = []) -> BluetoothMicUse? {
             warnings.update(captures: captures, activePlayback: playing, speaker: speaker,

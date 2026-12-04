@@ -62,6 +62,12 @@ struct MixRunningApp {
     var url: URL? = nil
 }
 
+private extension MixProcess {
+    func owner(in apps: [MixRunningApp], byPID: [Int32: MixRunningApp]) -> MixRunningApp? {
+        byPID[pid] ?? apps.first { $0.id == bundleID } ?? ancestors.lazy.compactMap { byPID[$0] }.first
+    }
+}
+
 func groupMixProcesses(_ processes: [MixProcess], apps: [MixRunningApp], ownPID: Int32) -> [MixApp] {
     let owners = Dictionary(apps.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
     var groups: [String: MixApp] = [:]
@@ -69,8 +75,7 @@ func groupMixProcesses(_ processes: [MixProcess], apps: [MixRunningApp], ownPID:
         groups[app.id] = MixApp(id: app.id, name: app.name, bundleURL: app.url, isPlaying: false)
     }
     for process in processes.sorted(by: { $0.objectID < $1.objectID }) where process.pid != ownPID {
-        let matchingBundle = apps.first { $0.id == process.bundleID }
-        let owner = owners[process.pid] ?? matchingBundle ?? process.ancestors.lazy.compactMap { owners[$0] }.first
+        let owner = process.owner(in: apps, byPID: owners)
         if owner?.pid == ownPID || process.ancestors.contains(ownPID) { continue }
         let fallback = owner == nil ? process.unownedApp : nil
         guard let id = owner?.id ?? fallback?.id else { continue }
@@ -172,16 +177,21 @@ struct CallActivity {
 
 public struct BluetoothMicUse: Sendable, Equatable {
     public let appName: String
+    public let appBundleID: String?
+    public let appPID: Int32
     public let speakerName: String
     public let speakerUID: String
 }
 
 struct BluetoothMicWarnings {
     struct Capture {
-        let appID: String
+        let appBundleID: String?
+        let appPID: Int32
         let appName: String
         let inputDevices: Set<AudioObjectID>
         let belongsToWhoprrr: Bool
+
+        var appID: String { appBundleID ?? "pid-\(appPID)" }
     }
 
     struct Speaker {
@@ -222,7 +232,8 @@ struct BluetoothMicWarnings {
         guard let app = candidates.first(where: { !$0.belongsToWhoprrr && !warned.contains($0.appID) }) else { return nil }
         warned.insert(app.appID)
         lastWarning = now
-        return BluetoothMicUse(appName: app.appName, speakerName: speaker.name, speakerUID: speaker.device.uid)
+        return BluetoothMicUse(appName: app.appName, appBundleID: app.appBundleID, appPID: app.appPID,
+                               speakerName: speaker.name, speakerUID: speaker.device.uid)
     }
 
     static func isWhoprrr(_ bundleID: String?) -> Bool {
@@ -304,7 +315,7 @@ final class MixProcessMonitor: @unchecked Sendable {
         }
         let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: getpid()))
         let exempt = calls.update(processes, now: .now())
-        if let onBluetoothMicUse, let warning = bluetoothMicUse(in: processes, apps: current) {
+        if let onBluetoothMicUse, let warning = bluetoothMicUse(in: processes, apps: current, runningApps: apps) {
             MixerTrace.logger.notice("Bluetooth speaker microphone in use app=\(warning.appName, privacy: .public) speaker=\(warning.speakerName, privacy: .public)")
             onBluetoothMicUse(warning)
         }
@@ -320,8 +331,9 @@ final class MixProcessMonitor: @unchecked Sendable {
         }
     }
 
-    private func bluetoothMicUse(in processes: [MixProcess], apps: [MixApp]) -> BluetoothMicUse? {
+    private func bluetoothMicUse(in processes: [MixProcess], apps: [MixApp], runningApps: [MixRunningApp]) -> BluetoothMicUse? {
         let recording = processes.filter(\.isRecording).sorted { $0.pid < $1.pid }
+        let owners = Dictionary(runningApps.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         var speaker: BluetoothMicWarnings.Speaker?
         // Sample the output before recording starts so the fallback can detect a rate drop.
         if let id = HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice), let output = HAL.bluetoothDevice(id) {
@@ -331,16 +343,19 @@ final class MixProcessMonitor: @unchecked Sendable {
         }
         let captures = recording.map { process in
             let app = apps.first { $0.processIDs.contains(process.objectID) }
-            let appID = app?.id ?? process.bundleID ?? "pid-\(process.pid)"
+            let owner = process.owner(in: runningApps, byPID: owners)
             let name = app?.name ?? process.name ?? Self.executableName(process.pid) ?? process.bundleID ?? "An app"
             // The input scope is essential. The output list also includes apps
             // using a separate microphone while playing through this speaker.
             let inputs = speaker == nil ? [] : HAL.objectIDs(
                 process.objectID, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput
             )
-            return BluetoothMicWarnings.Capture(appID: appID, appName: name, inputDevices: Set(inputs),
-                                                belongsToWhoprrr: BluetoothMicWarnings.isWhoprrr(process.bundleID)
-                                                    || BluetoothMicWarnings.isWhoprrr(app?.id))
+            return BluetoothMicWarnings.Capture(
+                appBundleID: app?.id ?? process.bundleID, appPID: owner?.pid ?? process.pid,
+                appName: name, inputDevices: Set(inputs),
+                belongsToWhoprrr: BluetoothMicWarnings.isWhoprrr(process.bundleID)
+                    || BluetoothMicWarnings.isWhoprrr(app?.id)
+            )
         }
         let playing = Set(processes.filter(\.isPlaying).map { process in
             apps.first { $0.processIDs.contains(process.objectID) }?.id

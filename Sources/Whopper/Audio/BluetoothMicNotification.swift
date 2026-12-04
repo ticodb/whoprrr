@@ -1,0 +1,103 @@
+import AppKit
+import AudioCore
+import OSLog
+import UserNotifications
+
+@MainActor
+protocol BluetoothMicNotificationCenter {
+    func authorizationStatus() async -> UNAuthorizationStatus
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
+    func add(_ request: UNNotificationRequest) async throws
+}
+
+extension UNUserNotificationCenter: BluetoothMicNotificationCenter {
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        await notificationSettings().authorizationStatus
+    }
+}
+
+@MainActor
+enum BluetoothMicNotification {
+    private static let logger = Logger(subsystem: "gg.tico.whoprrr", category: "audio")
+
+    static var center: UNUserNotificationCenter? {
+        // The screenshot and icon scripts run the unbundled SwiftPM executable.
+        guard Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier != nil else { return nil }
+        return .current()
+    }
+
+    static func request(for use: BluetoothMicUse, microphoneChoice: String) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = "\(use.appName) is using the speaker’s microphone"
+        content.body = "That switches \(use.speakerName) to call quality. \(microphoneChoice) in \(use.appName)’s settings."
+        content.userInfo["appBundleID"] = use.appBundleID
+        content.userInfo["appPID"] = use.appPID
+        return UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+    }
+
+    static func post(
+        _ request: UNNotificationRequest,
+        center: BluetoothMicNotificationCenter,
+        isEnabled: () -> Bool,
+        waitForSettings: () async throws -> Void = { try await Task.sleep(for: .milliseconds(500)) }
+    ) async {
+        var status = await center.authorizationStatus()
+        guard isEnabled() else { return }
+        if status == .notDetermined {
+            do { _ = try await center.requestAuthorization(options: [.alert]) }
+            catch {
+                let error = error as NSError
+                logger.notice("Notification authorization request failed: \(error.domain, privacy: .public) (\(error.code))")
+            }
+
+            // macOS can complete the permission request with an error before the user picks Allow.
+            // Keep this warning until settings record the decision or the retry window ends.
+            let deadline = ContinuousClock.now + .seconds(60)
+            status = await center.authorizationStatus()
+            while status == .notDetermined && isEnabled() && ContinuousClock.now < deadline {
+                do { try await waitForSettings() } catch { return }
+                status = await center.authorizationStatus()
+            }
+        }
+
+        guard isEnabled() else { return }
+        switch status {
+        case .authorized, .provisional, .ephemeral:
+            do { try await center.add(request) }
+            catch {
+                let error = error as NSError
+                logger.error("Bluetooth microphone warning could not be posted: \(error.domain, privacy: .public) (\(error.code))")
+            }
+        case .denied, .notDetermined:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    static func handleResponse(
+        action: String,
+        userInfo: [AnyHashable: Any],
+        activate: @MainActor (String, pid_t?) -> Bool = { activateCallApp(bundleID: $0, pid: $1) },
+        open: @MainActor (String) -> Void = { openCallApp(bundleID: $0) }
+    ) {
+        guard action == UNNotificationDefaultActionIdentifier,
+              let bundleID = userInfo["appBundleID"] as? String, !bundleID.isEmpty else { return }
+        if !activate(bundleID, userInfo["appPID"] as? pid_t) { open(bundleID) }
+    }
+
+    private static func activateCallApp(bundleID: String, pid: pid_t?) -> Bool {
+        let matchingPID = pid.flatMap { NSRunningApplication(processIdentifier: $0) }
+        let app = matchingPID.flatMap { $0.bundleIdentifier == bundleID && !$0.isTerminated ? $0 : nil }
+            ?? NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first { !$0.isTerminated }
+        guard let app else { return false }
+        NSApp.yieldActivation(to: app)
+        return app.activate(from: .current, options: [])
+    }
+
+    private static func openCallApp(bundleID: String) {
+        let workspace = NSWorkspace.shared
+        guard let url = workspace.urlForApplication(withBundleIdentifier: bundleID) else { return }
+        workspace.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+    }
+}

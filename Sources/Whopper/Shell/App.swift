@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import AudioCore
 import Combine
+import UserNotifications
 import WhopperKit
 import WindowCore
 
@@ -436,15 +437,27 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     #if DEBUG
     private var debugWindow: NSWindow?
     #endif
     private var backupRecoveryFailed = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        BluetoothMicNotification.center?.delegate = self
         do { try BackupController.recoverInterruptedRestore() }
         catch { backupRecoveryFailed = true }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        BluetoothMicNotification.handleResponse(action: response.actionIdentifier,
+                                                userInfo: response.notification.request.content.userInfo)
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -616,7 +629,12 @@ struct WhopperApp: App {
     init() {
         if AppInfo.isQA {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            let profile = Bundle.main.bundleIdentifier == "gg.tico.whopper.qa.call" ? "Whopper Call QA" : "Whopper Beta QA"
+            let profile: String
+            switch Bundle.main.bundleIdentifier {
+            case "gg.tico.whopper.qa.call": profile = "Whopper Call QA"
+            case "gg.tico.whopper.qa.notify": profile = "Whopper Notify QA"
+            default: profile = "Whopper Beta QA"
+            }
             let directory = support.appendingPathComponent(profile, isDirectory: true)
             setenv("WHOPPER_DATA_DIR", directory.path, 0)
         }
