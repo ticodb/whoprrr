@@ -17,6 +17,30 @@ public enum AudioTransport: String, Sendable, Codable {
         default: self = .other
         }
     }
+
+    func isHandsFree(at rate: Double) -> Bool {
+        self == .bluetooth && rate > 0 && rate < 44_100
+    }
+}
+
+struct BluetoothAudioDevice: Equatable {
+    let id: AudioObjectID
+    let uid: String
+
+    private var address: String? {
+        // HAL can expose separate input and output UIDs for the same Bluetooth address.
+        let parts = uid.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let prefix = parts.first, parts.count == 1 || parts[1] == "input" || parts[1] == "output" else { return nil }
+        let octets = prefix.split(separator: "-", omittingEmptySubsequences: false)
+        guard octets.count == 6, octets.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isHexDigit) }) else { return nil }
+        return String(prefix)
+    }
+
+    func sharesHardware(with other: Self) -> Bool {
+        if self == other { return true }
+        guard let address else { return false }
+        return address == other.address
+    }
 }
 
 public struct AudioDeviceInfo: Equatable, Identifiable, Sendable {
@@ -31,7 +55,7 @@ public struct AudioDeviceInfo: Equatable, Identifiable, Sendable {
     public var hasOutput: Bool { outputChannels > 0 }
 
     func isHandsFree(at rate: Double) -> Bool {
-        transport == .bluetooth && rate > 0 && rate < 44_100
+        transport.isHandsFree(at: rate)
     }
     /// Our own aggregate/virtual helpers must never be offered as real devices.
     public var isWhopperInternal: Bool { uid.hasPrefix("gg.tico.whopper.") }
@@ -121,6 +145,13 @@ enum HAL {
         guard let id: AudioObjectID = get(system, sel, AudioObjectID(0)), id != 0 else { return nil }
         return id
     }
+
+    static func bluetoothDevice(_ id: AudioObjectID) -> BluetoothAudioDevice? {
+        guard let transport = get(id, kAudioDevicePropertyTransportType, UInt32(0)),
+              AudioTransport(transport) == .bluetooth,
+              let uid = string(id, kAudioDevicePropertyDeviceUID) else { return nil }
+        return BluetoothAudioDevice(id: id, uid: uid)
+    }
 }
 
 /// Everything the pinner and keep-alive need from the audio system, so they can be tested
@@ -205,17 +236,32 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
     public func restorePinnedInputIfUsingBluetoothOutput(_ preferred: AudioDeviceInfo) -> String? {
         // This runs on the pin's listener queue, ahead of a full device
         // refresh. Avoid queuing behind the shared device enumeration.
-        guard let input = HAL.defaultDevice(kAudioHardwarePropertyDefaultInputDevice),
-              input == HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice),
-              input != preferred.objectID,
-              let transport = HAL.get(input, kAudioDevicePropertyTransportType, UInt32(0)),
-              AudioTransport(transport) == .bluetooth,
-              let previous = HAL.string(input, kAudioDevicePropertyDeviceUID),
-              HAL.string(preferred.objectID, kAudioDevicePropertyDeviceUID) == preferred.uid,
-              HAL.defaultDevice(kAudioHardwarePropertyDefaultInputDevice) == input,
-              HAL.set(HAL.system, kAudioHardwarePropertyDefaultInputDevice, preferred.objectID) == noErr
-        else { return nil }
-        return previous
+        Self.restorePinnedInputIfUsingBluetoothOutput(
+            preferred,
+            defaultInput: { HAL.defaultDevice(kAudioHardwarePropertyDefaultInputDevice) },
+            defaultOutput: { HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice) },
+            bluetoothDevice: HAL.bluetoothDevice,
+            deviceUID: { HAL.string($0, kAudioDevicePropertyDeviceUID) },
+            setDefaultInput: { HAL.set(HAL.system, kAudioHardwarePropertyDefaultInputDevice, $0) == noErr }
+        )
+    }
+
+    static func restorePinnedInputIfUsingBluetoothOutput(
+        _ preferred: AudioDeviceInfo,
+        defaultInput: () -> AudioObjectID?,
+        defaultOutput: () -> AudioObjectID?,
+        bluetoothDevice: (AudioObjectID) -> BluetoothAudioDevice?,
+        deviceUID: (AudioObjectID) -> String?,
+        setDefaultInput: (AudioObjectID) -> Bool
+    ) -> String? {
+        guard let inputID = defaultInput(), inputID != preferred.objectID,
+              let outputID = defaultOutput(), let input = bluetoothDevice(inputID),
+              let output = inputID == outputID ? input : bluetoothDevice(outputID),
+              input.sharesHardware(with: output),
+              deviceUID(preferred.objectID) == preferred.uid,
+              defaultOutput() == outputID, defaultInput() == inputID,
+              setDefaultInput(preferred.objectID) else { return nil }
+        return input.uid
     }
 
     private func fire() {

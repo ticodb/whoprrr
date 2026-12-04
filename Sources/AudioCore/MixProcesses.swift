@@ -185,30 +185,44 @@ struct BluetoothMicWarnings {
     }
 
     struct Speaker {
-        let id: AudioObjectID
+        let device: BluetoothAudioDevice
         let name: String
-        let uid: String
+        let nominalRate: Double?
     }
 
     private var lastActiveAt: [String: DispatchTime] = [:]
     private var warned = Set<String>()
     private var lastWarning: DispatchTime?
+    private var lastOutputRate: (device: BluetoothAudioDevice, rate: Double)?
 
     mutating func update(captures: [Capture], activePlayback: Set<String> = [],
-                         speaker: Speaker?, now: DispatchTime) -> BluetoothMicUse? {
+                         speaker: Speaker?, now: DispatchTime,
+                         inputDevice: (AudioObjectID) -> BluetoothAudioDevice?) -> BluetoothMicUse? {
         let otherApps = captures.filter { !$0.belongsToWhoprrr }
         // A call may keep receiving sound while it temporarily closes its input.
         for appID in activePlayback.union(otherApps.map(\.appID)) { lastActiveAt[appID] = now }
         lastActiveAt = lastActiveAt.filter { now < $0.value + .seconds(8) }
         warned.formIntersection(lastActiveAt.keys)
 
-        guard let speaker, lastWarning.map({ now >= $0 + .seconds(60) }) ?? true,
-              let app = otherApps.first(where: {
-                  $0.inputDevices.contains(speaker.id) && !warned.contains($0.appID)
-              }) else { return nil }
+        let previousRate = lastOutputRate
+        if previousRate?.device != speaker?.device { lastOutputRate = nil }
+        guard let speaker else { return nil }
+        if let rate = speaker.nominalRate, rate > 0 { lastOutputRate = (speaker.device, rate) }
+
+        guard !otherApps.isEmpty, lastWarning.map({ now >= $0 + .seconds(60) }) ?? true else { return nil }
+        // VoiceProcessingIO can list the output itself as an echo reference in the input scope.
+        let pairedInputs = Set(captures.flatMap(\.inputDevices)).filter { id in
+            id != speaker.device.id && inputDevice(id)?.sharesHardware(with: speaker.device) == true
+        }
+        let pairedCaptures = captures.filter { !$0.inputDevices.isDisjoint(with: pairedInputs) }
+        let droppedToHandsFree = previousRate?.device == speaker.device
+            && (previousRate?.rate ?? 0) >= 44_100
+            && speaker.nominalRate.map { AudioTransport.bluetooth.isHandsFree(at: $0) } == true
+        let candidates = pairedCaptures.isEmpty && droppedToHandsFree ? otherApps : pairedCaptures
+        guard let app = candidates.first(where: { !$0.belongsToWhoprrr && !warned.contains($0.appID) }) else { return nil }
         warned.insert(app.appID)
         lastWarning = now
-        return BluetoothMicUse(appName: app.appName, speakerName: speaker.name, speakerUID: speaker.uid)
+        return BluetoothMicUse(appName: app.appName, speakerName: speaker.name, speakerUID: speaker.device.uid)
     }
 
     static func isWhoprrr(_ bundleID: String?) -> Bool {
@@ -309,11 +323,11 @@ final class MixProcessMonitor: @unchecked Sendable {
     private func bluetoothMicUse(in processes: [MixProcess], apps: [MixApp]) -> BluetoothMicUse? {
         let recording = processes.filter(\.isRecording).sorted { $0.pid < $1.pid }
         var speaker: BluetoothMicWarnings.Speaker?
-        if !recording.isEmpty, let id = HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice),
-           let transport = HAL.get(id, kAudioDevicePropertyTransportType, UInt32(0)),
-           AudioTransport(transport) == .bluetooth, let uid = HAL.string(id, kAudioDevicePropertyDeviceUID),
-           let name = HAL.string(id, kAudioObjectPropertyName) {
-            speaker = .init(id: id, name: name, uid: uid)
+        // Sample the output before recording starts so the fallback can detect a rate drop.
+        if let id = HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice), let output = HAL.bluetoothDevice(id) {
+            let rate = HAL.get(id, kAudioDevicePropertyNominalSampleRate, Double(0))
+            let name = recording.isEmpty ? output.uid : HAL.string(id, kAudioObjectPropertyName) ?? output.uid
+            speaker = .init(device: output, name: name, nominalRate: rate)
         }
         let captures = recording.map { process in
             let app = apps.first { $0.processIDs.contains(process.objectID) }
@@ -332,7 +346,11 @@ final class MixProcessMonitor: @unchecked Sendable {
             apps.first { $0.processIDs.contains(process.objectID) }?.id
                 ?? process.bundleID ?? "pid-\(process.pid)"
         })
-        return micWarnings.update(captures: captures, activePlayback: playing, speaker: speaker, now: .now())
+        return micWarnings.update(captures: captures, activePlayback: playing, speaker: speaker, now: .now()) { id in
+            guard let device = HAL.bluetoothDevice(id),
+                  HAL.channelCount(id, scope: kAudioObjectPropertyScopeInput) > 0 else { return nil }
+            return device
+        }
     }
 
     private static func executableName(_ pid: pid_t) -> String? {

@@ -122,7 +122,7 @@ public final class InputPinner: @unchecked Sendable {
               let previous = system.restorePinnedInputIfUsingBluetoothOutput(preferredInput) else { return }
         recordCorrection(at: now)
         rememberPin(from: previous, to: preferredInput.uid)
-        MixerTrace.logger.notice("input pin restored input=\(preferredInput.name, privacy: .public) previous=Bluetooth output")
+        MixerTrace.logger.notice("input pin restored fast input=\(preferredInput.name, privacy: .public) previous=Bluetooth output")
     }
 
     private func recordCorrection(at time: Date) {
