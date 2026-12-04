@@ -81,7 +81,7 @@ final class ProcessTap {
 /// Core Audio applies a tap's mute only once a client has read the tap: a `.muted` tap on its own leaves the app
 /// playing at its own volume. So a hold carries a private aggregate whose IO proc reads the tap, writes silence and
 /// keeps nothing, and is not handed out until that proc has run (or the wait gives up).
-final class MuteHold {
+final class MuteHold: MixerMuteHold {
     private let tap: ProcessTap
     private(set) var processes: Set<AudioObjectID>
     let deviceUID: String
@@ -91,29 +91,27 @@ final class MuteHold {
     private(set) var confirmed = false
 
     @available(macOS 14.2, *)
-    init(processes: [AudioObjectID], deviceUID: String, tapOnly: Bool = false,
-         timeout: DispatchTimeInterval = .milliseconds(500)) throws {
+    init(processes: [AudioObjectID], deviceUID: String,
+         timeout: DispatchTimeInterval = .milliseconds(500), canOpen: () -> Bool = { true }) throws {
+        guard canOpen() else { throw TapChain.BuildError.outputFormat }
         self.processes = Set(processes)
         self.deviceUID = deviceUID
         let description = CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
-        tap = try ProcessTap(description, name: tapOnly ? "Whoprrr hands-free mute" : "Whoprrr mixer transition", behavior: .muted)
-        do { try start(tapOnly: tapOnly, timeout: timeout) }
+        tap = try ProcessTap(description, name: "Whoprrr mixer transition", behavior: .muted)
+        do { try start(timeout: timeout, canOpen: canOpen) }
         catch { close(); throw error }
     }
 
-    private func start(tapOnly: Bool, timeout: DispatchTimeInterval) throws {
-        var aggregate: [String: Any] = [
+    private func start(timeout: DispatchTimeInterval, canOpen: () -> Bool) throws {
+        guard canOpen() else { throw TapChain.BuildError.outputFormat }
+        let aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Whoprrr hold",
             kAudioAggregateDeviceUIDKey: "gg.tico.whopper.eq.hold.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceMainSubDeviceKey: deviceUID,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: deviceUID]],
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tap.uid, kAudioSubTapDriftCompensationKey: true]],
         ]
-        if tapOnly {
-            aggregate[kAudioAggregateDeviceTapAutoStartKey] = true
-        } else {
-            aggregate[kAudioAggregateDeviceMainSubDeviceKey] = deviceUID
-            aggregate[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: deviceUID]]
-        }
         var status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID)
         guard status == noErr, aggregateID != 0 else { throw TapChain.BuildError.aggregate(status) }
         let firstCycle = DispatchSemaphore(value: 0)
@@ -125,19 +123,18 @@ final class MuteHold {
             if !signalled { signalled = true; firstCycle.signal() }
         }
         guard status == noErr, let procID else { throw TapChain.BuildError.start(status) }
-        if !tapOnly {
-            let physicalInputStreams = HAL.device(uid: deviceUID).map { HAL.inputStreamCount($0.objectID) } ?? 0
-            try HAL.disableHardwareInputs(on: aggregateID, procID: procID, count: physicalInputStreams)
-        }
+        let physicalInputStreams = HAL.device(uid: deviceUID).map { HAL.inputStreamCount($0.objectID) } ?? 0
+        try HAL.disableHardwareInputs(on: aggregateID, procID: procID, count: physicalInputStreams)
+        guard canOpen() else { throw TapChain.BuildError.outputFormat }
         status = AudioDeviceStart(aggregateID, procID)
         guard status == noErr else { throw TapChain.BuildError.start(status) }
         confirmed = firstCycle.wait(timeout: .now() + timeout) == .success
     }
 
     /// A false result tells the owner to release this hold so the exempt client can play.
-    @available(macOS 14.2, *)
-    func exclude(_ excluded: Set<AudioObjectID>) -> Bool {
-        let remaining = processes.subtracting(excluded)
+    func retain(_ desired: Set<AudioObjectID>) -> Bool {
+        guard #available(macOS 14.2, *) else { return false }
+        let remaining = processes.intersection(desired)
         if remaining == processes { return true }
         guard !remaining.isEmpty, tap.setProcesses(remaining.sorted()) else { return false }
         processes = remaining
@@ -184,7 +181,8 @@ final class TapRouting: EQRouting {
 
     @available(macOS 14.2, *)
     init(deviceUID: String, muted: Bool, plan: MixTapPlan, mix: MixSettings,
-         trace: MixerTrace, reason: String, gapStart: UInt64?, bypassedProcesses: [AudioObjectID] = []) throws {
+         trace: MixerTrace, reason: String, gapStart: UInt64?, bypassedProcesses: [AudioObjectID] = [],
+         canOpen: () -> Bool = { true }) throws {
         self.trace = trace
         self.gapStart = gapStart
         let behavior: CATapMuteBehavior = muted ? .mutedWhenTapped : .unmuted
@@ -193,6 +191,7 @@ final class TapRouting: EQRouting {
         let own = Self.ownProcess()
         func makeTaps(scoped: Bool) throws -> (ProcessTap, [(ProcessTap, Bool)], [String], Set<String>) {
             let resolved = plan.resolve(own: own + bypassedProcesses) { app -> (ProcessTap, Bool)? in
+                guard canOpen() else { return nil }
                 let description = scoped
                     ? CATapDescription(processes: app.processes, deviceUID: deviceUID, stream: 0)
                     : CATapDescription(stereoMixdownOfProcesses: app.processes)
@@ -201,6 +200,7 @@ final class TapRouting: EQRouting {
                 return (tap, planar)
             }
             guard resolved.failed.isDisjoint(with: mix.apps.keys) else { throw TapChain.BuildError.mixLayout }
+            guard canOpen() else { throw TapChain.BuildError.outputFormat }
             let global: ProcessTap
             if scoped {
                 let description = CATapDescription(excludingProcesses: resolved.exclusions, deviceUID: deviceUID, stream: 0)
@@ -234,6 +234,7 @@ final class TapRouting: EQRouting {
                 kAudioAggregateDeviceTapListKey: uids.map { [kAudioSubTapUIDKey: $0, kAudioSubTapDriftCompensationKey: true] },
                 kAudioAggregateDeviceTapAutoStartKey: true,
             ]
+            guard canOpen() else { throw TapChain.BuildError.outputFormat }
             var id = AudioObjectID(0)
             let status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &id)
             guard status == noErr, id != 0 else { throw TapChain.BuildError.aggregate(status) }

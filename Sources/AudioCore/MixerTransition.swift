@@ -69,14 +69,74 @@ enum MixerReadiness: Equatable {
     }
 }
 
-struct MixerHoldWindow {
-    enum Action: Equatable { case wait, release, expire }
+/// Keep topology changes out of the window where Bluetooth changes its streams and clock.
+struct BluetoothMixerProfile {
+    enum Phase: Equatable { case settling, handsFree, stereo }
 
-    let started: DispatchTime
-    var deadline: DispatchTime { started + .milliseconds(1500) }
+    private var deviceID: UInt32?
+    private var rate: Double?
+    private var since: DispatchTime?
+    private(set) var phase: Phase = .settling
 
-    func action(now: DispatchTime, enabled: Bool, rendering: Bool) -> Action {
-        if !enabled || rendering { return .release }
-        return now >= deadline ? .expire : .wait
+    mutating func observe(deviceID: UInt32, rate: Double?, now: DispatchTime) -> Phase {
+        if self.deviceID != deviceID || self.rate != rate {
+            self.deviceID = deviceID
+            self.rate = rate
+            since = now
+        }
+        guard let rate, let since, now >= since + .milliseconds(300) else {
+            phase = .settling
+            return phase
+        }
+        phase = rate < 44_100 ? .handsFree : .stereo
+        return phase
+    }
+
+    mutating func streamsChanged() {
+        deviceID = nil
+        since = nil
+        phase = .settling
+    }
+}
+
+protocol MixerMuteHold: AnyObject {
+    var deviceUID: String { get }
+    var processes: Set<UInt32> { get }
+    var confirmed: Bool { get }
+    func retain(_ desired: Set<UInt32>) -> Bool
+}
+
+/// The renderer's muters can drop out when Core Audio restarts IO even if the
+/// renderer itself is never rebuilt. Keep independent mute IO running for
+/// saved levels across both those restarts and the mixer's own rebuilds.
+struct MixerMuteCoverage<Hold: MixerMuteHold> {
+    private var holds: [Hold] = []
+
+    func covers(_ desired: Set<UInt32>, on uid: String) -> Bool {
+        desired.isSubset(of: covered(on: uid))
+    }
+
+    @discardableResult
+    mutating func protect(_ desired: Set<UInt32>, on uid: String, profile: BluetoothMixerProfile.Phase,
+                          create: (Set<UInt32>) -> Hold?) -> Bool {
+        let missing = desired.subtracting(covered(on: uid))
+        guard !missing.isEmpty else { return true }
+        guard profile == .stereo, let hold = create(missing), hold.confirmed else { return false }
+        holds.append(hold)
+        return covers(desired, on: uid)
+    }
+
+    mutating func retain(_ desired: Set<UInt32>) {
+        holds.removeAll { !$0.retain(desired) }
+    }
+
+    mutating func replacementConfirmed(on uid: String) {
+        holds.removeAll { $0.deviceUID != uid }
+    }
+
+    mutating func release() { holds.removeAll() }
+
+    private func covered(on uid: String) -> Set<UInt32> {
+        Set(holds.lazy.filter { $0.deviceUID == uid }.flatMap(\.processes))
     }
 }

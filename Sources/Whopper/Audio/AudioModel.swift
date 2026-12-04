@@ -203,9 +203,12 @@ final class AudioModel: ObservableObject {
         let mic = permission == .microphone ? micEngine : nil
         await withCheckedContinuation { continuation in
             engineControl.async {
-                engine?.stop()
-                mic?.stop()
-                continuation.resume()
+                if let engine {
+                    engine.stop { continuation.resume() }
+                } else {
+                    mic?.stop()
+                    continuation.resume()
+                }
             }
         }
     }

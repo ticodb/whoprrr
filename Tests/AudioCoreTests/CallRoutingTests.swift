@@ -82,4 +82,118 @@ final class CallRoutingTests: XCTestCase {
         mix.reset("music")
         XCTAssertEqual(mutedProcesses(), [2])
     }
+
+    func testBluetoothHoldsAreOnlyOpenedOnConfirmedStereoAndReusedInHandsFree() {
+        let events = MuteEvents()
+        var coverage = MixerMuteCoverage<FakeHold>()
+        var profile = BluetoothMixerProfile()
+        let start = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+
+        func update(_ rate: Double?, at offset: Int, processes: Set<UInt32>) -> Bool {
+            let phase = profile.observe(deviceID: 9, rate: rate, now: start + .milliseconds(offset))
+            return coverage.protect(processes, on: "bt", profile: phase) {
+                FakeHold(on: "bt", processes: $0, events: events)
+            }
+        }
+
+        XCTAssertFalse(update(44_100, at: 0, processes: [1, 2]))
+        XCTAssertTrue(update(44_100, at: 300, processes: [1, 2]))
+        XCTAssertFalse(update(nil, at: 500, processes: [1, 2, 3]))
+        XCTAssertFalse(update(16_000, at: 600, processes: [1, 2, 3]))
+        XCTAssertFalse(update(16_000, at: 900, processes: [1, 2, 3]))
+        XCTAssertTrue(coverage.covers([1, 2], on: "bt"))
+
+        coverage.retain([1, 3]) // The late input client is allowed out.
+        XCTAssertTrue(coverage.covers([1], on: "bt"))
+        XCTAssertEqual(events.steps, ["open bt [1, 2]", "retain bt [1]"])
+
+        XCTAssertFalse(update(44_100, at: 1_000, processes: [1, 3]))
+        XCTAssertFalse(update(16_000, at: 1_250, processes: [1, 3]))
+        XCTAssertFalse(update(44_100, at: 1_400, processes: [1, 3]))
+        XCTAssertTrue(update(44_100, at: 1_700, processes: [1, 3]))
+        XCTAssertEqual(events.steps.last, "open bt [3]")
+    }
+
+    func testColdHandsFreeOutputLeavesPlaybackDirectUntilStereo() {
+        var profile = BluetoothMixerProfile()
+        var coverage = MixerMuteCoverage<FakeHold>()
+        let start = DispatchTime(uptimeNanoseconds: 1_000_000_000)
+
+        XCTAssertEqual(profile.observe(deviceID: 9, rate: 16_000, now: start), .settling)
+        let handsFree = profile.observe(deviceID: 9, rate: 16_000, now: start + .milliseconds(300))
+        XCTAssertEqual(handsFree, .handsFree)
+        XCTAssertFalse(coverage.protect([1], on: "bt", profile: handsFree) { _ in
+            XCTFail("Hands-free must never create a hold")
+            return nil
+        })
+        profile.streamsChanged()
+        XCTAssertEqual(profile.observe(deviceID: 9, rate: 44_100, now: start + .seconds(1)), .settling)
+    }
+
+    func testConfirmedHoldOverlapsRendererStopsAndSurvivesCallChurn() {
+        let events = MuteEvents()
+        var coverage = MixerMuteCoverage<FakeHold>()
+        let desired: Set<UInt32> = [1]
+
+        func replaceRenderer(on uid: String, confirmed: Bool, rendered: Bool) {
+            guard coverage.protect(desired, on: uid, profile: .stereo, create: {
+                FakeHold(on: uid, processes: $0, confirmed: confirmed, events: events)
+            }) else { return }
+
+            events.steps.append("stop renderer")
+            XCTAssertTrue(coverage.covers(desired, on: uid))
+            if rendered {
+                events.steps.append("render " + uid)
+                coverage.replacementConfirmed(on: uid)
+            }
+        }
+
+        replaceRenderer(on: "bt", confirmed: true, rendered: true)
+        replaceRenderer(on: "bt", confirmed: true, rendered: true) // Bypass starts.
+        replaceRenderer(on: "bt", confirmed: true, rendered: true) // Bypass ends.
+        XCTAssertEqual(events.steps, [
+            "open bt [1]", "stop renderer", "render bt",
+            "stop renderer", "render bt", "stop renderer", "render bt",
+        ])
+        XCTAssertTrue(coverage.covers(desired, on: "bt"))
+
+        replaceRenderer(on: "usb", confirmed: false, rendered: false)
+        XCTAssertEqual(events.steps.suffix(2), ["open usb [1]", "close usb"])
+        XCTAssertTrue(coverage.covers(desired, on: "bt"))
+        replaceRenderer(on: "usb", confirmed: true, rendered: false)
+        XCTAssertTrue(coverage.covers(desired, on: "bt"))
+        events.steps.append("render usb")
+        coverage.replacementConfirmed(on: "usb")
+        XCTAssertEqual(events.steps.suffix(4), ["open usb [1]", "stop renderer", "render usb", "close bt"])
+        XCTAssertTrue(coverage.covers(desired, on: "usb"))
+    }
+
+    private final class MuteEvents {
+        var steps: [String] = []
+    }
+
+    private final class FakeHold: MixerMuteHold {
+        let deviceUID: String
+        var processes: Set<UInt32>
+        let confirmed: Bool
+        private let events: MuteEvents
+
+        init(on uid: String, processes: Set<UInt32>, confirmed: Bool = true, events: MuteEvents) {
+            deviceUID = uid
+            self.processes = processes
+            self.confirmed = confirmed
+            self.events = events
+            events.steps.append("open \(uid) \(processes.sorted())")
+        }
+
+        func retain(_ desired: Set<UInt32>) -> Bool {
+            let kept = processes.intersection(desired)
+            if kept != processes { events.steps.append("retain \(deviceUID) \(kept.sorted())") }
+            processes = kept
+            return !kept.isEmpty
+        }
+
+        deinit { events.steps.append("close " + deviceUID) }
+    }
+
 }
