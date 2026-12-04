@@ -17,6 +17,30 @@ public enum AudioTransport: String, Sendable, Codable {
         default: self = .other
         }
     }
+
+    func isHandsFree(at rate: Double) -> Bool {
+        self == .bluetooth && rate > 0 && rate < 44_100
+    }
+}
+
+struct BluetoothAudioDevice: Equatable {
+    let id: AudioObjectID
+    let uid: String
+
+    private var address: String? {
+        // HAL can expose separate input and output UIDs for the same Bluetooth address.
+        let parts = uid.lowercased().split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let prefix = parts.first, parts.count == 1 || parts[1] == "input" || parts[1] == "output" else { return nil }
+        let octets = prefix.split(separator: "-", omittingEmptySubsequences: false)
+        guard octets.count == 6, octets.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isHexDigit) }) else { return nil }
+        return String(prefix)
+    }
+
+    func sharesHardware(with other: Self) -> Bool {
+        if self == other { return true }
+        guard let address else { return false }
+        return address == other.address
+    }
 }
 
 public struct AudioDeviceInfo: Equatable, Identifiable, Sendable {
@@ -29,6 +53,10 @@ public struct AudioDeviceInfo: Equatable, Identifiable, Sendable {
     public let outputChannels: Int
     public var hasInput: Bool { inputChannels > 0 }
     public var hasOutput: Bool { outputChannels > 0 }
+
+    func isHandsFree(at rate: Double) -> Bool {
+        transport.isHandsFree(at: rate)
+    }
     /// Our own aggregate/virtual helpers must never be offered as real devices.
     public var isWhopperInternal: Bool { uid.hasPrefix("gg.tico.whopper.") }
 
@@ -116,6 +144,13 @@ enum HAL {
     static func defaultDevice(_ sel: AudioObjectPropertySelector) -> AudioObjectID? {
         guard let id: AudioObjectID = get(system, sel, AudioObjectID(0)), id != 0 else { return nil }
         return id
+    }
+
+    static func bluetoothDevice(_ id: AudioObjectID) -> BluetoothAudioDevice? {
+        guard let transport = get(id, kAudioDevicePropertyTransportType, UInt32(0)),
+              AudioTransport(transport) == .bluetooth,
+              let uid = string(id, kAudioDevicePropertyDeviceUID) else { return nil }
+        return BluetoothAudioDevice(id: id, uid: uid)
     }
 }
 

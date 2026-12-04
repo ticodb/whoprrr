@@ -283,16 +283,6 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(route.unprotected(changed, routedApps: ["alerts"], fallback: fallback, mix: mix).apps, changed.apps)
     }
 
-    func testHoldEndsOnRenderedIOStopOrFixedDeadline() {
-        let start = DispatchTime(uptimeNanoseconds: 10_000)
-        let window = MixerHoldWindow(started: start)
-        XCTAssertEqual(window.action(now: start, enabled: true, rendering: false), .wait)
-        XCTAssertEqual(window.action(now: start + .milliseconds(20), enabled: true, rendering: true), .release)
-        XCTAssertEqual(window.action(now: start, enabled: false, rendering: false), .release)
-        XCTAssertEqual(window.action(now: window.deadline - .milliseconds(1), enabled: true, rendering: false), .wait)
-        XCTAssertEqual(window.action(now: window.deadline, enabled: true, rendering: false), .expire)
-    }
-
     func testLinearGainRampRetargetsFromTheCurrentSample() {
         var ramp = WhoprrrGainRamp(gain: 1, target: 1, step: 0, remaining: 0)
         whoprrr_gain_target(&ramp, 0, 4)

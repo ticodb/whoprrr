@@ -1,6 +1,7 @@
 import AppKit
 import CoreAudio
 import Darwin
+import os
 
 struct SoundClientAddress: Equatable, Sendable {
     let pid: Int32
@@ -38,6 +39,7 @@ struct MixProcess {
     let bundleID: String?
     let ancestors: [Int32]
     let isPlaying: Bool
+    var isRecording: Bool = false
     var name: String? = nil
     var bundleURL: URL? = nil
 
@@ -124,9 +126,12 @@ struct MixTapPlan: Equatable {
         return MixTapPlan(apps: apps.filter { existing.contains($0.id) || mix.apps[$0.id] != nil })
     }
 
-    init(mix: MixSettings, live: [MixApp]) {
-        apps = live.filter { ($0.hasPlayedAudio || mix.apps[$0.id] != nil) && !$0.processIDs.isEmpty }
-            .map { App(id: $0.id, processes: $0.processIDs.sorted()) }
+    init(mix: MixSettings, live: [MixApp], bypassing excluded: Set<UInt32> = []) {
+        apps = live.filter { $0.hasPlayedAudio || mix.apps[$0.id] != nil }
+            .compactMap { app in
+                let processes = app.processIDs.filter { !excluded.contains($0) }.sorted()
+                return processes.isEmpty ? nil : App(id: app.id, processes: processes)
+            }
             .sorted { $0.id < $1.id }
     }
 
@@ -145,14 +150,100 @@ struct MixTapPlan: Equatable {
     }
 }
 
+struct CallBypass: Equatable {
+    let processIDs: [AudioObjectID]
+    let names: [String]
+}
+
+/// Protect input clients as soon as HAL reports capture, including before voice IO starts output.
+/// Hold the decision through brief IO restarts.
+struct CallActivity {
+    private var lastInputAt: [AudioObjectID: DispatchTime] = [:]
+
+    mutating func update(_ processes: [MixProcess], now: DispatchTime) -> Set<AudioObjectID> {
+        let current = Set(processes.map(\.objectID))
+        lastInputAt = lastInputAt.filter { current.contains($0.key) && now < $0.value + .seconds(2) }
+        for process in processes where process.isRecording {
+            lastInputAt[process.objectID] = now
+        }
+        return Set(lastInputAt.keys)
+    }
+}
+
+public struct BluetoothMicUse: Sendable, Equatable {
+    public let appName: String
+    public let speakerName: String
+    public let speakerUID: String
+}
+
+struct BluetoothMicWarnings {
+    struct Capture {
+        let appID: String
+        let appName: String
+        let inputDevices: Set<AudioObjectID>
+        let belongsToWhoprrr: Bool
+    }
+
+    struct Speaker {
+        let device: BluetoothAudioDevice
+        let name: String
+        let nominalRate: Double?
+    }
+
+    private var lastActiveAt: [String: DispatchTime] = [:]
+    private var warned = Set<String>()
+    private var lastWarning: DispatchTime?
+    private var lastOutputRate: (device: BluetoothAudioDevice, rate: Double)?
+
+    mutating func update(captures: [Capture], activePlayback: Set<String> = [],
+                         speaker: Speaker?, now: DispatchTime,
+                         inputDevice: (AudioObjectID) -> BluetoothAudioDevice?) -> BluetoothMicUse? {
+        let otherApps = captures.filter { !$0.belongsToWhoprrr }
+        // A call may keep receiving sound while it temporarily closes its input.
+        for appID in activePlayback.union(otherApps.map(\.appID)) { lastActiveAt[appID] = now }
+        lastActiveAt = lastActiveAt.filter { now < $0.value + .seconds(8) }
+        warned.formIntersection(lastActiveAt.keys)
+
+        let previousRate = lastOutputRate
+        if previousRate?.device != speaker?.device { lastOutputRate = nil }
+        guard let speaker else { return nil }
+        if let rate = speaker.nominalRate, rate > 0 { lastOutputRate = (speaker.device, rate) }
+
+        guard !otherApps.isEmpty, lastWarning.map({ now >= $0 + .seconds(60) }) ?? true else { return nil }
+        // VoiceProcessingIO can list the output itself as an echo reference in the input scope.
+        let pairedInputs = Set(captures.flatMap(\.inputDevices)).filter { id in
+            id != speaker.device.id && inputDevice(id)?.sharesHardware(with: speaker.device) == true
+        }
+        let pairedCaptures = captures.filter { !$0.inputDevices.isDisjoint(with: pairedInputs) }
+        let droppedToHandsFree = previousRate?.device == speaker.device
+            && (previousRate?.rate ?? 0) >= 44_100
+            && speaker.nominalRate.map { AudioTransport.bluetooth.isHandsFree(at: $0) } == true
+        let candidates = pairedCaptures.isEmpty && droppedToHandsFree ? otherApps : pairedCaptures
+        guard let app = candidates.first(where: { !$0.belongsToWhoprrr && !warned.contains($0.appID) }) else { return nil }
+        warned.insert(app.appID)
+        lastWarning = now
+        return BluetoothMicUse(appName: app.appName, speakerName: speaker.name, speakerUID: speaker.device.uid)
+    }
+
+    static func isWhoprrr(_ bundleID: String?) -> Bool {
+        guard let id = bundleID?.lowercased() else { return false }
+        return id == "gg.tico.whopper" || id.hasPrefix("gg.tico.whopper.")
+    }
+}
+
 /// Owns the HAL listeners on the engine's work queue. No tap or device is opened here.
 final class MixProcessMonitor: @unchecked Sendable {
     private let queue: DispatchQueue
-    private let changed: ([MixApp]) -> Void
-    private var observedIDs = Set<AudioObjectID>()
+    private let changed: ([MixApp], CallBypass) -> Void
+    private var observedIDs: [AudioObjectPropertySelector: Set<AudioObjectID>] = [:]
+    private static let activitySelectors = [kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyIsRunningOutput]
     private var applications: [NSObjectProtocol] = []
     private var last: [MixApp]?
     private var playback = MixPlaybackHistory()
+    private var calls = CallActivity()
+    private var lastBypass: CallBypass?
+    private var micWarnings = BluetoothMicWarnings()
+    var onBluetoothMicUse: ((BluetoothMicUse) -> Void)?
     private var listening = true
     private var poller: DispatchSourceTimer?
     private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
@@ -166,7 +257,7 @@ final class MixProcessMonitor: @unchecked Sendable {
         return unsafeBitCast(symbol, to: ResponsiblePID.self)
     }()
 
-    init(queue: DispatchQueue, changed: @escaping ([MixApp]) -> Void) {
+    init(queue: DispatchQueue, changed: @escaping ([MixApp], CallBypass) -> Void) {
         self.queue = queue
         self.changed = changed
         var address = HAL.address(kAudioHardwarePropertyProcessObjectList)
@@ -186,11 +277,14 @@ final class MixProcessMonitor: @unchecked Sendable {
 
     func refresh() {
         guard listening, let ids = Self.readProcessIDs() else { return }
-        var address = HAL.address(kAudioProcessPropertyIsRunningOutput)
-        for id in observedIDs.subtracting(ids) { AudioObjectRemovePropertyListenerBlock(id, &address, queue, listener) }
-        observedIDs.formIntersection(ids)
-        for id in ids.subtracting(observedIDs) {
-            if AudioObjectAddPropertyListenerBlock(id, &address, queue, listener) == noErr { observedIDs.insert(id) }
+        for selector in Self.activitySelectors {
+            var address = HAL.address(selector)
+            var observed = observedIDs[selector] ?? []
+            observed.formIntersection(ids)
+            for id in ids.subtracting(observed) {
+                if AudioObjectAddPropertyListenerBlock(id, &address, queue, listener) == noErr { observed.insert(id) }
+            }
+            observedIDs[selector] = observed
         }
 
         let apps = NSWorkspace.shared.runningApplications.compactMap { app -> MixRunningApp? in
@@ -202,12 +296,68 @@ final class MixProcessMonitor: @unchecked Sendable {
             let bundleID = HAL.string(id, kAudioProcessPropertyBundleID)
             let playing = HAL.get(id, kAudioProcessPropertyIsRunningOutput, UInt32(0)) == 1
             let parents = ancestors(of: pid)
+            guard !parents.contains(getpid()) else { return nil }
+            let recording = HAL.get(id, kAudioProcessPropertyIsRunningInput, UInt32(0)) == 1
             let app = NSRunningApplication(processIdentifier: pid)
             return MixProcess(objectID: id, pid: pid, bundleID: bundleID ?? app?.bundleIdentifier,
-                              ancestors: parents, isPlaying: playing, name: app?.localizedName, bundleURL: app?.bundleURL)
+                              ancestors: parents, isPlaying: playing, isRecording: recording, name: app?.localizedName, bundleURL: app?.bundleURL)
         }
         let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: getpid()))
-        if current != last { last = current; changed(current) }
+        let exempt = calls.update(processes, now: .now())
+        if let onBluetoothMicUse, let warning = bluetoothMicUse(in: processes, apps: current) {
+            MixerTrace.logger.notice("Bluetooth speaker microphone in use app=\(warning.appName, privacy: .public) speaker=\(warning.speakerName, privacy: .public)")
+            onBluetoothMicUse(warning)
+        }
+        let names = Set(processes.filter { exempt.contains($0.objectID) }.map { process in
+            guard let bundleID = process.bundleID, !bundleID.isEmpty else { return process.name ?? "An app" }
+            return current.first { $0.processIDs.contains(process.objectID) }?.name ?? process.name ?? bundleID
+        })
+        let bypass = CallBypass(processIDs: exempt.sorted(), names: names.sorted())
+        if current != last || bypass != lastBypass {
+            last = current
+            lastBypass = bypass
+            changed(current, bypass)
+        }
+    }
+
+    private func bluetoothMicUse(in processes: [MixProcess], apps: [MixApp]) -> BluetoothMicUse? {
+        let recording = processes.filter(\.isRecording).sorted { $0.pid < $1.pid }
+        var speaker: BluetoothMicWarnings.Speaker?
+        // Sample the output before recording starts so the fallback can detect a rate drop.
+        if let id = HAL.defaultDevice(kAudioHardwarePropertyDefaultOutputDevice), let output = HAL.bluetoothDevice(id) {
+            let rate = HAL.get(id, kAudioDevicePropertyNominalSampleRate, Double(0))
+            let name = recording.isEmpty ? output.uid : HAL.string(id, kAudioObjectPropertyName) ?? output.uid
+            speaker = .init(device: output, name: name, nominalRate: rate)
+        }
+        let captures = recording.map { process in
+            let app = apps.first { $0.processIDs.contains(process.objectID) }
+            let appID = app?.id ?? process.bundleID ?? "pid-\(process.pid)"
+            let name = app?.name ?? process.name ?? Self.executableName(process.pid) ?? process.bundleID ?? "An app"
+            // The input scope is essential. The output list also includes apps
+            // using a separate microphone while playing through this speaker.
+            let inputs = speaker == nil ? [] : HAL.objectIDs(
+                process.objectID, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeInput
+            )
+            return BluetoothMicWarnings.Capture(appID: appID, appName: name, inputDevices: Set(inputs),
+                                                belongsToWhoprrr: BluetoothMicWarnings.isWhoprrr(process.bundleID)
+                                                    || BluetoothMicWarnings.isWhoprrr(app?.id))
+        }
+        let playing = Set(processes.filter(\.isPlaying).map { process in
+            apps.first { $0.processIDs.contains(process.objectID) }?.id
+                ?? process.bundleID ?? "pid-\(process.pid)"
+        })
+        return micWarnings.update(captures: captures, activePlayback: playing, speaker: speaker, now: .now()) { id in
+            guard let device = HAL.bluetoothDevice(id),
+                  HAL.channelCount(id, scope: kAudioObjectPropertyScopeInput) > 0 else { return nil }
+            return device
+        }
+    }
+
+    private static func executableName(_ pid: pid_t) -> String? {
+        var name = [CChar](repeating: 0, count: 256)
+        let count = proc_name(pid, &name, UInt32(name.count))
+        guard count > 0 else { return nil }
+        return String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     func stop() {
@@ -217,8 +367,10 @@ final class MixProcessMonitor: @unchecked Sendable {
         poller = nil
         var address = HAL.address(kAudioHardwarePropertyProcessObjectList)
         AudioObjectRemovePropertyListenerBlock(HAL.system, &address, queue, listener)
-        address = HAL.address(kAudioProcessPropertyIsRunningOutput)
-        for id in observedIDs { AudioObjectRemovePropertyListenerBlock(id, &address, queue, listener) }
+        for (selector, ids) in observedIDs {
+            address = HAL.address(selector)
+            for id in ids { AudioObjectRemovePropertyListenerBlock(id, &address, queue, listener) }
+        }
         applications.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
 

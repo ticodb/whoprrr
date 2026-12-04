@@ -616,7 +616,8 @@ struct WhopperApp: App {
     init() {
         if AppInfo.isQA {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            let directory = support.appendingPathComponent("Whopper Beta QA", isDirectory: true)
+            let profile = Bundle.main.bundleIdentifier == "gg.tico.whopper.qa.call" ? "Whopper Call QA" : "Whopper Beta QA"
+            let directory = support.appendingPathComponent(profile, isDirectory: true)
             setenv("WHOPPER_DATA_DIR", directory.path, 0)
         }
     }

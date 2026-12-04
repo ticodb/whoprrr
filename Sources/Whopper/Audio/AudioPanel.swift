@@ -173,6 +173,9 @@ struct AudioPanel: View {
         case .running(let d, let muted):
             Text(muted ? "Equalizing \(d)" : "Waiting for the first sound to confirm audio capture on \(d)…")
                 .font(Brand.caption).foregroundStyle(muted ? .green : .orange)
+        case .handsFree:
+            Text("Equalizer pauses while Bluetooth is in call mode.")
+                .font(Brand.caption).foregroundStyle(.orange)
         case .unavailable(let why): Text(why).font(Brand.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         case .failed(let why):
             Text(why).font(Brand.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)

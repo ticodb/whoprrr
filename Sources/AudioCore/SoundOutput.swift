@@ -44,6 +44,7 @@ final class SoundLoopback: EQRouting {
     private(set) var aggregateID: AudioObjectID = 0
     private(set) var streams: [WhoprrrTapStream] = []
     private(set) var inputBufferCount: UInt32 = 0
+    let hardwareInputStreams: Int
     let appIDs: [String] = []
     let failedApps: Set<String> = []
     let kind = "Whoprrr Sound"
@@ -72,6 +73,7 @@ final class SoundLoopback: EQRouting {
             AudioHardwareDestroyAggregateDevice(id)
             throw TapChain.BuildError.mixLayout
         }
+        hardwareInputStreams = HAL.inputStreamCount(output.objectID)
         streams = [WhoprrrTapStream(firstBuffer: UInt32(physicalInputs.count), planar: false, gain: 1)]
         inputBufferCount = UInt32(physicalInputs.count + 1)
         aggregateID = id
@@ -91,11 +93,12 @@ final class SoundLoopback: EQRouting {
 /// Owns one explicitly started Sound session. All lifecycle calls run on the EQ control queue.
 final class SoundSession {
     enum Problem: LocalizedError {
-        case missingDriver, missingOutput, gainTable(OSStatus), volumeControl, watchdog, changedOutput, switchFailed, stoppedRendering
+        case missingDriver, missingOutput, handsFreeOutput, gainTable(OSStatus), volumeControl, watchdog, changedOutput, switchFailed, stoppedRendering
 
         var errorDescription: String? {
             switch self {
             case .missingDriver: "Whoprrr Sound isn’t available. Install the driver and try again."
+            case .handsFreeOutput: "Your Bluetooth device is in call mode. Audio plays directly until stereo returns."
             case .missingOutput: "Choose a physical stereo output before starting Whoprrr Sound."
             case .gainTable(let status): "Could not set the app levels in Whoprrr Sound (OSStatus \(status))."
             case .volumeControl: "Could not connect Whoprrr Sound to this output’s macOS volume controls."
@@ -160,6 +163,7 @@ final class SoundSession {
                                      rack: PluginRack, fadeIn: Bool = false) throws -> TapChain {
         let rate = HAL.get(output.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 0
         guard rate.isFinite, rate > 0 else { throw Problem.missingOutput }
+        guard !output.isHandsFree(at: rate) else { throw Problem.handsFreeOutput }
         let routing = try SoundLoopback(sound: sound, output: output)
         let trace = MixerTrace(device: output.name, rate: rate, mix: MixSettings())
         let renderer = try TapChain(deviceUID: output.uid, sampleRate: rate, muted: true, renders: true,

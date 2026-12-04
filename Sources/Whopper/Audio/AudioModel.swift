@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import AudioCore
+import UserNotifications
 import WhopperKit
 
 @MainActor
@@ -34,6 +35,7 @@ final class AudioModel: ObservableObject {
     @Published private(set) var soundDriver = AudioModel.readSoundDriver()
     @Published private(set) var soundDriverMessage: String?
     private var soundRequested = false
+    @Published private(set) var callBypassApps: [String] = []
     @Published private(set) var mixApps: [MixApp] = []
     @Published private(set) var mixFailures: Set<String> = []
     @Published private(set) var defaultOutputUID: String?
@@ -93,6 +95,14 @@ final class AudioModel: ObservableObject {
             }
         }
         eqEngine.onMixApps = { [weak self] apps in Task { @MainActor in self?.updateMixApps(apps) } }
+        eqEngine.onCallBypass = { [weak self] apps in
+            Task { @MainActor in
+                if let self, self.callBypassApps != apps { self.callBypassApps = apps }
+            }
+        }
+        eqEngine.onBluetoothMicUse = { [weak self] use in
+            Task { @MainActor in await self?.notifyBluetoothMicUse(use) }
+        }
         eqEngine.onMixFailures = { [weak self] ids in
             Task { @MainActor in if let self, self.audioActive { self.mixFailures = ids } }
         }
@@ -140,7 +150,7 @@ final class AudioModel: ObservableObject {
     func setActive(audio: Bool, mic: Bool) {
         guard audio != audioActive || mic != micActive else { return }
         audioActive = audio
-        if !audio { mixApps = []; mixFailures = [] }
+        if !audio { mixApps = []; mixFailures = []; callBypassApps = [] }
         let startsMic = mic && !micActive && settings.mic.enabled
         micActive = mic
         if startsMic { readMicPermission() }
@@ -158,6 +168,7 @@ final class AudioModel: ObservableObject {
         testingEQ = false
         testingMic = false
         pinner.stop()
+        eqEngine.watchBluetoothMic(false)
         cancelObserve?()
         cancelObserve = nil
     }
@@ -197,9 +208,12 @@ final class AudioModel: ObservableObject {
         let mic = permission == .microphone ? micEngine : nil
         await withCheckedContinuation { continuation in
             engineControl.async {
-                engine?.stop()
-                mic?.stop()
-                continuation.resume()
+                if let engine {
+                    engine.stop { continuation.resume() }
+                } else {
+                    mic?.stop()
+                    continuation.resume()
+                }
             }
         }
     }
@@ -282,6 +296,7 @@ final class AudioModel: ObservableObject {
 
     private func applySettings() {
         updatePin()
+        eqEngine.watchBluetoothMic(!trialPaused && (audioActive || micActive))
         if audioActive { keepAlive.apply(settings.keepAlive) } else { keepAlive.stop() }
         if testingEQ {
             var test = settings.eq
@@ -304,9 +319,7 @@ final class AudioModel: ObservableObject {
         } else { stopMic() }
     }
 
-    // The engines' stop() waits for their CoreAudio queue. Never wait on the main thread: a stuck CoreAudio call there
-    // would freeze the whole app. Stop only on a real change, and off the main thread.
-    // One serial queue keeps every apply and stop in the order they were asked for.
+    // Keep the engines' apply and stop requests in order away from the main thread.
     private var eqRunning = true
     private var micRunning = true
     private let engineControl = DispatchQueue(label: "gg.tico.whopper.audio.control", qos: .userInitiated)
@@ -442,14 +455,14 @@ final class AudioModel: ObservableObject {
     private static func readMicDriverUpdate() -> Bool {
         guard WhopperMic.isInstalled else { return false }
         let installed = URL(fileURLWithPath: WhopperMic.driverPath, isDirectory: true)
-        return (DriverInstaller.version(at: installed) ?? 0) < 2
+        return (DriverInstaller.version(at: installed) ?? 0) < 3
     }
 
     func startSound() {
         guard AppInfo.soundEnabled, canStartSound, !soundRequested else { return }
         let otherWhoprrr = NSWorkspace.shared.runningApplications.contains { app in
             app.processIdentifier != ProcessInfo.processInfo.processIdentifier && !app.isTerminated
-                && ["gg.tico.whopper", "gg.tico.whopper.qa.beta"].contains(app.bundleIdentifier ?? "")
+                && (app.bundleIdentifier == "gg.tico.whopper" || app.bundleIdentifier?.hasPrefix("gg.tico.whopper.qa.") == true)
         }
         guard !otherWhoprrr else {
             soundState = .failed("Close the other copy of Whoprrr, then try again. Both copies can compete for the same output.")
@@ -505,6 +518,33 @@ final class AudioModel: ObservableObject {
             }
         }
         pinner.start(policy: policy)
+    }
+
+    private func notifyBluetoothMicUse(_ use: BluetoothMicUse) async {
+        guard !trialPaused, audioActive || micActive else { return }
+        let center = UNUserNotificationCenter.current()
+        let status = await center.notificationSettings().authorizationStatus
+        do {
+            if status == .notDetermined {
+                guard try await center.requestAuthorization(options: [.alert]) else { return }
+            }
+            guard status != .denied, !trialPaused, audioActive || micActive else { return }
+
+            let alternatives = devices.filter { $0.uid != use.speakerUID && $0.hasInput }
+            let choice: String
+            if case .set(let uid) = InputPinLogic.decide(policy: settings.inputPin, devices: alternatives, currentUID: nil),
+               let preferred = alternatives.first(where: { $0.uid == uid }) {
+                choice = "Choose \(preferred.name) as the microphone"
+            } else {
+                choice = "Choose a different microphone"
+            }
+            let content = UNMutableNotificationContent()
+            content.title = "\(use.appName) is using the speaker’s microphone"
+            content.body = "That switches \(use.speakerName) to call quality. \(choice) in \(use.appName)’s settings."
+            try await center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        } catch {
+            // macOS can suppress app notifications. Audio routing is independent of delivery.
+        }
     }
 
     private func mergePluginStatus(_ st: [UUID: PluginStatus]) {

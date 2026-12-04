@@ -24,6 +24,11 @@ if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then
   BUNDLE_ID=gg.tico.whopper.qa.beta
   LABEL="1.0 beta QA"
   QA=true
+  if [[ "${WHOPRRR_CALL_QA:-0}" == 1 ]]; then
+    APP_NAME="Whoprrr Call QA"
+    BUNDLE_ID=gg.tico.whopper.qa.call
+    LABEL="Call QA"
+  fi
 fi
 if [[ "${WHOPRRR_EQ_ONLY:-0}" == 1 ]]; then MIXER=false; SOUND=false; fi
 BUILD="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"

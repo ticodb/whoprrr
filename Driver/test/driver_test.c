@@ -276,6 +276,30 @@ int main(int argc, char** argv) {
     get(dev, kAudioDevicePropertyAvailableNominalSampleRates, kAudioObjectPropertyScopeGlobal, 0, NULL, rates, sizeof rates, &n);
     CHECK(n / sizeof(AudioValueRange) == 4 && rates[1].mMinimum == 48000.0, "offers 44.1/48/88.2/96 kHz");
 
+    if (!sound) {
+        AudioObjectID source = kAudioObjectUnknown;
+        const AudioObjectPropertyScope inputScope = kAudioObjectPropertyScopeInput;
+        st = get(dev, kAudioObjectPropertyControlList, inputScope, 0, NULL, &source, sizeof source, &n);
+        CHECK(st == noErr && n == sizeof source && source != kAudioObjectUnknown, "mic publishes one input control");
+        st = get(dev, kAudioObjectPropertyControlList, kAudioObjectPropertyScopeOutput, 0, NULL, &v, sizeof v, &n);
+        CHECK(st == noErr && n == 0, "mic input control is absent from output scope");
+        AudioClassID cls = 0;
+        st = get(source, kAudioObjectPropertyClass, kAudioObjectPropertyScopeGlobal, 0, NULL, &cls, sizeof cls, NULL);
+        CHECK(st == noErr && cls == kAudioDataSourceControlClassID, "control is a HAL data source");
+        UInt32 current = 0, available = 0;
+        st = get(source, kAudioSelectorControlPropertyCurrentItem, kAudioObjectPropertyScopeGlobal,
+                 0, NULL, &current, sizeof current, NULL);
+        CHECK(st == noErr && current != 0, "mic reports its current source");
+        st = get(source, kAudioSelectorControlPropertyAvailableItems, kAudioObjectPropertyScopeGlobal,
+                 0, NULL, &available, sizeof available, &n);
+        CHECK(st == noErr && n == sizeof available && available == current, "mic reports one available source");
+        CFStringRef name = NULL;
+        st = get(source, kAudioSelectorControlPropertyItemName, kAudioObjectPropertyScopeGlobal,
+                 sizeof current, &current, &name, sizeof name, NULL);
+        CHECK(st == noErr && name && cfEq(name, "Whoprrr Mic"), "HAL can translate the input data source name");
+        if (name) CFRelease(name);
+    }
+
     // Unknown property is refused, not crashed on.
     st = get(dev, 'nope', kAudioObjectPropertyScopeGlobal, 0, NULL, &v, sizeof v, NULL);
     CHECK(st == kAudioHardwareUnknownPropertyError, "unknown property is an error");
