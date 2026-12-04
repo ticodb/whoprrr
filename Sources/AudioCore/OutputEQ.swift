@@ -565,8 +565,11 @@ public final class OutputEQEngine: @unchecked Sendable {
             return
         }
         handsFreeDevice = nil
-        var plan = s.permissionVerified ? livePlan : MixTapPlan(apps: [])
-        if let c = chain, let previous = attemptedRoute, s.permissionVerified, previous.verified,
+        // While a call is active, use the shared stream for apps that need no separate level.
+        // Transient process objects during the IO restart then leave the call route alone.
+        let callActive = !callBypass.processIDs.isEmpty
+        var plan = s.permissionVerified ? (callActive ? adjusted : livePlan) : MixTapPlan(apps: [])
+        if !callActive, let c = chain, let previous = attemptedRoute, s.permissionVerified, previous.verified,
            c.muted, c.renderedAt != 0, !c.suspended, !c.layoutFailed, !c.appIDs.isEmpty, fallback == nil,
            previous.uid == dev.uid, previous.deviceID == dev.objectID, previous.rate == rate {
             plan = plan.preservingTaps(from: previous.plan, mix: mix)
