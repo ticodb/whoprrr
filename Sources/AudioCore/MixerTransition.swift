@@ -7,6 +7,7 @@ struct MixerRoute: Equatable {
     let verified: Bool
     let scopedOnly: Bool
     let plan: MixTapPlan
+    var bypassedProcesses: [UInt32] = []
 
     func rebuildReason(after previous: Self?, restart: Bool, retry: Bool, layoutFailed: Bool) -> String? {
         if restart { return "capture restart" }
@@ -15,6 +16,7 @@ struct MixerRoute: Equatable {
         if rate != previous.rate { return "sample rate changed" }
         if verified != previous.verified { return "capture permission verified" }
         if scopedOnly != previous.scopedOnly { return "output tap scope changed" }
+        if bypassedProcesses != previous.bypassedProcesses { return "call routes changed" }
         if plan != previous.plan { return "audio processes changed" }
         if layoutFailed { return "IO layout failed" }
         if retry { return "retry mixer routing" }

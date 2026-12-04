@@ -57,6 +57,11 @@ struct MixerSection: View {
         } else if !captureIsActive {
             message("Capture is unavailable. Apps may play at their macOS levels. Your mixer settings are kept.")
         }
+        if let app = model.callBypassApps.first {
+            message(model.callBypassApps.count == 1
+                    ? "Whoprrr skips audio from \(app) while it uses the mic."
+                    : "Whoprrr skips audio from apps using the mic.")
+        }
         let channels = rows
         let running = channels.filter { $0.app != nil }
         let offline = channels.filter { $0.app == nil }

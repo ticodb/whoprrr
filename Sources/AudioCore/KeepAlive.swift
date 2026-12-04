@@ -116,6 +116,7 @@ final class ToneStream {
         }
         guard st == noErr, let pid else { throw KeepAliveError.coreAudio(st, "create IOProc") }
         procID = pid
+        try HAL.disableHardwareInputs(on: deviceID, procID: pid, count: HAL.inputStreamCount(deviceID))
         let ss = AudioDeviceStart(deviceID, pid)
         if ss != noErr { AudioDeviceDestroyIOProcID(deviceID, pid); procID = nil; throw KeepAliveError.coreAudio(ss, "start device") }
     }
@@ -144,6 +145,8 @@ public final class KeepAliveEngine: @unchecked Sendable {
     private var settings: [String: KeepAliveSettings] = [:]
     private var streams: [String: ToneStream] = [:]
     private var applied: [String: KeepAliveSettings] = [:]
+    private var rateDevices = Set<AudioObjectID>()
+    private lazy var rateListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.reconcile() }
     private var errors: [String: String] = [:]
     private var cancel: (@Sendable () -> Void)?
     private let work = DispatchQueue(label: "gg.tico.whopper.keepalive")
@@ -161,25 +164,44 @@ public final class KeepAliveEngine: @unchecked Sendable {
     }
 
     public func stop() {
-        lock.lock(); cancel?(); cancel = nil; let all = streams; streams = [:]; applied = [:]; lock.unlock()
-        all.values.forEach { $0.stop() }
+        lock.lock(); cancel?(); cancel = nil; settings = [:]; lock.unlock()
+        work.sync { reconcile() }
     }
 
-    public func reconcile() {
+    private func observeRates(on devices: Set<AudioObjectID>) {
+        var address = HAL.address(kAudioDevicePropertyNominalSampleRate)
+        for id in rateDevices.subtracting(devices) {
+            AudioObjectRemovePropertyListenerBlock(id, &address, work, rateListener)
+        }
+        rateDevices.formIntersection(devices)
+        for id in devices.subtracting(rateDevices) {
+            if AudioObjectAddPropertyListenerBlock(id, &address, work, rateListener) == noErr { rateDevices.insert(id) }
+        }
+    }
+
+    private func reconcile() {
         lock.lock(); let wanted = settings.filter { $0.value.enabled }; lock.unlock()
         let live = Dictionary(uniqueKeysWithValues: system.devices().filter(\.hasOutput).map { ($0.uid, $0) })
+        let bluetooth = live.values.filter { $0.transport == .bluetooth && wanted[$0.uid] != nil }
+        observeRates(on: Set(bluetooth.map(\.objectID)))
+        let handsFree = Set(bluetooth.filter {
+            let rate = HAL.get($0.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 0
+            return $0.isHandsFree(at: rate)
+        }.map(\.uid))
 
         // Stop streams that are no longer wanted, whose device vanished, or whose settings changed.
         lock.lock()
-        let stale = streams.filter { uid, _ in wanted[uid] == nil || live[uid] == nil || applied[uid] != wanted[uid] }
+        let stale = streams.filter { uid, stream in
+            wanted[uid] == nil || live[uid]?.objectID != stream.deviceID || applied[uid] != wanted[uid] || handsFree.contains(uid)
+        }
         for uid in stale.keys { streams[uid] = nil; applied[uid] = nil }
         lock.unlock()
         stale.values.forEach { $0.stop() }
 
         for (uid, s) in wanted {
             lock.lock(); let running = streams[uid] != nil; lock.unlock()
-            guard !running, let dev = live[uid] else {
-                if live[uid] == nil { lock.lock(); errors[uid] = nil; lock.unlock() }
+            guard !running, !handsFree.contains(uid), let dev = live[uid] else {
+                if live[uid] == nil || handsFree.contains(uid) { lock.lock(); errors[uid] = nil; lock.unlock() }
                 continue
             }
             let stream = ToneStream(uid: uid, deviceID: dev.objectID, settings: s)

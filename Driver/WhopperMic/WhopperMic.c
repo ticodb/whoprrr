@@ -37,6 +37,10 @@ enum {
     kObjectID_Device       = 2,
     kObjectID_Stream_Input = 3,
     kObjectID_Stream_Output = 4,
+#ifndef WHOPRRR_SOUND
+    kObjectID_InputSource = 5,
+    kProcessedMicSource = 1,
+#endif
 };
 
 #define kChannels      2
@@ -320,6 +324,16 @@ static Boolean HasProp(AudioObjectID obj, const AudioObjectPropertyAddress* a) {
         return ReadSoundVolume().mute >= 0 && (HasCommon(a) || a->mSelector == kAudioControlPropertyScope ||
             a->mSelector == kAudioControlPropertyElement || a->mSelector == kAudioBooleanControlPropertyValue);
 #endif
+#ifndef WHOPRRR_SOUND
+    case kObjectID_InputSource:
+        if (HasCommon(a)) return true;
+        switch (a->mSelector) {
+            case kAudioControlPropertyScope: case kAudioControlPropertyElement:
+            case kAudioSelectorControlPropertyCurrentItem: case kAudioSelectorControlPropertyAvailableItems:
+            case kAudioSelectorControlPropertyItemName: return true;
+        }
+        return false;
+#endif
     case kObjectID_Stream_Input: case kObjectID_Stream_Output:
         if (HasCommon(a)) return true;
         switch (a->mSelector) {
@@ -404,8 +418,20 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         PUT(CFPropertyListRef, value, 1);
     }
 #endif
+#ifndef WHOPRRR_SOUND
+    case kAudioControlPropertyScope: PUT(AudioObjectPropertyScope, kAudioObjectPropertyScopeInput, 1);
+    case kAudioControlPropertyElement: PUT(AudioObjectPropertyElement, kAudioObjectPropertyElementMain, 1);
+    case kAudioSelectorControlPropertyCurrentItem:
+    case kAudioSelectorControlPropertyAvailableItems: PUT(UInt32, kProcessedMicSource, 1);
+    case kAudioSelectorControlPropertyItemName:
+        if (wantData && (qualSize != sizeof(UInt32) || qual == NULL)) return kAudioHardwareBadPropertySizeError;
+        if (wantData && *(const UInt32*)qual != kProcessedMicSource) return kAudioHardwareIllegalOperationError;
+        PUT_CF(kWhopperDeviceName);
+#endif
     case kAudioObjectPropertyBaseClass:
-#ifdef WHOPRRR_SOUND
+#ifndef WHOPRRR_SOUND
+        if (obj == kObjectID_InputSource) PUT(AudioClassID, kAudioSelectorControlClassID, 1);
+#else
         if (obj == kObjectID_Volume) PUT(AudioClassID, kAudioLevelControlClassID, 1);
         if (obj == kObjectID_Mute) PUT(AudioClassID, kAudioBooleanControlClassID, 1);
 #endif
@@ -413,7 +439,9 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         if (obj == kObjectID_Device) PUT(AudioClassID, kAudioObjectClassID, 1);
         PUT(AudioClassID, kAudioObjectClassID, 1);
     case kAudioObjectPropertyClass:
-#ifdef WHOPRRR_SOUND
+#ifndef WHOPRRR_SOUND
+        if (obj == kObjectID_InputSource) PUT(AudioClassID, kAudioDataSourceControlClassID, 1);
+#else
         if (obj == kObjectID_Volume) PUT(AudioClassID, kAudioVolumeControlClassID, 1);
         if (obj == kObjectID_Mute) PUT(AudioClassID, kAudioMuteControlClassID, 1);
 #endif
@@ -434,7 +462,12 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         if (obj == kObjectID_Device) {
             AudioObjectID ids[4];
             UInt32 count = 0;
-            if (a->mScope != kAudioObjectPropertyScopeOutput) ids[count++] = kObjectID_Stream_Input;
+            if (a->mScope != kAudioObjectPropertyScopeOutput) {
+                ids[count++] = kObjectID_Stream_Input;
+#ifndef WHOPRRR_SOUND
+                ids[count++] = kObjectID_InputSource;
+#endif
+            }
             if (a->mScope != kAudioObjectPropertyScopeInput) {
                 ids[count++] = kObjectID_Stream_Output;
 #ifdef WHOPRRR_SOUND
@@ -476,7 +509,12 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         AudioObjectID ids[] = { kObjectID_Stream_Input, kObjectID_Stream_Output }; PUT_IDS(ids, 2);
     }
     case kAudioObjectPropertyControlList:
-#ifdef WHOPRRR_SOUND
+#ifndef WHOPRRR_SOUND
+        if (a->mScope != kAudioObjectPropertyScopeOutput) {
+            AudioObjectID ids[] = { kObjectID_InputSource };
+            PUT_IDS(ids, 1);
+        }
+#else
         if (a->mScope != kAudioObjectPropertyScopeInput) {
             AudioObjectID ids[2];
             UInt32 count = 0;

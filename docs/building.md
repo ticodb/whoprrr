@@ -43,3 +43,15 @@ See [architecture.md](architecture.md).
 ## Names
 
 The package, module and bundle identifiers keep the project's original working name (`Whopper`, bundle id `gg.tico.whopper`) so that grants and data survive renames of the product. The product name is *Whoprrr*.
+
+### Voice-processing hardware probe
+
+Build the opt-in probe with `clang -Wall -Wextra Driver/test/vpio_probe.c -o "$PROBE" -framework AudioToolbox -framework CoreAudio -framework CoreFoundation`, where `PROBE` is an executable path in your scratch directory. Run it from a process with microphone permission:
+
+```sh
+WHOPRRR_HAL_TESTS=1 "$PROBE" 3 BuiltInMicrophoneDevice BuiltInSpeakerDevice
+WHOPRRR_HAL_TESTS=1 "$PROBE" 3 "Whoprrr Mic" BuiltInSpeakerDevice
+WHOPRRR_HAL_TESTS=1 "$PROBE" 3 "Whoprrr Mic" "Xiaomi SO New"
+```
+
+Replace a device name with its exact name or UID for other hardware. The probe checks input and output callbacks and reports the active devices and time to the first input buffer. It discards microphone samples and plays silence by default. Add `--tone` for a 440 Hz tone at −40 dBFS. Core Audio's `auvp` log shows setup errors and any fallback during initialization.

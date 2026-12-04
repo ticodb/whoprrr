@@ -38,6 +38,7 @@ struct MixProcess {
     let bundleID: String?
     let ancestors: [Int32]
     let isPlaying: Bool
+    var isRecording: Bool = false
     var name: String? = nil
     var bundleURL: URL? = nil
 
@@ -124,9 +125,12 @@ struct MixTapPlan: Equatable {
         return MixTapPlan(apps: apps.filter { existing.contains($0.id) || mix.apps[$0.id] != nil })
     }
 
-    init(mix: MixSettings, live: [MixApp]) {
-        apps = live.filter { ($0.hasPlayedAudio || mix.apps[$0.id] != nil) && !$0.processIDs.isEmpty }
-            .map { App(id: $0.id, processes: $0.processIDs.sorted()) }
+    init(mix: MixSettings, live: [MixApp], bypassing excluded: Set<UInt32> = []) {
+        apps = live.filter { $0.hasPlayedAudio || mix.apps[$0.id] != nil }
+            .compactMap { app in
+                let processes = app.processIDs.filter { !excluded.contains($0) }.sorted()
+                return processes.isEmpty ? nil : App(id: app.id, processes: processes)
+            }
             .sorted { $0.id < $1.id }
     }
 
@@ -145,14 +149,36 @@ struct MixTapPlan: Equatable {
     }
 }
 
+struct CallBypass: Equatable {
+    let processIDs: [AudioObjectID]
+    let names: [String]
+}
+
+/// HAL reports duplex audio, which is a proxy for calls. Hold the decision through brief IO restarts.
+struct CallActivity {
+    private var lastDuplexAt: [AudioObjectID: DispatchTime] = [:]
+
+    mutating func update(_ processes: [MixProcess], now: DispatchTime) -> Set<AudioObjectID> {
+        let current = Set(processes.map(\.objectID))
+        lastDuplexAt = lastDuplexAt.filter { current.contains($0.key) && now < $0.value + .seconds(2) }
+        for process in processes where process.isPlaying && process.isRecording {
+            lastDuplexAt[process.objectID] = now
+        }
+        return Set(lastDuplexAt.keys)
+    }
+}
+
 /// Owns the HAL listeners on the engine's work queue. No tap or device is opened here.
 final class MixProcessMonitor: @unchecked Sendable {
     private let queue: DispatchQueue
-    private let changed: ([MixApp]) -> Void
-    private var observedIDs = Set<AudioObjectID>()
+    private let changed: ([MixApp], CallBypass) -> Void
+    private var observedIDs: [AudioObjectPropertySelector: Set<AudioObjectID>] = [:]
+    private static let activitySelectors = [kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyIsRunningOutput]
     private var applications: [NSObjectProtocol] = []
     private var last: [MixApp]?
     private var playback = MixPlaybackHistory()
+    private var calls = CallActivity()
+    private var lastBypass: CallBypass?
     private var listening = true
     private var poller: DispatchSourceTimer?
     private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
@@ -166,7 +192,7 @@ final class MixProcessMonitor: @unchecked Sendable {
         return unsafeBitCast(symbol, to: ResponsiblePID.self)
     }()
 
-    init(queue: DispatchQueue, changed: @escaping ([MixApp]) -> Void) {
+    init(queue: DispatchQueue, changed: @escaping ([MixApp], CallBypass) -> Void) {
         self.queue = queue
         self.changed = changed
         var address = HAL.address(kAudioHardwarePropertyProcessObjectList)
@@ -186,11 +212,14 @@ final class MixProcessMonitor: @unchecked Sendable {
 
     func refresh() {
         guard listening, let ids = Self.readProcessIDs() else { return }
-        var address = HAL.address(kAudioProcessPropertyIsRunningOutput)
-        for id in observedIDs.subtracting(ids) { AudioObjectRemovePropertyListenerBlock(id, &address, queue, listener) }
-        observedIDs.formIntersection(ids)
-        for id in ids.subtracting(observedIDs) {
-            if AudioObjectAddPropertyListenerBlock(id, &address, queue, listener) == noErr { observedIDs.insert(id) }
+        for selector in Self.activitySelectors {
+            var address = HAL.address(selector)
+            var observed = observedIDs[selector] ?? []
+            observed.formIntersection(ids)
+            for id in ids.subtracting(observed) {
+                if AudioObjectAddPropertyListenerBlock(id, &address, queue, listener) == noErr { observed.insert(id) }
+            }
+            observedIDs[selector] = observed
         }
 
         let apps = NSWorkspace.shared.runningApplications.compactMap { app -> MixRunningApp? in
@@ -202,12 +231,24 @@ final class MixProcessMonitor: @unchecked Sendable {
             let bundleID = HAL.string(id, kAudioProcessPropertyBundleID)
             let playing = HAL.get(id, kAudioProcessPropertyIsRunningOutput, UInt32(0)) == 1
             let parents = ancestors(of: pid)
+            guard !parents.contains(getpid()) else { return nil }
+            let recording = HAL.get(id, kAudioProcessPropertyIsRunningInput, UInt32(0)) == 1
             let app = NSRunningApplication(processIdentifier: pid)
             return MixProcess(objectID: id, pid: pid, bundleID: bundleID ?? app?.bundleIdentifier,
-                              ancestors: parents, isPlaying: playing, name: app?.localizedName, bundleURL: app?.bundleURL)
+                              ancestors: parents, isPlaying: playing, isRecording: recording, name: app?.localizedName, bundleURL: app?.bundleURL)
         }
         let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: getpid()))
-        if current != last { last = current; changed(current) }
+        let duplex = calls.update(processes, now: .now())
+        let names = Set(processes.filter { duplex.contains($0.objectID) }.map { process in
+            guard let bundleID = process.bundleID, !bundleID.isEmpty else { return process.name ?? "An app" }
+            return current.first { $0.processIDs.contains(process.objectID) }?.name ?? process.name ?? bundleID
+        })
+        let bypass = CallBypass(processIDs: duplex.sorted(), names: names.sorted())
+        if current != last || bypass != lastBypass {
+            last = current
+            lastBypass = bypass
+            changed(current, bypass)
+        }
     }
 
     func stop() {
@@ -217,8 +258,10 @@ final class MixProcessMonitor: @unchecked Sendable {
         poller = nil
         var address = HAL.address(kAudioHardwarePropertyProcessObjectList)
         AudioObjectRemovePropertyListenerBlock(HAL.system, &address, queue, listener)
-        address = HAL.address(kAudioProcessPropertyIsRunningOutput)
-        for id in observedIDs { AudioObjectRemovePropertyListenerBlock(id, &address, queue, listener) }
+        for (selector, ids) in observedIDs {
+            address = HAL.address(selector)
+            for id in ids { AudioObjectRemovePropertyListenerBlock(id, &address, queue, listener) }
+        }
         applications.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
     }
 

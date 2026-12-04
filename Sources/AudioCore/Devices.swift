@@ -29,6 +29,10 @@ public struct AudioDeviceInfo: Equatable, Identifiable, Sendable {
     public let outputChannels: Int
     public var hasInput: Bool { inputChannels > 0 }
     public var hasOutput: Bool { outputChannels > 0 }
+
+    func isHandsFree(at rate: Double) -> Bool {
+        transport == .bluetooth && rate > 0 && rate < 44_100
+    }
     /// Our own aggregate/virtual helpers must never be offered as real devices.
     public var isWhopperInternal: Bool { uid.hasPrefix("gg.tico.whopper.") }
 

@@ -92,6 +92,10 @@ final class MuteHold {
             if !signalled { signalled = true; firstCycle.signal() }
         }
         guard status == noErr, let procID else { throw TapChain.BuildError.start(status) }
+        let physicalInputStreams = HAL.device(uid: deviceUID).map {
+            HAL.inputStreamCount($0.objectID)
+        } ?? 0
+        try HAL.disableHardwareInputs(on: aggregateID, procID: procID, count: physicalInputStreams)
         status = AudioDeviceStart(aggregateID, procID)
         guard status == noErr else { throw TapChain.BuildError.start(status) }
         confirmed = firstCycle.wait(timeout: .now() + timeout) == .success
@@ -114,6 +118,7 @@ protocol EQRouting: AnyObject {
     var failedApps: Set<String> { get }
     var streams: [WhoprrrTapStream] { get }
     var inputBufferCount: UInt32 { get }
+    var hardwareInputStreams: Int { get }
     var kind: String { get }
     func close(reason: String, trace: MixerTrace, gapStart: UInt64?)
 }
@@ -125,6 +130,7 @@ final class TapRouting: EQRouting {
     private(set) var failedApps: Set<String> = []
     private(set) var streams: [WhoprrrTapStream] = []
     private(set) var inputBufferCount: UInt32 = 0
+    private(set) var hardwareInputStreams = 0
     private(set) var kind = "this output only"
     private let trace: MixerTrace
     private let gapStart: UInt64?
@@ -132,7 +138,7 @@ final class TapRouting: EQRouting {
 
     @available(macOS 14.2, *)
     init(deviceUID: String, muted: Bool, plan: MixTapPlan, mix: MixSettings,
-         trace: MixerTrace, reason: String, gapStart: UInt64?) throws {
+         trace: MixerTrace, reason: String, gapStart: UInt64?, bypassedProcesses: [AudioObjectID] = []) throws {
         self.trace = trace
         self.gapStart = gapStart
         let behavior: CATapMuteBehavior = muted ? .mutedWhenTapped : .unmuted
@@ -140,7 +146,7 @@ final class TapRouting: EQRouting {
         // tap stays out of the shared stream unless the shared gain is safe for it.
         let own = Self.ownProcess()
         func makeTaps(scoped: Bool) throws -> (ProcessTap, [(ProcessTap, Bool)], [String], Set<String>) {
-            let resolved = plan.resolve(own: own) { app -> (ProcessTap, Bool)? in
+            let resolved = plan.resolve(own: own + bypassedProcesses) { app -> (ProcessTap, Bool)? in
                 let description = scoped
                     ? CATapDescription(processes: app.processes, deviceUID: deviceUID, stream: 0)
                     : CATapDescription(stereoMixdownOfProcesses: app.processes)
@@ -190,6 +196,7 @@ final class TapRouting: EQRouting {
             guard let planar = global.planar, HAL.aggregateTapUIDs(id) == uids,
                   let physical = HAL.device(uid: deviceUID),
                   let aggregateBuffers = HAL.inputBufferChannels(id) else { throw TapChain.BuildError.mixLayout }
+            hardwareInputStreams = HAL.inputStreamCount(physical.objectID)
             let gains = [Float(1)] + appIDs.map { mix.apps[$0]?.gain ?? 1 }
             var expected = HAL.inputBufferChannels(physical.objectID) ?? []
             // Tap buffers follow hardware inputs in tap-list order. Check here and again in the IO callback.
@@ -228,6 +235,32 @@ final class TapRouting: EQRouting {
 }
 
 extension HAL {
+    static func inputStreamCount(_ id: AudioObjectID) -> Int {
+        objectIDs(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput).count
+    }
+
+    static func disableHardwareInputs(on id: AudioObjectID, procID: AudioDeviceIOProcID, count: Int) throws {
+        guard count > 0 else { return }
+        let streams = inputStreamCount(id)
+        guard streams >= count else { throw TapChain.BuildError.mixLayout }
+
+        // Core Audio expects one flag per stream, including the tap or Sound return. The first
+        // flags belong to the physical device, which is the first subdevice in these aggregates.
+        let offset = MemoryLayout<AudioHardwareIOProcStreamUsage>.offset(of: \.mStreamIsOn)!
+        let size = offset + streams * MemoryLayout<UInt32>.stride
+        let data = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<AudioHardwareIOProcStreamUsage>.alignment)
+        defer { data.deallocate() }
+        let usage = data.bindMemory(to: AudioHardwareIOProcStreamUsage.self, capacity: 1)
+        usage.initialize(to: AudioHardwareIOProcStreamUsage(mIOProc: unsafeBitCast(procID, to: UnsafeMutableRawPointer.self),
+                                                            mNumberStreams: UInt32(streams), mStreamIsOn: 0))
+        for index in 0..<streams {
+            data.storeBytes(of: UInt32(index < count ? 0 : 1), toByteOffset: offset + index * MemoryLayout<UInt32>.stride, as: UInt32.self)
+        }
+        var address = address(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput)
+        let status = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(size), data)
+        guard status == noErr else { throw TapChain.BuildError.start(status) }
+    }
+
     static func aggregateTapUIDs(_ id: AudioObjectID) -> [String]? {
         var address = address(kAudioAggregateDevicePropertyTapList)
         var list: Unmanaged<CFArray>?

@@ -34,6 +34,7 @@ final class AudioModel: ObservableObject {
     @Published private(set) var soundDriver = AudioModel.readSoundDriver()
     @Published private(set) var soundDriverMessage: String?
     private var soundRequested = false
+    @Published private(set) var callBypassApps: [String] = []
     @Published private(set) var mixApps: [MixApp] = []
     @Published private(set) var mixFailures: Set<String> = []
     @Published private(set) var defaultOutputUID: String?
@@ -93,6 +94,11 @@ final class AudioModel: ObservableObject {
             }
         }
         eqEngine.onMixApps = { [weak self] apps in Task { @MainActor in self?.updateMixApps(apps) } }
+        eqEngine.onCallBypass = { [weak self] apps in
+            Task { @MainActor in
+                if let self, self.callBypassApps != apps { self.callBypassApps = apps }
+            }
+        }
         eqEngine.onMixFailures = { [weak self] ids in
             Task { @MainActor in if let self, self.audioActive { self.mixFailures = ids } }
         }
@@ -140,7 +146,7 @@ final class AudioModel: ObservableObject {
     func setActive(audio: Bool, mic: Bool) {
         guard audio != audioActive || mic != micActive else { return }
         audioActive = audio
-        if !audio { mixApps = []; mixFailures = [] }
+        if !audio { mixApps = []; mixFailures = []; callBypassApps = [] }
         let startsMic = mic && !micActive && settings.mic.enabled
         micActive = mic
         if startsMic { readMicPermission() }
@@ -442,14 +448,14 @@ final class AudioModel: ObservableObject {
     private static func readMicDriverUpdate() -> Bool {
         guard WhopperMic.isInstalled else { return false }
         let installed = URL(fileURLWithPath: WhopperMic.driverPath, isDirectory: true)
-        return (DriverInstaller.version(at: installed) ?? 0) < 2
+        return (DriverInstaller.version(at: installed) ?? 0) < 3
     }
 
     func startSound() {
         guard AppInfo.soundEnabled, canStartSound, !soundRequested else { return }
         let otherWhoprrr = NSWorkspace.shared.runningApplications.contains { app in
             app.processIdentifier != ProcessInfo.processInfo.processIdentifier && !app.isTerminated
-                && ["gg.tico.whopper", "gg.tico.whopper.qa.beta"].contains(app.bundleIdentifier ?? "")
+                && (app.bundleIdentifier == "gg.tico.whopper" || app.bundleIdentifier?.hasPrefix("gg.tico.whopper.qa.") == true)
         }
         guard !otherWhoprrr else {
             soundState = .failed("Close the other copy of Whoprrr, then try again. Both copies can compete for the same output.")
