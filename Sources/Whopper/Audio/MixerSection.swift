@@ -52,6 +52,10 @@ struct MixerSection: View {
     @ViewBuilder private var content: some View {
         if !model.settings.eq.enabled {
             message("Equalizer is off. Changes here are saved for the next time it runs.")
+        } else if case .handsFree(let muted) = model.eqState {
+            message(muted
+                    ? "Bluetooth is in call mode. Apps you turned down stay muted until stereo returns."
+                    : "Bluetooth is in call mode. Whoprrr couldn’t mute every app you turned down.")
         } else if case .running = model.eqState, !captureIsActive {
             message("Waiting for an audio signal. Saved levels are applied when capture is verified.")
         } else if !captureIsActive {
@@ -59,8 +63,8 @@ struct MixerSection: View {
         }
         if let app = model.callBypassApps.first {
             message(model.callBypassApps.count == 1
-                    ? "Whoprrr skips audio from \(app) while it uses the mic."
-                    : "Whoprrr skips audio from apps using the mic.")
+                    ? "\(app) plays directly while it uses the mic."
+                    : "Apps using the mic play directly.")
         }
         let channels = rows
         let running = channels.filter { $0.app != nil }

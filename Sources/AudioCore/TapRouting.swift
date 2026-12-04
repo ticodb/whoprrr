@@ -25,6 +25,7 @@ struct MixerTrace {
 final class ProcessTap {
     let objectID: AudioObjectID
     let uid: String
+    private let description: CATapDescription
 
     @available(macOS 14.2, *)
     init(_ description: CATapDescription, name: String, behavior: CATapMuteBehavior) throws {
@@ -36,6 +37,24 @@ final class ProcessTap {
         guard status == noErr, id != 0 else { throw TapChain.BuildError.tap(status) }
         objectID = id
         uid = HAL.string(id, kAudioTapPropertyUID) ?? description.uuid.uuidString
+        self.description = description
+    }
+
+    @available(macOS 14.2, *)
+    func setProcesses(_ processes: [AudioObjectID]) -> Bool {
+        let previous = description.processes
+        description.processes = processes
+        var address = HAL.address(kAudioTapPropertyDescription)
+        var value = Unmanaged.passUnretained(description)
+        let status = AudioObjectSetPropertyData(objectID, &address, 0, nil,
+                                                UInt32(MemoryLayout.size(ofValue: value)), &value)
+        if status != noErr { description.processes = previous }
+        return status == noErr
+    }
+
+    @available(macOS 14.2, *)
+    func exclude(_ processes: Set<AudioObjectID>) {
+        _ = setProcesses(Set(description.processes).union(processes).sorted())
     }
 
     var planar: Bool? {
@@ -64,23 +83,37 @@ final class ProcessTap {
 /// keeps nothing, and is not handed out until that proc has run (or the wait gives up).
 final class MuteHold {
     private let tap: ProcessTap
+    private(set) var processes: Set<AudioObjectID>
+    let deviceUID: String
     private var aggregateID = AudioObjectID(0)
     private var procID: AudioDeviceIOProcID?
     /// False when no IO cycle arrived in time, so the mute may not be in force yet.
     private(set) var confirmed = false
 
     @available(macOS 14.2, *)
-    init(processes: [AudioObjectID], deviceUID: String, timeout: DispatchTimeInterval = .milliseconds(500)) throws {
+    init(processes: [AudioObjectID], deviceUID: String, tapOnly: Bool = false,
+         timeout: DispatchTimeInterval = .milliseconds(500)) throws {
+        self.processes = Set(processes)
+        self.deviceUID = deviceUID
         let description = CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
-        tap = try ProcessTap(description, name: "Whoprrr mixer transition", behavior: .muted)
-        let aggregate: [String: Any] = [
+        tap = try ProcessTap(description, name: tapOnly ? "Whoprrr hands-free mute" : "Whoprrr mixer transition", behavior: .muted)
+        do { try start(tapOnly: tapOnly, timeout: timeout) }
+        catch { close(); throw error }
+    }
+
+    private func start(tapOnly: Bool, timeout: DispatchTimeInterval) throws {
+        var aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Whoprrr hold",
             kAudioAggregateDeviceUIDKey: "gg.tico.whopper.eq.hold.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceMainSubDeviceKey: deviceUID,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: deviceUID]],
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tap.uid, kAudioSubTapDriftCompensationKey: true]],
         ]
+        if tapOnly {
+            aggregate[kAudioAggregateDeviceTapAutoStartKey] = true
+        } else {
+            aggregate[kAudioAggregateDeviceMainSubDeviceKey] = deviceUID
+            aggregate[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: deviceUID]]
+        }
         var status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID)
         guard status == noErr, aggregateID != 0 else { throw TapChain.BuildError.aggregate(status) }
         let firstCycle = DispatchSemaphore(value: 0)
@@ -92,23 +125,36 @@ final class MuteHold {
             if !signalled { signalled = true; firstCycle.signal() }
         }
         guard status == noErr, let procID else { throw TapChain.BuildError.start(status) }
-        let physicalInputStreams = HAL.device(uid: deviceUID).map {
-            HAL.inputStreamCount($0.objectID)
-        } ?? 0
-        try HAL.disableHardwareInputs(on: aggregateID, procID: procID, count: physicalInputStreams)
+        if !tapOnly {
+            let physicalInputStreams = HAL.device(uid: deviceUID).map { HAL.inputStreamCount($0.objectID) } ?? 0
+            try HAL.disableHardwareInputs(on: aggregateID, procID: procID, count: physicalInputStreams)
+        }
         status = AudioDeviceStart(aggregateID, procID)
         guard status == noErr else { throw TapChain.BuildError.start(status) }
         confirmed = firstCycle.wait(timeout: .now() + timeout) == .success
     }
 
-    deinit {
+    /// A false result tells the owner to release this hold so the exempt client can play.
+    @available(macOS 14.2, *)
+    func exclude(_ excluded: Set<AudioObjectID>) -> Bool {
+        let remaining = processes.subtracting(excluded)
+        if remaining == processes { return true }
+        guard !remaining.isEmpty, tap.setProcesses(remaining.sorted()) else { return false }
+        processes = remaining
+        return true
+    }
+
+    private func close() {
         // The aggregate goes first; the tap, and with it the mute, is released after this body.
         if let procID {
             AudioDeviceStop(aggregateID, procID)
             AudioDeviceDestroyIOProcID(aggregateID, procID)
+            self.procID = nil
         }
-        if aggregateID != 0 { AudioHardwareDestroyAggregateDevice(aggregateID) }
+        if aggregateID != 0 { AudioHardwareDestroyAggregateDevice(aggregateID); aggregateID = 0 }
     }
+
+    deinit { close() }
 }
 
 /// Owns the private taps and their single aggregate device. All HAL calls belong on the control thread.
@@ -221,6 +267,11 @@ final class TapRouting: EQRouting {
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         _ = AudioObjectGetPropertyData(HAL.system, &address, UInt32(MemoryLayout<pid_t>.size), &pid, &size, &own)
         return own == 0 ? [] : [own]
+    }
+
+    @available(macOS 14.2, *)
+    func excludeFromSharedTap(_ processes: Set<AudioObjectID>) {
+        taps.first?.exclude(processes)
     }
 
     func close(reason: String, trace: MixerTrace, gapStart: UInt64?) {

@@ -154,17 +154,18 @@ struct CallBypass: Equatable {
     let names: [String]
 }
 
-/// HAL reports duplex audio, which is a proxy for calls. Hold the decision through brief IO restarts.
+/// Protect input clients as soon as HAL reports capture, including before voice IO starts output.
+/// Hold the decision through brief IO restarts.
 struct CallActivity {
-    private var lastDuplexAt: [AudioObjectID: DispatchTime] = [:]
+    private var lastInputAt: [AudioObjectID: DispatchTime] = [:]
 
     mutating func update(_ processes: [MixProcess], now: DispatchTime) -> Set<AudioObjectID> {
         let current = Set(processes.map(\.objectID))
-        lastDuplexAt = lastDuplexAt.filter { current.contains($0.key) && now < $0.value + .seconds(2) }
-        for process in processes where process.isPlaying && process.isRecording {
-            lastDuplexAt[process.objectID] = now
+        lastInputAt = lastInputAt.filter { current.contains($0.key) && now < $0.value + .seconds(2) }
+        for process in processes where process.isRecording {
+            lastInputAt[process.objectID] = now
         }
-        return Set(lastDuplexAt.keys)
+        return Set(lastInputAt.keys)
     }
 }
 
@@ -238,12 +239,12 @@ final class MixProcessMonitor: @unchecked Sendable {
                               ancestors: parents, isPlaying: playing, isRecording: recording, name: app?.localizedName, bundleURL: app?.bundleURL)
         }
         let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: getpid()))
-        let duplex = calls.update(processes, now: .now())
-        let names = Set(processes.filter { duplex.contains($0.objectID) }.map { process in
+        let exempt = calls.update(processes, now: .now())
+        let names = Set(processes.filter { exempt.contains($0.objectID) }.map { process in
             guard let bundleID = process.bundleID, !bundleID.isEmpty else { return process.name ?? "An app" }
             return current.first { $0.processIDs.contains(process.objectID) }?.name ?? process.name ?? bundleID
         })
-        let bypass = CallBypass(processIDs: duplex.sorted(), names: names.sorted())
+        let bypass = CallBypass(processIDs: exempt.sorted(), names: names.sorted())
         if current != last || bypass != lastBypass {
             last = current
             lastBypass = bypass

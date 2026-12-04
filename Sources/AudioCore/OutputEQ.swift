@@ -49,6 +49,11 @@ final class TapChain {
     private let limitsSharedAudio: Bool
     private let usesSound: Bool
     var layoutFailed: Bool { whoprrr_mixer_layout_failed(mixer) }
+
+    @available(macOS 14.2, *)
+    func excludeFromSharedTap(_ processes: Set<AudioObjectID>) {
+        (routing as? TapRouting)?.excludeFromSharedTap(processes)
+    }
     private var aggregateID: AudioObjectID { routing.aggregateID }
     private var procID: AudioDeviceIOProcID?
     let processor: EQProcessor
@@ -211,6 +216,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     public enum State: Equatable, Sendable {
         case off
         case running(device: String, muted: Bool)
+        case handsFree(muted: Bool)
         /// Not an error: nothing to do right now (virtual output, no device...).
         case unavailable(String)
         case failed(String)
@@ -235,6 +241,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var liveApps: [MixApp] = []
     private var callBypass = CallBypass(processIDs: [], names: [])
     private var handsFreeDevice: String?
+    private var handsFreeHold: MuteHold?
     private func tapPlan(for mix: MixSettings) -> MixTapPlan {
         MixTapPlan(mix: mix, live: liveApps, bypassing: Set(callBypass.processIDs))
     }
@@ -255,7 +262,6 @@ public final class OutputEQEngine: @unchecked Sendable {
         sound.volumeBridge.synchronize(output: sound.output)
     }
     private var holds: [MuteHold] = []
-    private var heldProcesses: [String: Set<UInt32>] = [:]
     private var rejectedHolds: [String: Set<UInt32>] = [:]
     private var holdWindow: MixerHoldWindow?
     private var holdTimeout: DispatchWorkItem?
@@ -369,12 +375,20 @@ public final class OutputEQEngine: @unchecked Sendable {
             guard let self else { return }
             self.liveApps = apps
             self.onMixApps?(apps)
+            let started = Set(bypass.processIDs).subtracting(self.callBypass.processIDs)
             if self.callBypass != bypass {
                 let previous = self.callBypass
                 self.callBypass = bypass
                 self.logCallChange(from: previous, to: bypass)
-                // A prior hold may still own a mute on the newly exempt process.
-                self.releaseHolds()
+            }
+            if !started.isEmpty {
+                // Drop the shared mute as soon as input starts, even while the route rebuilds.
+                self.chain?.excludeFromSharedTap(started)
+                self.holds.removeAll { !$0.exclude(started) }
+                if self.attemptedRoute != nil || self.handsFreeDevice != nil {
+                    self.reconcile()
+                    return
+                }
             }
             let (settings, mix, _) = self.configuration()
             self.protectNewProcesses(settings: settings, mix: mix)
@@ -413,7 +427,9 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     @discardableResult
     private func hold(_ adjusted: MixTapPlan, on uid: String, trace: MixerTrace) -> Bool {
-        let uncovered = Set(adjusted.apps.flatMap(\.processes)).subtracting(heldProcesses[uid] ?? [])
+        var covered = handsFreeHold.flatMap { $0.deviceUID == uid ? $0.processes : nil } ?? []
+        for hold in holds where hold.deviceUID == uid { covered.formUnion(hold.processes) }
+        let uncovered = Set(adjusted.apps.flatMap(\.processes)).subtracting(covered)
         guard !uncovered.isEmpty else { return true }
         guard #available(macOS 14.2, *) else { return false }
         let processes = uncovered.subtracting(rejectedHolds[uid] ?? [])
@@ -428,16 +444,17 @@ public final class OutputEQEngine: @unchecked Sendable {
         do {
             let held = try MuteHold(processes: processes.sorted(), deviceUID: uid)
             holds.append(held)
-            heldProcesses[uid, default: []].formUnion(processes)
             trace.log(held.confirmed ? "hold" : "hold unconfirmed", reason: "mixer transition", kind: "this output only", gapStart: gapStart)
+            return processes == uncovered
         } catch {
             rejectedHolds[uid, default: []].formUnion(processes)
             trace.log("hold failed", reason: "\(error)", kind: "this output only", gapStart: gapStart)
         }
-        return heldProcesses[uid]?.isSuperset(of: uncovered) == true
+        return false
     }
 
     private func checkHolds(rendering: Bool) {
+        if rendering { handsFreeHold = nil }
         guard let window = holdWindow else { return }
         switch window.action(now: .now(), enabled: configuration().settings.enabled, rendering: rendering) {
         case .wait: return
@@ -452,7 +469,26 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func releaseHolds() {
         holdTimeout?.cancel(); holdTimeout = nil
-        holds.removeAll(); heldProcesses.removeAll(); rejectedHolds.removeAll(); holdWindow = nil
+        holds.removeAll(); rejectedHolds.removeAll(); holdWindow = nil
+    }
+
+    @available(macOS 14.2, *)
+    private func muteForHandsFree(_ adjusted: MixTapPlan, on uid: String, trace: MixerTrace) -> Bool {
+        let desired = Set(adjusted.apps.flatMap(\.processes))
+        if handsFreeHold?.deviceUID != uid { handsFreeHold = nil }
+        if desired.isEmpty { handsFreeHold = nil; return true }
+        if handsFreeHold?.processes == desired { return true }
+        do {
+            let hold = try MuteHold(processes: desired.sorted(), deviceUID: uid, tapOnly: true)
+            guard hold.confirmed else { throw TapChain.BuildError.noRender }
+            handsFreeHold = hold
+            trace.log("hold", reason: "Bluetooth hands-free rate", kind: "mute only", gapStart: gapStart)
+            return true
+        } catch {
+            if let hold = handsFreeHold, !hold.exclude(hold.processes.subtracting(desired)) { handsFreeHold = nil }
+            trace.log("hold failed", reason: "\(error)", kind: "mute only", gapStart: gapStart)
+            return false
+        }
     }
 
     private func protectNewProcesses(settings: OutputEQSettings, mix: MixSettings) {
@@ -489,6 +525,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         callBypass = CallBypass(processIDs: [], names: [])
         onCallBypass?([])
         handsFreeDevice = nil
+        handsFreeHold = nil
         stopSound()
         teardown(reason: reason, trace: currentTrace)
         releaseHolds()
@@ -536,6 +573,8 @@ public final class OutputEQEngine: @unchecked Sendable {
         let dev = devices.first { $0.uid == uid && $0.hasOutput }
         guard let dev, dev.transport != .virtual, dev.transport != .aggregate else {
             observeRate(on: nil)
+            handsFreeDevice = nil
+            handsFreeHold = nil
             if let c = chain, c.muted, let trace = currentTrace {
                 hold(adjusted, on: c.deviceUID, trace: trace)
             }
@@ -551,20 +590,33 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeRate(on: dev.objectID)
         let rate = Self.sampleRate(dev.objectID)
         if dev.isHandsFree(at: rate) {
+            let trace = MixerTrace(device: dev.name, rate: rate, mix: mix)
             if handsFreeDevice != dev.uid {
-                MixerTrace(device: dev.name, rate: rate, mix: mix)
-                    .log("bypass", reason: "Bluetooth hands-free rate", kind: "direct", gapStart: gapStart)
+                trace.log("bypass", reason: "Bluetooth hands-free rate", kind: "direct", gapStart: gapStart)
                 handsFreeDevice = dev.uid
             }
-            teardown(reason: "Bluetooth hands-free rate", trace: currentTrace)
-            releaseHolds()
+            if let c = chain { suspendRendering(c) }
+            let muted: Bool
+            if s.permissionVerified, #available(macOS 14.2, *) {
+                muted = muteForHandsFree(adjusted, on: dev.uid, trace: trace)
+            } else { muted = adjusted.apps.isEmpty }
+            // Keep any existing native mute in force if HAL rejects the replacement.
+            if muted || chain?.muted != true || chain?.deviceUID != dev.uid {
+                teardown(reason: "Bluetooth hands-free rate", trace: currentTrace)
+                releaseHolds()
+            }
             attemptedRoute = nil; fallback = nil; attemptedFallback = nil
             currentTrace = nil; gapStart = nil
-            reportFailures(Set(adjusted.apps.map(\.id)))
-            onState?(.unavailable("Your Bluetooth device is in call mode. Audio plays directly until stereo returns."))
+            reportFailures(muted ? [] : Set(adjusted.apps.map(\.id)))
+            onState?(.handsFree(muted: muted))
             return
         }
         handsFreeDevice = nil
+        if handsFreeHold?.deviceUID != dev.uid { handsFreeHold = nil }
+        if #available(macOS 14.2, *), let hold = handsFreeHold,
+           !hold.exclude(hold.processes.subtracting(adjusted.apps.flatMap(\.processes))) {
+            handsFreeHold = nil
+        }
         // While a call is active, use the shared stream for apps that need no separate level.
         // Transient process objects during the IO restart then leave the call route alone.
         let callActive = !callBypass.processIDs.isEmpty
@@ -692,6 +744,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         onSoundState?(.starting)
         teardown(reason: "switch to Whoprrr Sound", trace: currentTrace)
         releaseHolds()
+        handsFreeHold = nil
         attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
         gapStart = nil; currentTrace = nil
         let session = try SoundSession(settings: settings, mix: mix, apps: liveApps, rack: rack, watchdog: watchdog)

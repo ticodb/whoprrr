@@ -22,6 +22,7 @@ enum DiagnosticsReport {
         case (.running, _): audioState = "Whoprrr Sound"
         case (_, .off): audioState = "off"
         case (_, .running(_, let muted)): audioState = muted ? "capturing" : "waiting for signal"
+        case (_, .handsFree): audioState = "Bluetooth call mode"
         case (_, .unavailable): audioState = "unavailable"
         case (_, .failed): audioState = "failed"
         }
