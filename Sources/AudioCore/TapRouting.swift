@@ -99,8 +99,13 @@ final class MuteHold: MixerMuteHold {
         self.deviceUID = deviceUID
         let description = CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
         if #available(macOS 26.0, *), !bundleIDs.isEmpty {
-            description.bundleIDs = bundleIDs
-            description.isProcessRestoreEnabled = true
+            // The macOS 15 CI SDK lacks these public macOS 26 properties.
+            guard description.responds(to: NSSelectorFromString("setBundleIDs:")),
+                  description.responds(to: NSSelectorFromString("setProcessRestoreEnabled:")) else {
+                throw TapChain.BuildError.outputFormat
+            }
+            description.setValue(bundleIDs, forKey: "bundleIDs")
+            description.setValue(true, forKey: "processRestoreEnabled")
         }
         tap = try ProcessTap(description, name: "Whoprrr mixer transition", behavior: .muted)
         do { try start(timeout: timeout, canOpen: canOpen) }
