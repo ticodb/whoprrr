@@ -57,17 +57,26 @@ static pthread_mutex_t gMutex = PTHREAD_MUTEX_INITIALIZER;
 static UInt32 gRefCount = 0;
 static AudioServerPlugInHostRef gHost = NULL;
 static Float64 gSampleRate = 48000.0;
-static UInt64 gIOClients = 0;
 #ifdef WHOPRRR_SOUND
+// HAL lifecycle callbacks can wait for each other during start/stop. Keep that
+// lock independent of gain publication, client registration and diagnostics.
+static pthread_mutex_t gSoundIOMutex = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic UInt64 gIOClients;
+static _Atomic UInt64 gReadUnderflowFrames;
+static _Atomic UInt64 gReadOverflowFrames;
+static _Atomic UInt64 gIOLifecycleContentions;
+_Static_assert(__atomic_always_lock_free(sizeof(UInt64), 0), "Sound IO counters must be lock-free");
+
 static _Atomic UInt64 gAnchorHostTime;
 static _Atomic Float64 gTicksPerFrame;
 static _Atomic UInt64 gTimestampSeed = 1;
 #else
+static UInt64 gIOClients;
 static UInt64 gAnchorHostTime;
 static Float64 gTicksPerFrame;
 static UInt64 gTimestampSeed = 1;
-#endif
 static Float32 gRing[kRingFrames * kChannels];
+#endif
 
 #ifdef WHOPRRR_SOUND
 #include "SoundVolume.h"
@@ -84,7 +93,63 @@ static const AudioServerPlugInCustomPropertyInfo kSoundCustomInfo[] = {
     { kSoundRate, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
     { kSoundDiagnostics, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
 };
-static UInt64 gSampleTags[kRingFrames];
+static _Atomic UInt64 gSampleTags[kRingFrames];
+static _Atomic UInt64 gSoundSamples[kRingFrames];
+static _Atomic SInt64 gWriteEnd;
+
+static void ResetSoundReadback(void) {
+    for (size_t i = 0; i < kRingFrames; i++) {
+        atomic_store_explicit(&gSampleTags[i], 0, memory_order_relaxed);
+    }
+    atomic_store_explicit(&gWriteEnd, 0, memory_order_relaxed);
+}
+
+static void WriteSoundReadback(const Float32* buffer, UInt32 frames, SInt64 time) {
+    for (UInt32 i = 0; i < frames; i++) {
+        SInt64 frame = time + i;
+        if (frame < 0) continue;
+        size_t slot = (size_t)frame & (kRingFrames - 1);
+        UInt64 stereo;
+        memcpy(&stereo, buffer + i * kChannels, sizeof(stereo));
+        // Invalidate the old timestamp before publishing the new sample. A reader
+        // can consume its timestamp only if the writer has not reused that slot.
+        atomic_store(&gSampleTags[slot], 0);
+        atomic_store(&gSoundSamples[slot], stereo);
+        atomic_store(&gSampleTags[slot], (UInt64)frame + 1);
+    }
+    atomic_store_explicit(&gWriteEnd, time + frames, memory_order_relaxed);
+}
+
+static void ReadSoundReadback(Float32* buffer, UInt32 frames, SInt64 time) {
+    UInt64 underflow = 0, overflow = 0;
+    SInt64 writeEnd = atomic_load_explicit(&gWriteEnd, memory_order_relaxed);
+    for (UInt32 i = 0; i < frames; i++) {
+        SInt64 frame = time + i;
+        size_t slot = (size_t)frame & (kRingFrames - 1);
+        UInt64 expected = (UInt64)frame + 1;
+        UInt64 tag = atomic_load(&gSampleTags[slot]);
+        if (frame >= 0 && tag == expected) {
+            UInt64 stereo = atomic_load(&gSoundSamples[slot]);
+            if (atomic_compare_exchange_strong(&gSampleTags[slot], &tag, 0)) {
+                memcpy(buffer + i * kChannels, &stereo, sizeof(stereo));
+                continue;
+            }
+        }
+        buffer[i * kChannels] = 0;
+        buffer[i * kChannels + 1] = 0;
+        if (frame >= 0 && (tag > expected || writeEnd - frame > kRingFrames)) overflow++;
+        else underflow++;
+    }
+    if (underflow) atomic_fetch_add_explicit(&gReadUnderflowFrames, underflow, memory_order_relaxed);
+    if (overflow) atomic_fetch_add_explicit(&gReadOverflowFrames, overflow, memory_order_relaxed);
+}
+
+static void LockSoundIOLifecycle(void) {
+    if (pthread_mutex_trylock(&gSoundIOMutex) == 0) return;
+    atomic_fetch_add_explicit(&gIOLifecycleContentions, 1, memory_order_relaxed);
+    pthread_mutex_lock(&gSoundIOMutex);
+}
+
 static _Atomic UInt64 gOutputTiming;
 
 static OSStatus SetSoundTiming(CFPropertyListRef value) {
@@ -234,15 +299,18 @@ static OSStatus Q_PerformConfigChange(AudioServerPlugInDriverRef d, AudioObjectI
         pthread_mutex_unlock(&gMutex);
         return kAudioDeviceUnsupportedFormatError;
     }
+    pthread_mutex_lock(&gSoundIOMutex);
 #endif
-    gSampleRate = (Float64)action;            // the requested rate travels in `action`
+    gSampleRate = (Float64)action;            // the requested rate travels in action
     UpdateTicksPerFrame();
-    memset(gRing, 0, sizeof(gRing));
 #ifdef WHOPRRR_SOUND
-    memset(gSampleTags, 0, sizeof(gSampleTags));
+    ResetSoundReadback();
     ResetSoundCalls();
     atomic_store_explicit(&gAnchorHostTime, mach_absolute_time(), memory_order_relaxed);
     atomic_fetch_add_explicit(&gTimestampSeed, 1, memory_order_release);
+    pthread_mutex_unlock(&gSoundIOMutex);
+#else
+    memset(gRing, 0, sizeof(gRing));
 #endif
     pthread_mutex_unlock(&gMutex);
     return kAudioHardwareNoError;
@@ -497,7 +565,16 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
     case kAudioDevicePropertyRelatedDevices: { AudioObjectID ids[] = { kObjectID_Device }; PUT_IDS(ids, 1); }
     case kAudioDevicePropertyClockDomain: PUT(UInt32, 0, 1);
     case kAudioDevicePropertyDeviceIsAlive: PUT(UInt32, 1, 1);
-    case kAudioDevicePropertyDeviceIsRunning: { pthread_mutex_lock(&gMutex); UInt32 v = gIOClients > 0; pthread_mutex_unlock(&gMutex); PUT(UInt32, v, 1); }
+    case kAudioDevicePropertyDeviceIsRunning: {
+#ifdef WHOPRRR_SOUND
+        UInt32 v = atomic_load_explicit(&gIOClients, memory_order_relaxed) > 0;
+#else
+        pthread_mutex_lock(&gMutex);
+        UInt32 v = gIOClients > 0;
+        pthread_mutex_unlock(&gMutex);
+#endif
+        PUT(UInt32, v, 1);
+    }
     case kAudioDevicePropertyDeviceCanBeDefaultDevice:
 #ifdef WHOPRRR_SOUND
         PUT(UInt32, a->mScope == kAudioObjectPropertyScopeOutput ? 1 : 0, 1);
@@ -689,28 +766,42 @@ static OSStatus Q_SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o,
 static OSStatus Q_StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)client;
     if (d != gDriverRef || o != kObjectID_Device) return kAudioHardwareBadObjectError;
-    pthread_mutex_lock(&gMutex);
-    if (gIOClients == 0) {
-        memset(gRing, 0, sizeof(gRing));
 #ifdef WHOPRRR_SOUND
-        memset(gSampleTags, 0, sizeof(gSampleTags));
+    LockSoundIOLifecycle();
+    if (atomic_load_explicit(&gIOClients, memory_order_relaxed) == 0) {
+        ResetSoundReadback();
         ResetSoundCalls();
         atomic_store_explicit(&gAnchorHostTime, mach_absolute_time(), memory_order_relaxed);
         atomic_fetch_add_explicit(&gTimestampSeed, 1, memory_order_release);
+    }
+    atomic_fetch_add_explicit(&gIOClients, 1, memory_order_relaxed);
+    pthread_mutex_unlock(&gSoundIOMutex);
 #else
+    pthread_mutex_lock(&gMutex);
+    if (gIOClients == 0) {
+        memset(gRing, 0, sizeof(gRing));
         gAnchorHostTime = mach_absolute_time();
         gTimestampSeed++;
-#endif
     }
     gIOClients++;
     pthread_mutex_unlock(&gMutex);
+#endif
     return kAudioHardwareNoError;
 }
 
 static OSStatus Q_StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)client;
     if (d != gDriverRef || o != kObjectID_Device) return kAudioHardwareBadObjectError;
-    pthread_mutex_lock(&gMutex); if (gIOClients > 0) gIOClients--; pthread_mutex_unlock(&gMutex);
+#ifdef WHOPRRR_SOUND
+    LockSoundIOLifecycle();
+    if (atomic_load_explicit(&gIOClients, memory_order_relaxed) > 0)
+        atomic_fetch_sub_explicit(&gIOClients, 1, memory_order_relaxed);
+    pthread_mutex_unlock(&gSoundIOMutex);
+#else
+    pthread_mutex_lock(&gMutex);
+    if (gIOClients > 0) gIOClients--;
+    pthread_mutex_unlock(&gMutex);
+#endif
     return kAudioHardwareNoError;
 }
 
@@ -767,34 +858,28 @@ static OSStatus Q_DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, A
         if (call) SendSoundCall(client, call, buf, frames, (UInt64)(SInt64)info->mOutputTime.mSampleTime);
         return noErr;
     }
-    if (op == kAudioServerPlugInIOOperationReadInput && stream == kObjectID_Stream_Call) {
-        ReadSoundCalls(buf, frames, (UInt64)(SInt64)info->mInputTime.mSampleTime);
-        return noErr;
+    if (op == kAudioServerPlugInIOOperationWriteMix) {
+        WriteSoundReadback(buf, frames, (SInt64)info->mOutputTime.mSampleTime);
+    } else if (op == kAudioServerPlugInIOOperationReadInput) {
+        SInt64 time = (SInt64)info->mInputTime.mSampleTime;
+        if (stream == kObjectID_Stream_Call) ReadSoundCalls(buf, frames, (UInt64)time);
+        else ReadSoundReadback(buf, frames, time);
     }
-#endif
+#else
     if (op == kAudioServerPlugInIOOperationWriteMix) {
         UInt64 t = (UInt64)info->mOutputTime.mSampleTime;
         for (UInt32 i = 0; i < frames; i++) {
             UInt32 slot = (UInt32)((t + i) & (kRingFrames - 1));
             gRing[slot * 2] = buf[i * 2]; gRing[slot * 2 + 1] = buf[i * 2 + 1];
-#ifdef WHOPRRR_SOUND
-            gSampleTags[slot] = t + i + 1;
-#endif
         }
     } else if (op == kAudioServerPlugInIOOperationReadInput) {
         UInt64 t = (UInt64)info->mInputTime.mSampleTime;
         for (UInt32 i = 0; i < frames; i++) {
             UInt32 slot = (UInt32)((t + i) & (kRingFrames - 1));
-#ifdef WHOPRRR_SOUND
-            if (gSampleTags[slot] != t + i + 1) {
-                buf[i * 2] = 0; buf[i * 2 + 1] = 0;
-                continue;
-            }
-            gSampleTags[slot] = 0;
-#endif
             buf[i * 2] = gRing[slot * 2]; buf[i * 2 + 1] = gRing[slot * 2 + 1];
             gRing[slot * 2] = 0; gRing[slot * 2 + 1] = 0;       // consume: never replay stale audio if the app stops writing
         }
     }
+#endif
     return kAudioHardwareNoError;
 }

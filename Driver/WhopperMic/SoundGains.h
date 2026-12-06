@@ -356,7 +356,7 @@ static CFArrayRef CopySoundDiagnostics(void) {
         count++;
     }
     pthread_mutex_unlock(&gMutex);
-    CFMutableArrayRef result = CFArrayCreateMutable(NULL, (CFIndex)count, &kCFTypeArrayCallBacks);
+    CFMutableArrayRef result = CFArrayCreateMutable(NULL, (CFIndex)count + 1, &kCFTypeArrayCallBacks);
     if (!result) return NULL;
     for (size_t i = 0; i < count; i++) {
         CFMutableArrayRef row = CFArrayCreateMutable(NULL, columns, &kCFTypeArrayCallBacks);
@@ -370,5 +370,22 @@ static CFArrayRef CopySoundDiagnostics(void) {
         if (CFArrayGetCount(row) == columns) CFArrayAppendValue(result, row);
         CFRelease(row);
     }
+    // The tagged four-column row is ignored by older probes, which read only five-column client rows.
+    SInt64 counters[] = {
+        -1,
+        (SInt64)atomic_load_explicit(&gReadUnderflowFrames, memory_order_relaxed),
+        (SInt64)atomic_load_explicit(&gReadOverflowFrames, memory_order_relaxed),
+        (SInt64)atomic_load_explicit(&gIOLifecycleContentions, memory_order_relaxed),
+    };
+    CFMutableArrayRef row = CFArrayCreateMutable(NULL, 4, &kCFTypeArrayCallBacks);
+    if (!row) { CFRelease(result); return NULL; }
+    for (size_t i = 0; i < 4; i++) {
+        CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt64Type, &counters[i]);
+        if (!number) { CFRelease(row); CFRelease(result); return NULL; }
+        CFArrayAppendValue(row, number);
+        CFRelease(number);
+    }
+    CFArrayAppendValue(result, row);
+    CFRelease(row);
     return result;
 }

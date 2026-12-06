@@ -2,9 +2,11 @@ import SwiftUI
 import Combine
 import AudioCore
 import WhopperKit
+import os
 
 @MainActor
 final class AudioModel: ObservableObject {
+    static let logger = Logger(subsystem: "gg.tico.whoprrr", category: "audio")
     private let system: AudioSystem
     private let store: JSONStore<AudioSettings>
     private let pinner: InputPinner
@@ -263,6 +265,16 @@ final class AudioModel: ObservableObject {
         var previous = oldValue
         previous.mix = settings.mix
         let mixOnly = previous == settings
+        let levelsChanged = !settings.mix.matchesLevels(of: oldValue.mix)
+        if levelsChanged { Self.logger.notice("audio app levels change") }
+        let oldEQ = oldValue.eq
+        let eqChanged = oldEQ.enabled != settings.eq.enabled || oldEQ.defaultProfile != settings.eq.defaultProfile
+            || oldEQ.profiles != settings.eq.profiles
+        let dynamicsChanged = oldEQ.dynamics != settings.eq.dynamics
+        let pluginsChanged = oldEQ.plugins != settings.eq.plugins
+        if eqChanged || dynamicsChanged || pluginsChanged {
+            Self.logger.notice("audio effects change eq=\(eqChanged) dynamics=\(dynamicsChanged) plugins=\(pluginsChanged)")
+        }
         if !reloadingBackup {
             pendingMixSave?.cancel()
             pendingMixSave = nil
@@ -275,8 +287,11 @@ final class AudioModel: ObservableObject {
                 mixSaveFailed = !store.save(settings)
             }
         }
+        var previousRuntime = oldValue
+        previousRuntime.knownNames = settings.knownNames
+        guard previousRuntime != settings else { return }
         if mixOnly {
-            if audioActive, !testingEQ, !settings.mix.matchesLevels(of: oldValue.mix) {
+            if audioActive, !testingEQ, levelsChanged {
                 applyEQ(settings.eq, mix: settings.mix)
             }
         } else {
@@ -473,6 +488,15 @@ final class AudioModel: ObservableObject {
     }
 
     var canStartSound: Bool { audioActive && settings.eq.enabled && !testingEQ && soundDriver == .ready }
+
+    var soundDriverUpdateAvailable: Bool {
+        guard soundDriver == .ready,
+              let embedded = Bundle.main.resourceURL?.appendingPathComponent(SoundOutput.driverBundle),
+              let bundledVersion = DriverInstaller.version(at: embedded),
+              let installedVersion = DriverInstaller.version(at: URL(fileURLWithPath: SoundOutput.driverPath))
+        else { return false }
+        return bundledVersion > installedVersion
+    }
 
     private static func readSoundDriver() -> SoundDriverState {
         let installed = URL(fileURLWithPath: SoundOutput.driverPath, isDirectory: true)

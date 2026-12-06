@@ -12,8 +12,12 @@ public enum SoundOutput {
     static let defaultOutput = kAudioHardwarePropertyDefaultOutputDevice
 
     public static func diagnostics() -> [[Int64]]? {
-        guard let device = HAL.device(uid: uid),
-              let result = HAL.get(device.objectID, 0x77736467, Optional<Unmanaged<CFArray>>.none),
+        guard let device = HAL.device(uid: uid) else { return nil }
+        return diagnostics(on: device.objectID)
+    }
+
+    static func diagnostics(on device: AudioObjectID) -> [[Int64]]? {
+        guard let result = HAL.get(device, 0x77736467, Optional<Unmanaged<CFArray>>.none), // 'wsdg'
               let values = result?.takeRetainedValue() as? [[NSNumber]] else { return nil }
         return values.map { $0.map(\.int64Value) }
     }
@@ -180,6 +184,33 @@ struct SoundDriverState {
     }
 }
 
+struct SoundDriverIOCounters: Equatable {
+    let underflowFrames: Int64
+    let overflowFrames: Int64
+    let lifecycleContentions: Int64
+
+    init?(rows: [[Int64]]) {
+        guard let row = rows.first(where: { $0.count == 4 && $0[0] == -1 }),
+              row.dropFirst().allSatisfy({ $0 >= 0 }) else { return nil }
+        self.init(underflowFrames: row[1], overflowFrames: row[2], lifecycleContentions: row[3])
+    }
+
+    private init(underflowFrames: Int64, overflowFrames: Int64, lifecycleContentions: Int64) {
+        self.underflowFrames = underflowFrames
+        self.overflowFrames = overflowFrames
+        self.lifecycleContentions = lifecycleContentions
+    }
+
+    var isNonzero: Bool { underflowFrames > 0 || overflowFrames > 0 || lifecycleContentions > 0 }
+
+    func changes(since previous: Self) -> Self {
+        func delta(_ value: Int64, _ old: Int64) -> Int64 { value >= old ? value - old : value }
+        return Self(underflowFrames: delta(underflowFrames, previous.underflowFrames),
+                    overflowFrames: delta(overflowFrames, previous.overflowFrames),
+                    lifecycleContentions: delta(lifecycleContentions, previous.lifecycleContentions))
+    }
+}
+
 /// Owns one explicitly started Sound session. All lifecycle calls run on the EQ control queue.
 final class SoundSession {
     enum Problem: LocalizedError {
@@ -225,6 +256,9 @@ final class SoundSession {
     private var earliestScan = DispatchTime(uptimeNanoseconds: 0)
     private var scannedProcessIDs: Set<AudioObjectID>?
     private var lastReadbackEvidence: UInt32 = 0
+    private var nextDiagnostics = DispatchTime.now() + .seconds(1)
+    private var driverCounters: SoundDriverIOCounters?
+    private var attemptsDriverCounters = true
     private var nextGuardCheck = DispatchTime(uptimeNanoseconds: 0)
     private var lastRendererRestart: DispatchTime?
     private static let gainSelector: AudioObjectPropertySelector = 0x7773676e // 'wsgn'
@@ -266,6 +300,7 @@ final class SoundSession {
         earliestScan = .now() + .milliseconds(250)
         scannedProcessIDs = processes?.ids
         driverState = initialState
+        baselineDriverCounters()
         hasCallLane = !callPIDs.isEmpty
         do {
             if hasCallLane { MixerTrace.logger.notice("sound route call lane active=true processes=\(callPIDs.count)") }
@@ -382,7 +417,10 @@ final class SoundSession {
 
     private static func writeGains(_ gains: [String: Float], on sound: AudioDeviceInfo) throws {
         let table = gains as NSDictionary
+        let started = whoprrr_mixer_uptime_ns()
         let status = HAL.set(sound.objectID, gainSelector, Unmanaged.passUnretained(table))
+        let elapsed = (whoprrr_mixer_uptime_ns() - started) / 1_000
+        MixerTrace.logger.notice("sound route gain table write entries=\(gains.count) status=\(status) elapsed_us=\(elapsed)")
         guard status == noErr else { throw Problem.gainTable(status) }
     }
 
@@ -432,6 +470,41 @@ final class SoundSession {
             MixerTrace.logger.notice("sound route tap probe driver_peak=\(levels.driverPeak, format: .fixed(precision: 6), privacy: .public) tap_peak=\(levels.tapPeak, format: .fixed(precision: 6), privacy: .public)")
         }
         updateEffects(next)
+    }
+
+    private func baselineDriverCounters() {
+        let rows = SoundOutput.diagnostics(on: sound.objectID)
+        driverCounters = rows.flatMap(SoundDriverIOCounters.init(rows:))
+        // A five-column-only response identifies a working older driver.
+        attemptsDriverCounters = rows == nil || driverCounters != nil
+        if driverCounters != nil {
+            MixerTrace.logger.notice("sound route driver diagnostics active")
+        } else if !attemptsDriverCounters {
+            MixerTrace.logger.notice("sound route driver diagnostics unavailable for installed driver")
+        }
+    }
+
+    func pollDiagnostics() {
+        chain.logOverloads()
+        let now = DispatchTime.now()
+        guard now >= nextDiagnostics else { return }
+        nextDiagnostics = now + .seconds(1)
+        chain.logRenderDiagnostics()
+        logDriverDiagnostics()
+    }
+
+    private func logDriverDiagnostics() {
+        guard attemptsDriverCounters, let rows = SoundOutput.diagnostics(on: sound.objectID) else { return }
+        guard let current = SoundDriverIOCounters(rows: rows) else {
+            attemptsDriverCounters = false
+            MixerTrace.logger.notice("sound route driver diagnostics unavailable for installed driver")
+            return
+        }
+        defer { driverCounters = current }
+        guard let driverCounters else { return }
+        let changes = current.changes(since: driverCounters)
+        guard changes.isNonzero else { return }
+        MixerTrace.logger.notice("sound route glitch driver=\(self.sound.objectID) driver_underflow_frames=\(changes.underflowFrames) driver_overflow_frames=\(changes.overflowFrames) io_lifecycle_mutex_contentions=\(changes.lifecycleContentions)")
     }
 
     private func updateEffects(_ next: OutputEQSettings) {
@@ -514,7 +587,9 @@ final class SoundSession {
                 volumeBridge.detach()
                 volumeBridge = SoundVolumeBridge(deviceID: device.objectID)
             }
+            let driverChanged = sound.objectID != device.objectID
             sound = device
+            if driverChanged || serviceRestarted { baselineDriverCounters() }
             try Self.lockRate(rate, on: sound)
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: true)
             chain = try Self.makeRenderer(sound: sound, output: target, rate: rate, settings: next, rack: rack,
@@ -578,7 +653,9 @@ final class SoundSession {
                 volumeBridge.detach()
                 volumeBridge = SoundVolumeBridge(deviceID: device.objectID)
             }
+            let driverChanged = sound.objectID != device.objectID
             sound = device
+            if driverChanged || serviceRestarted { baselineDriverCounters() }
             let gains = gainTable(mix, apps: apps, processes: processes)
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: [], rebuilding: true)
             let replacement = try Self.makeRenderer(sound: sound, output: currentOutput, rate: rate, settings: settings,
@@ -605,7 +682,10 @@ final class SoundSession {
               protecting: (AudioDeviceInfo) -> Bool = { _ in true }) {
         guard !closed else { return }
         closed = true
-        if switchedOutput { volumeBridge.synchronize(output: output) }
+        if switchedOutput {
+            logDriverDiagnostics()
+            volumeBridge.synchronize(output: output)
+        }
         volumeBridge.detach()
         if switchedOutput {
             SoundOutput.recover(previousUID: uid ?? (isMainRoute ? output.uid : previous.uid),

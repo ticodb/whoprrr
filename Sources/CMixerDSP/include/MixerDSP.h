@@ -62,4 +62,29 @@ bool whoprrr_mixer_output_meter(const WhoprrrMixer *mixer);
 void whoprrr_mixer_measure_output(WhoprrrMixer *mixer, const float *left, const float *right, uint32_t frames);
 float whoprrr_mixer_take_output_peak(WhoprrrMixer *mixer);
 
+typedef struct {
+    uint64_t underflowFrames;
+    uint64_t overflowFrames;
+    uint64_t zeroFilledFrames;
+    uint64_t lateCallbacks;
+    uint64_t overBudgetCallbacks;
+    uint64_t maxCallbackNS;
+    uint64_t effectRenderFailures;
+} WhoprrrRenderDiagnostics;
+
+typedef struct {
+    uint64_t count;
+    uint64_t lastUptimeNS;
+} WhoprrrOverloadDiagnostics;
+
+uint64_t whoprrr_mixer_uptime_ns(void);
+uint32_t whoprrr_mixer_input_frames(const WhoprrrMixer *mixer, const AudioBufferList *input);
+void whoprrr_mixer_record_callback(WhoprrrMixer *mixer, uint64_t started, uint64_t finished,
+                                  uint64_t expectedNS, uint32_t inputFrames, uint32_t outputFrames,
+                                  uint32_t effectRenderFailures);
+WhoprrrRenderDiagnostics whoprrr_mixer_take_render_diagnostics(WhoprrrMixer *mixer);
+int32_t whoprrr_mixer_listen_for_overload(WhoprrrMixer *mixer, uint32_t device);
+void whoprrr_mixer_remove_overload_listener(WhoprrrMixer *mixer, uint32_t device);
+WhoprrrOverloadDiagnostics whoprrr_mixer_take_overloads(WhoprrrMixer *mixer);
+
 #endif

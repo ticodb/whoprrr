@@ -43,11 +43,13 @@ enum Shared {
 
     static func openSection(_ page: AppPage) {
         guard let placement = drawer.visiblePlacement else { showWindow(page: page); return }
+        AudioModel.logger.notice("audio drawer action=open-section")
         if nav.drawerPage == nil { drawer.resizeForSection(placement.sectionSize) }
         nav.openDrawerSection(page)
     }
 
     static func closeDrawerSection() {
+        AudioModel.logger.notice("audio drawer action=return-to-overview")
         drawer.resizeForOverview()
         nav.returnToOverview()
     }
