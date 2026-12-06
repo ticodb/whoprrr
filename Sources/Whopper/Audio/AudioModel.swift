@@ -5,7 +5,7 @@ import WhopperKit
 
 @MainActor
 final class AudioModel: ObservableObject {
-    private let system: CoreAudioSystem
+    private let system: AudioSystem
     private let store: JSONStore<AudioSettings>
     private let pinner: InputPinner
     private let keepAlive: KeepAliveEngine
@@ -49,12 +49,13 @@ final class AudioModel: ObservableObject {
     @Published var lastAppliedPresets: [String: String] = [:]
     @Published private(set) var pluginStatus: [UUID: PluginStatus] = [:]
 
-    init(system: CoreAudioSystem = .shared, store: JSONStore<AudioSettings> = JSONStore(name: "audio")) {
+    init(system: AudioSystem = CoreAudioSystem.shared, store: JSONStore<AudioSettings> = JSONStore(name: "audio"),
+         outputEQEngine: OutputEQEngine? = nil) {
         self.system = system
         self.store = store
         pinner = InputPinner(system: system)
         keepAlive = KeepAliveEngine(system: system)
-        eqEngine = OutputEQEngine(system: system)
+        eqEngine = outputEQEngine ?? OutputEQEngine(system: system)
         micEngine = MicEngine(system: system)
         settings = store.load(default: AudioSettings())
         micEngine.onState = { [weak self] state in

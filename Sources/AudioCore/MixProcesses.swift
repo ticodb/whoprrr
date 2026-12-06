@@ -242,10 +242,16 @@ struct BluetoothMicWarnings {
     }
 }
 
+protocol MixProcessMonitoring: AnyObject {
+    var onBluetoothMicUse: ((BluetoothMicUse) -> Void)? { get set }
+    func refresh()
+    func stop()
+}
+
 /// Owns the HAL listeners on the engine's work queue. No tap or device is opened here.
-final class MixProcessMonitor: @unchecked Sendable {
+final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
     private let queue: DispatchQueue
-    private let changed: ([MixApp], CallBypass) -> Void
+    private let changed: ([MixApp], CallBypass, MixProcessSnapshot?) -> Void
     private var observedIDs: [AudioObjectPropertySelector: Set<AudioObjectID>] = [:]
     private static let activitySelectors = [kAudioProcessPropertyIsRunningInput, kAudioProcessPropertyIsRunningOutput]
     private var applications: [NSObjectProtocol] = []
@@ -253,6 +259,8 @@ final class MixProcessMonitor: @unchecked Sendable {
     private var playback = MixPlaybackHistory()
     private var calls = CallActivity()
     private var lastBypass: CallBypass?
+    private var lastSnapshot: MixProcessSnapshot?
+    private var idleSince: DispatchTime?
     private var micWarnings = BluetoothMicWarnings()
     var onBluetoothMicUse: ((BluetoothMicUse) -> Void)?
     private var listening = true
@@ -268,7 +276,7 @@ final class MixProcessMonitor: @unchecked Sendable {
         return unsafeBitCast(symbol, to: ResponsiblePID.self)
     }()
 
-    init(queue: DispatchQueue, changed: @escaping ([MixApp], CallBypass) -> Void) {
+    init(queue: DispatchQueue, changed: @escaping ([MixApp], CallBypass, MixProcessSnapshot?) -> Void) {
         self.queue = queue
         self.changed = changed
         var address = HAL.address(kAudioHardwarePropertyProcessObjectList)
@@ -287,7 +295,15 @@ final class MixProcessMonitor: @unchecked Sendable {
     }
 
     func refresh() {
-        guard listening, let ids = Self.readProcessIDs() else { return }
+        guard listening else { return }
+        guard let ids = Self.readProcessIDs() else {
+            idleSince = nil
+            if lastSnapshot != nil, let last, let lastBypass {
+                lastSnapshot = nil
+                changed(last, lastBypass, nil)
+            }
+            return
+        }
         for selector in Self.activitySelectors {
             var address = HAL.address(selector)
             var observed = observedIDs[selector] ?? []
@@ -302,19 +318,47 @@ final class MixProcessMonitor: @unchecked Sendable {
             guard !app.isTerminated, app.activationPolicy == .regular, let id = app.bundleIdentifier else { return nil }
             return MixRunningApp(pid: app.processIdentifier, id: id, name: app.localizedName ?? id, url: app.bundleURL)
         }
+        let owners = Dictionary(apps.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
+        let ownPID = getpid()
+        var identities: [AudioObjectID: MixProcessIdentity] = [:]
+        var outputIdle = true
         let processes = ids.compactMap { id -> MixProcess? in
-            guard let pid = HAL.get(id, kAudioProcessPropertyPID, pid_t(0)), pid > 0, pid != getpid() else { return nil }
+            guard let pid = Self.processPID(id) else {
+                outputIdle = false
+                return nil
+            }
+            guard pid != ownPID else { return nil }
+            let info = Self.processInfo(pid)
+            let parents = ancestors(of: pid, parent: info.map { pid_t($0.pbi_ppid) })
+            guard !parents.contains(ownPID) else { return nil }
             let bundleID = HAL.string(id, kAudioProcessPropertyBundleID)
-            let playing = HAL.get(id, kAudioProcessPropertyIsRunningOutput, UInt32(0)) == 1
-            let parents = ancestors(of: pid)
-            guard !parents.contains(getpid()) else { return nil }
+            let runningOutput = HAL.get(id, kAudioProcessPropertyIsRunningOutput, UInt32(0))
+            outputIdle = outputIdle && runningOutput == 0
             let recording = HAL.get(id, kAudioProcessPropertyIsRunningInput, UInt32(0)) == 1
             let app = NSRunningApplication(processIdentifier: pid)
-            return MixProcess(objectID: id, pid: pid, bundleID: bundleID ?? app?.bundleIdentifier,
-                              ancestors: parents, isPlaying: playing, isRecording: recording, name: app?.localizedName, bundleURL: app?.bundleURL)
+            let process = MixProcess(objectID: id, pid: pid, bundleID: bundleID ?? app?.bundleIdentifier,
+                                     ancestors: parents, isPlaying: runningOutput == 1, isRecording: recording,
+                                     name: app?.localizedName, bundleURL: app?.bundleURL)
+            if let info {
+                let owner = process.owner(in: apps, byPID: owners)
+                // A helper's fallback row can exist before its real owner is known.
+                // A standalone application can also be identified by its own app bundle.
+                let standalone = process.bundleURL?.pathExtension == "app"
+                    && process.bundleID?.localizedCaseInsensitiveContains("helper") != true
+                    && process.bundleID?.hasPrefix("com.apple.WebKit.") != true
+                let ownerID = owner?.id ?? (standalone ? process.unownedApp?.id : nil)
+                identities[id] = MixProcessIdentity(pid: pid, startedAtSeconds: info.pbi_start_tvsec,
+                                                     startedAtMicroseconds: info.pbi_start_tvusec,
+                                                     owner: ownerID, ownerPID: owner?.pid)
+            }
+            return process
         }
-        let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: getpid()))
-        let exempt = calls.update(processes, now: .now())
+        let now = DispatchTime.now()
+        idleSince = outputIdle ? (idleSince ?? now) : nil
+        let snapshot = MixProcessSnapshot(ids: ids, identities: identities,
+                                          idle: idleSince.map { now >= $0 + .seconds(1) } ?? false)
+        let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: ownPID))
+        let exempt = calls.update(processes, now: now)
         if let onBluetoothMicUse, let warning = bluetoothMicUse(in: processes, apps: current, runningApps: apps) {
             MixerTrace.logger.notice("Bluetooth speaker microphone in use app=\(warning.appName, privacy: .public) speaker=\(warning.speakerName, privacy: .public)")
             onBluetoothMicUse(warning)
@@ -324,10 +368,11 @@ final class MixProcessMonitor: @unchecked Sendable {
             return current.first { $0.processIDs.contains(process.objectID) }?.name ?? process.name ?? bundleID
         })
         let bypass = CallBypass(processIDs: exempt.sorted(), names: names.sorted())
-        if current != last || bypass != lastBypass {
+        if current != last || bypass != lastBypass || snapshot != lastSnapshot {
             last = current
             lastBypass = bypass
-            changed(current, bypass)
+            lastSnapshot = snapshot
+            changed(current, bypass, snapshot)
         }
     }
 
@@ -394,15 +439,44 @@ final class MixProcessMonitor: @unchecked Sendable {
         let stride = MemoryLayout<AudioObjectID>.stride
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(HAL.system, &address, 0, nil, &size) == noErr else { return nil }
-        if size == 0 { return [] }
+        if size == 0 {
+            guard AudioObjectGetPropertyDataSize(HAL.system, &address, 0, nil, &size) == noErr, size == 0 else { return nil }
+            return []
+        }
+        let expectedSize = size
+        guard Int(size).isMultiple(of: stride) else { return nil }
         var ids = [AudioObjectID](repeating: 0, count: Int(size) / stride)
-        // A list that grew between these calls can fail the read. Keep the old snapshot until
-        // the next notification instead of treating every app as if it quit.
-        guard AudioObjectGetPropertyData(HAL.system, &address, 0, nil, &size, &ids) == noErr else { return nil }
-        return Set(ids.prefix(Int(size) / stride))
+        // A list that changed size between reads is evidence for neither a
+        // disappearance nor a join. The listener or poll will read it again.
+        guard AudioObjectGetPropertyData(HAL.system, &address, 0, nil, &size, &ids) == noErr,
+              size == expectedSize, !ids.contains(kAudioObjectUnknown) else { return nil }
+        let unique = Set(ids)
+        return unique.count == ids.count ? unique : nil
     }
 
-    private func ancestors(of pid: pid_t) -> [pid_t] {
+    private static func processPID(_ id: AudioObjectID) -> pid_t? {
+        var address = HAL.address(kAudioProcessPropertyPID)
+        var pid: pid_t = 0
+        let expectedSize = UInt32(MemoryLayout.size(ofValue: pid))
+        var size = expectedSize
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &pid) == noErr,
+              size == expectedSize, pid > 0 else { return nil }
+        return pid
+    }
+
+    static func hasExited(_ pid: pid_t) -> Bool {
+        // EPERM can mean the process is alive. Only ESRCH confirms its exit.
+        kill(pid, 0) == -1 && errno == ESRCH
+    }
+
+    private static func processInfo(_ pid: pid_t) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+        return info
+    }
+
+    private func ancestors(of pid: pid_t, parent: pid_t?) -> [pid_t] {
         var seen: Set<pid_t> = [pid]
         var result: [pid_t] = []
         // A parent that owns the app is better evidence than a responsible app (which
@@ -411,10 +485,10 @@ final class MixProcessMonitor: @unchecked Sendable {
             var next = start
             while next > 1, seen.insert(next).inserted {
                 result.append(next)
-                next = parent(of: next)
+                next = self.parent(of: next)
             }
         }
-        follow(parent(of: pid))
+        follow(parent ?? self.parent(of: pid))
         follow(responsiblePID?(pid) ?? 0)
         return result
     }
