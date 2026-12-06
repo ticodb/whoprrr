@@ -92,11 +92,16 @@ final class MuteHold: MixerMuteHold {
 
     @available(macOS 14.2, *)
     init(processes: [AudioObjectID], deviceUID: String,
-         timeout: DispatchTimeInterval = .milliseconds(500), canOpen: () -> Bool = { true }) throws {
+         timeout: DispatchTimeInterval = .milliseconds(500), bundleIDs: [String] = [],
+         canOpen: () -> Bool = { true }) throws {
         guard canOpen() else { throw TapChain.BuildError.outputFormat }
         self.processes = Set(processes)
         self.deviceUID = deviceUID
         let description = CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
+        if #available(macOS 26.0, *), !bundleIDs.isEmpty {
+            description.bundleIDs = bundleIDs
+            description.isProcessRestoreEnabled = true
+        }
         tap = try ProcessTap(description, name: "Whoprrr mixer transition", behavior: .muted)
         do { try start(timeout: timeout, canOpen: canOpen) }
         catch { close(); throw error }
@@ -162,8 +167,15 @@ protocol EQRouting: AnyObject {
     var streams: [WhoprrrTapStream] { get }
     var inputBufferCount: UInt32 { get }
     var hardwareInputStreams: Int { get }
+    var disabledExtraInputs: Set<Int> { get }
+    var appStreamOffset: UInt32 { get }
     var kind: String { get }
     func close(reason: String, trace: MixerTrace, gapStart: UInt64?)
+}
+
+extension EQRouting {
+    var disabledExtraInputs: Set<Int> { [] }
+    var appStreamOffset: UInt32 { 1 }
 }
 
 final class TapRouting: EQRouting {
@@ -175,6 +187,7 @@ final class TapRouting: EQRouting {
     private(set) var inputBufferCount: UInt32 = 0
     private(set) var hardwareInputStreams = 0
     private(set) var kind = "this output only"
+    private(set) var appStreamOffset: UInt32 = 1
     private let trace: MixerTrace
     private let gapStart: UInt64?
     private var closed = false
@@ -182,14 +195,14 @@ final class TapRouting: EQRouting {
     @available(macOS 14.2, *)
     init(deviceUID: String, muted: Bool, plan: MixTapPlan, mix: MixSettings,
          trace: MixerTrace, reason: String, gapStart: UInt64?, bypassedProcesses: [AudioObjectID] = [],
-         canOpen: () -> Bool = { true }) throws {
+         onlyPlannedApps: Bool = false, canOpen: () -> Bool = { true }) throws {
         self.trace = trace
         self.gapStart = gapStart
         let behavior: CATapMuteBehavior = muted ? .mutedWhenTapped : .unmuted
         // Build both tap kinds with the same scope. An app with a failed adjusted
         // tap stays out of the shared stream unless the shared gain is safe for it.
         let own = Self.ownProcess()
-        func makeTaps(scoped: Bool) throws -> (ProcessTap, [(ProcessTap, Bool)], [String], Set<String>) {
+        func makeTaps(scoped: Bool) throws -> (ProcessTap?, [(ProcessTap, Bool)], [String], Set<String>) {
             let resolved = plan.resolve(own: own + bypassedProcesses) { app -> (ProcessTap, Bool)? in
                 guard canOpen() else { return nil }
                 let description = scoped
@@ -200,6 +213,7 @@ final class TapRouting: EQRouting {
                 return (tap, planar)
             }
             guard resolved.failed.isDisjoint(with: mix.apps.keys) else { throw TapChain.BuildError.mixLayout }
+            if onlyPlannedApps { return (nil, resolved.taps, resolved.ids, resolved.failed) }
             guard canOpen() else { throw TapChain.BuildError.outputFormat }
             let global: ProcessTap
             if scoped {
@@ -214,7 +228,7 @@ final class TapRouting: EQRouting {
             return (global, resolved.taps, resolved.ids, resolved.failed)
         }
         do {
-            let global: ProcessTap
+            let global: ProcessTap?
             let individual: [(ProcessTap, Bool)]
             do {
                 (global, individual, appIDs, failedApps) = try makeTaps(scoped: true)
@@ -222,7 +236,10 @@ final class TapRouting: EQRouting {
                 kind = "all outputs"
                 (global, individual, appIDs, failedApps) = try makeTaps(scoped: false)
             }
-            taps = [global] + individual.map { $0.0 }
+            let shared = global.map { [$0] } ?? []
+            appStreamOffset = UInt32(shared.count)
+            taps = shared + individual.map { $0.0 }
+            guard !taps.isEmpty else { throw TapChain.BuildError.mixLayout }
 
             let uids = taps.map(\.uid)
             let aggregate: [String: Any] = [
@@ -240,14 +257,16 @@ final class TapRouting: EQRouting {
             guard status == noErr, id != 0 else { throw TapChain.BuildError.aggregate(status) }
             aggregateID = id
 
-            guard let planar = global.planar, HAL.aggregateTapUIDs(id) == uids,
+            guard HAL.aggregateTapUIDs(id) == uids,
                   let physical = HAL.device(uid: deviceUID),
                   let aggregateBuffers = HAL.inputBufferChannels(id) else { throw TapChain.BuildError.mixLayout }
             hardwareInputStreams = HAL.inputStreamCount(physical.objectID)
-            let gains = [Float(1)] + appIDs.map { mix.apps[$0]?.gain ?? 1 }
+            let gains = shared.map { _ in Float(1) } + appIDs.map { mix.apps[$0]?.gain ?? 1 }
             var expected = HAL.inputBufferChannels(physical.objectID) ?? []
             // Tap buffers follow hardware inputs in tap-list order. Check here and again in the IO callback.
-            for (planar, gain) in zip([planar] + individual.map { $0.1 }, gains) {
+            let sharedLayout = shared.compactMap(\.planar)
+            guard sharedLayout.count == shared.count else { throw TapChain.BuildError.mixLayout }
+            for (planar, gain) in zip(sharedLayout + individual.map { $0.1 }, gains) {
                 streams.append(WhoprrrTapStream(firstBuffer: UInt32(expected.count), planar: planar, gain: gain))
                 expected.append(contentsOf: planar ? [1, 1] : [2])
             }
@@ -272,7 +291,7 @@ final class TapRouting: EQRouting {
 
     @available(macOS 14.2, *)
     func excludeFromSharedTap(_ processes: Set<AudioObjectID>) {
-        taps.first?.exclude(processes)
+        if appStreamOffset > 0 { taps.first?.exclude(processes) }
     }
 
     func close(reason: String, trace: MixerTrace, gapStart: UInt64?) {
@@ -291,10 +310,11 @@ extension HAL {
         objectIDs(id, kAudioDevicePropertyStreams, scope: kAudioObjectPropertyScopeInput).count
     }
 
-    static func disableHardwareInputs(on id: AudioObjectID, procID: AudioDeviceIOProcID, count: Int) throws {
-        guard count > 0 else { return }
+    static func disableHardwareInputs(on id: AudioObjectID, procID: AudioDeviceIOProcID, count: Int,
+                                      extra: Set<Int> = []) throws {
+        guard count > 0 || !extra.isEmpty else { return }
         let streams = inputStreamCount(id)
-        guard streams >= count else { throw TapChain.BuildError.mixLayout }
+        guard streams >= count, extra.allSatisfy({ $0 >= 0 && $0 < streams }) else { throw TapChain.BuildError.mixLayout }
 
         // Core Audio expects one flag per stream, including the tap or Sound return. The first
         // flags belong to the physical device, which is the first subdevice in these aggregates.
@@ -306,7 +326,7 @@ extension HAL {
         usage.initialize(to: AudioHardwareIOProcStreamUsage(mIOProc: unsafeBitCast(procID, to: UnsafeMutableRawPointer.self),
                                                             mNumberStreams: UInt32(streams), mStreamIsOn: 0))
         for index in 0..<streams {
-            data.storeBytes(of: UInt32(index < count ? 0 : 1), toByteOffset: offset + index * MemoryLayout<UInt32>.stride, as: UInt32.self)
+            data.storeBytes(of: UInt32(index < count || extra.contains(index) ? 0 : 1), toByteOffset: offset + index * MemoryLayout<UInt32>.stride, as: UInt32.self)
         }
         var address = address(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput)
         let status = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(size), data)

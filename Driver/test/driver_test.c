@@ -131,11 +131,12 @@ static void testNativeControls(AudioObjectID device, AudioObjectID output) {
     CHECK(status == noErr && size == 0, "removes controls when the physical device has none");
 }
 
-static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID output) {
-    AudioServerPlugInCustomPropertyInfo custom[3];
+static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID callInput, AudioObjectID output) {
+    AudioServerPlugInCustomPropertyInfo custom[5];
     OSStatus status = get(device, kAudioObjectPropertyCustomPropertyInfoList, kAudioObjectPropertyScopeGlobal,
                           0, NULL, &custom, sizeof custom, NULL);
     CHECK(status == noErr && custom[0].mSelector == 'wsgn' && custom[1].mSelector == 'wsvc' && custom[2].mSelector == 'wstm' &&
+          custom[3].mSelector == 'wscb' && custom[4].mSelector == 'wsrt' &&
           custom[0].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList &&
           custom[1].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
           "registers gain, volume and timing for HAL property-list transport");
@@ -246,6 +247,45 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID o
         I->RemoveDeviceClient(drv, device, &client);
     }
 
+    CHECK(setGain(device, 0.25f) == noErr, "arms the call app's saved level");
+    AudioServerPlugInClientInfo caller = { .mClientID = 30, .mProcessID = 300, .mBundleID = CFSTR("test.whoprrr.player") };
+    I->AddDeviceClient(drv, device, &caller);
+    SInt32 pid = caller.mProcessID;
+    CFNumberRef pidNumber = CFNumberCreate(NULL, kCFNumberSInt32Type, &pid);
+    const void* pidValues[] = { pidNumber };
+    CFArrayRef callList = CFArrayCreate(NULL, pidValues, 1, &kCFTypeArrayCallBacks);
+    CHECK(setProperty(device, 'wscb', sizeof callList, &callList) == noErr, "assigns a running client to the call return");
+    Float32 voice[] = { 0.8f, -0.4f }, callReturn[2];
+    I->DoIOOperation(drv, device, output, caller.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, voice, NULL);
+    I->DoIOOperation(drv, device, callInput, 1, kAudioServerPlugInIOOperationReadInput, 1, &cycle, callReturn, NULL);
+    CHECK(voice[0] == 0 && voice[1] == 0, "call audio leaves the processed mix");
+    CHECK(callReturn[0] == 0.2f && callReturn[1] == -0.1f, "the call return applies only the saved per-app gain");
+    CFRelease(callList);
+    CFRelease(pidNumber);
+    callList = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+    CHECK(setProperty(device, 'wscb', sizeof callList, &callList) == noErr, "clears the call route");
+    I->DoIOOperation(drv, device, callInput, 1, kAudioServerPlugInIOOperationReadInput, 1, &cycle, callReturn, NULL);
+    CHECK(callReturn[0] == 0 && callReturn[1] == 0, "a released call leaves no stale return");
+    I->RemoveDeviceClient(drv, device, &caller);
+    CFRelease(callList);
+
+    SInt64 lockedRate = 48000;
+    CFNumberRef rateNumber = CFNumberCreate(NULL, kCFNumberSInt64Type, &lockedRate);
+    CHECK(setProperty(device, 'wsrt', sizeof rateNumber, &rateNumber) == noErr, "locks the Sound rate to the renderer");
+    CFRelease(rateNumber);
+    AudioValueRange available[4];
+    UInt32 availableSize = 0;
+    get(device, kAudioDevicePropertyAvailableNominalSampleRates, kAudioObjectPropertyScopeGlobal,
+        0, NULL, available, sizeof available, &availableSize);
+    CHECK(availableSize == sizeof(AudioValueRange) && available[0].mMinimum == 48000, "publishes only the locked nominal rate");
+    Float64 otherRate = 44100;
+    CHECK(setProperty(device, kAudioDevicePropertyNominalSampleRate, sizeof otherRate, &otherRate) != noErr,
+          "an app cannot change the rate during a Sound session");
+    lockedRate = 0;
+    rateNumber = CFNumberCreate(NULL, kCFNumberSInt64Type, &lockedRate);
+    CHECK(setProperty(device, 'wsrt', sizeof rateNumber, &rateNumber) == noErr, "releases the sample-rate lock");
+    CFRelease(rateNumber);
+
     I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 1, &cycle, second, NULL);
     cycle.mInputTime.mSampleTime += 16384;
     I->DoIOOperation(drv, device, input, 1, kAudioServerPlugInIOOperationReadInput, 1, &cycle, first, NULL);
@@ -327,7 +367,7 @@ int main(int argc, char** argv) {
 
     AudioObjectID in[2] = {0}, out[2] = {0};
     get(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, 0, NULL, in, sizeof in, &n);
-    CHECK(n == sizeof(AudioObjectID), "one input stream");
+    CHECK(n == (sound ? 2 : 1) * sizeof(AudioObjectID), "Sound adds a separate call return input");
     get(dev, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, 0, NULL, out, sizeof out, &n);
     CHECK(n == sizeof(AudioObjectID), "one output stream");
 
@@ -404,7 +444,7 @@ int main(int argc, char** argv) {
     I->DoIOOperation(drv, dev, in[0], 1, kAudioServerPlugInIOOperationReadInput, N, &info, inBuf, NULL);
     CHECK(memcmp(outBuf, inBuf, sizeof outBuf) == 0, "loopback survives the ring wrap-around");
 
-    if (sound) testSound(dev, in[0], out[0]);
+    if (sound) testSound(dev, in[0], in[1], out[0]);
     if (bench) benchmarkLoopback(dev, in[0], out[0], sound);
 
     // Sample rate change.

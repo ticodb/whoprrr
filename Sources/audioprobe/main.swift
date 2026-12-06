@@ -18,6 +18,9 @@ switch args.first {
 case "sound-guard":
     guard let previous = args.dropFirst().first else { exit(1) }
     SoundOutput.watchParent(previousUID: previous)
+case "sound-guard-agent":
+    guard let label = args.dropFirst().first else { exit(1) }
+    SoundOutput.watchRenderer(label: label)
 case "plugins":
     // audioprobe plugins [name-substring]: loads each matching effect Audio Unit in a PluginRack, pushes a sine through it, reports.
     let filter = args.dropFirst().first?.lowercased()

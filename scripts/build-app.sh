@@ -163,6 +163,22 @@ if [[ "$SOUND" == true ]]; then
   mkdir -p "$APP/Contents/Helpers"
   cp "$(dirname "$BIN")/audioprobe" "$APP/Contents/Helpers/WhoprrrSoundGuard"
   remove_build_rpaths "$APP/Contents/Helpers/WhoprrrSoundGuard"
+  mkdir -p "$APP/Contents/Library/LaunchAgents"
+  GUARD_LABEL="$BUNDLE_ID.sound-guard"
+  cat > "$APP/Contents/Library/LaunchAgents/$GUARD_LABEL.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$GUARD_LABEL</string>
+  <key>BundleProgram</key><string>Contents/Helpers/WhoprrrSoundGuard</string>
+  <key>ProgramArguments</key><array>
+    <string>WhoprrrSoundGuard</string><string>sound-guard-agent</string><string>$GUARD_LABEL</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ProcessType</key><string>Background</string>
+</dict></plist>
+PLIST
 fi
 
 # Sparkle's nested code, signed inside-out (XPC services, Autoupdate, Updater.app, then the framework) with the

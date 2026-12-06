@@ -1,0 +1,111 @@
+import Darwin
+import Foundation
+import ServiceManagement
+
+/// A launchd agent survives the app and checks the previous lease again at login after a reboot.
+final class SoundRecovery {
+    private struct Lease: Codable {
+        let pid: pid_t
+        let session: UUID
+        let output: String
+        let renderedAt: UInt64
+    }
+
+    private struct Agent: Codable {
+        let pid: pid_t
+        let checkedAt: UInt64
+    }
+
+    private static let timeout: UInt64 = 2_500_000_000
+    private let label: String
+    private let session = UUID()
+    private var service: SMAppService { .agent(plistName: label + ".plist") }
+    private var leaseURL: URL { Self.location(label).appendingPathExtension("lease") }
+    private var agentURL: URL { Self.location(label).appendingPathExtension("agent") }
+
+    init?(bundle: Bundle = .main) {
+        guard let id = bundle.bundleIdentifier, Self.valid(id + ".sound-guard") else { return nil }
+        label = id + ".sound-guard"
+    }
+
+    func start() throws {
+        if service.status == .notRegistered {
+            do { try service.register() }
+            catch {
+                MixerTrace.logger.error("sound route guard registration failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+        guard service.status == .enabled else { throw SoundSession.Problem.loginGuard }
+        let deadline = DispatchTime.now() + .seconds(2)
+        repeat {
+            if let agent = Self.read(Agent.self, from: agentURL),
+               Self.recent(agent.checkedAt, at: Self.now),
+               kill(agent.pid, 0) == 0 { return }
+            Thread.sleep(forTimeInterval: 0.05)
+        } while DispatchTime.now() < deadline
+        throw SoundSession.Problem.watchdog
+    }
+
+    func heartbeat(output: String, renderedAt: UInt64) throws {
+        guard Self.recent(renderedAt, at: Self.now) else { throw SoundSession.Problem.stoppedRendering }
+        let lease = Lease(pid: getpid(), session: session, output: output, renderedAt: renderedAt)
+        try Self.write(lease, to: leaseURL)
+    }
+
+    func didHandBack() {
+        guard let lease = Self.read(Lease.self, from: leaseURL), lease.session == session,
+              let current = SoundOutput.currentUID(), current != SoundOutput.uid else { return }
+        try? FileManager.default.removeItem(at: leaseURL)
+    }
+
+    private static var now: UInt64 { DispatchTime.now().uptimeNanoseconds }
+    private static func recent(_ then: UInt64, at now: UInt64) -> Bool {
+        then > 0 && now >= then && now - then < timeout
+    }
+
+    private static func valid(_ label: String) -> Bool {
+        label.hasPrefix("gg.tico.whopper.") && label.hasSuffix(".sound-guard")
+            && label.utf8.allSatisfy { (45...46).contains($0) || (48...57).contains($0) || (97...122).contains($0) }
+    }
+
+    private static func location(_ label: String) -> URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Whoprrr Sound Recovery", isDirectory: true)
+            .appendingPathComponent(label)
+    }
+
+    private static func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? PropertyListDecoder().decode(type, from: data)
+    }
+
+    private static func write<T: Encodable>(_ value: T, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                               attributes: [.posixPermissions: 0o700])
+        try PropertyListEncoder().encode(value).write(to: url, options: .atomic)
+    }
+
+    static func watch(label: String) {
+        guard valid(label) else { return }
+        let location = location(label)
+        let agentURL = location.appendingPathExtension("agent")
+        let leaseURL = location.appendingPathExtension("lease")
+        while true {
+            autoreleasepool {
+                let time = now
+                try? write(Agent(pid: getpid(), checkedAt: time), to: agentURL)
+                guard let lease = read(Lease.self, from: leaseURL),
+                      !recent(lease.renderedAt, at: time) || kill(lease.pid, 0) != 0,
+                      SoundOutput.currentUID() == SoundOutput.uid,
+                      let latest = read(Lease.self, from: leaseURL),
+                      lease.session == latest.session, lease.renderedAt == latest.renderedAt else { return }
+                SoundOutput.recover(previousUID: lease.output, reason: "renderer heartbeat expired")
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+}
+
+public extension SoundOutput {
+    static func watchRenderer(label: String) { SoundRecovery.watch(label: label) }
+}

@@ -1,17 +1,54 @@
 // Included by the Sound variant only. The callback reads targets and keeps its ramp progress without the HAL lock.
-enum { kSoundGainTable = 'wsgn', kSoundClientCount = 128, kSoundMaxGains = 512 };
+enum { kSoundGainTable = 'wsgn', kSoundMaxGains = 512 };
 static CFDictionaryRef gGainTable;
 static _Atomic UInt32 gPendingGainBits;
 static _Atomic UInt32 gGainRampFrames = 480;
 static os_log_t gSoundLog;
 static struct {
     UInt32 id;
+    pid_t pid;
     CFStringRef bundleID;
     CFStringRef attributedClient;
     Boolean resolved;
     _Atomic UInt64 target;
     _Atomic UInt64 applied;
+    _Atomic UInt64 callRoute;
 } gClients[kSoundClientCount];
+
+static void PublishSoundCall(size_t slot) {
+    UInt32 id = gClients[slot].id;
+    UInt32 route = AssignSoundCall(id, gClients[slot].pid);
+    atomic_store_explicit(&gClients[slot].callRoute, ((UInt64)id << 32) | route, memory_order_release);
+}
+
+static OSStatus SetSoundCalls(CFPropertyListRef value) {
+    if (!value || CFGetTypeID(value) != CFArrayGetTypeID() || CFArrayGetCount(value) > kSoundClientCount) {
+        return kAudioHardwareIllegalOperationError;
+    }
+    pid_t pids[kSoundClientCount];
+    size_t count = (size_t)CFArrayGetCount(value);
+    for (size_t i = 0; i < count; i++) {
+        CFNumberRef number = CFArrayGetValueAtIndex(value, (CFIndex)i);
+        SInt64 pid;
+        if (CFGetTypeID(number) != CFNumberGetTypeID() ||
+            !CFNumberGetValue(number, kCFNumberSInt64Type, &pid) || pid < 2 || pid > INT32_MAX) {
+            return kAudioHardwareIllegalOperationError;
+        }
+        pids[i] = (pid_t)pid;
+    }
+    pthread_mutex_lock(&gMutex);
+    memcpy(gSoundCallPIDs, pids, count * sizeof(pid_t));
+    gSoundCallPIDCount = count;
+    // Free departed callers before allocating slots for newly detected clients.
+    for (size_t i = 0; i < kSoundClientCount; i++) {
+        if (gClients[i].id && !IsSoundCallPID(gClients[i].pid)) PublishSoundCall(i);
+    }
+    for (size_t i = 0; i < kSoundClientCount; i++) {
+        if (gClients[i].id && IsSoundCallPID(gClients[i].pid)) PublishSoundCall(i);
+    }
+    pthread_mutex_unlock(&gMutex);
+    return noErr;
+}
 
 static UInt32 SoundGainBits(Float32 gain) {
     UInt32 bits;
@@ -149,6 +186,8 @@ static void AddSoundClient(const AudioServerPlugInClientInfo* client) {
     }
     if (freeSlot < kSoundClientCount) {
         gClients[freeSlot].id = client->mClientID;
+        gClients[freeSlot].pid = client->mProcessID;
+        PublishSoundCall(freeSlot);
         gClients[freeSlot].bundleID = bundle;
         gClients[freeSlot].attributedClient = key;
         transition = PublishClientGain(freeSlot, PendingSoundGain(), true);
@@ -170,6 +209,8 @@ static void RemoveSoundClient(UInt32 id) {
     for (size_t i = 0; i < kSoundClientCount; i++) {
         if (gClients[i].id != id) continue;
         atomic_store_explicit(&gClients[i].target, 0, memory_order_release);
+        atomic_store_explicit(&gClients[i].callRoute, 0, memory_order_release);
+        ReleaseSoundCall(id);
         bundle = gClients[i].bundleID;
         key = gClients[i].attributedClient;
         gClients[i].bundleID = gClients[i].attributedClient = NULL;
@@ -181,7 +222,7 @@ static void RemoveSoundClient(UInt32 id) {
     if (key) CFRelease(key);
 }
 
-static void ApplySoundGain(UInt32 id, Float32* buffer, UInt32 frames) {
+static UInt32 ApplySoundGain(UInt32 id, Float32* buffer, UInt32 frames) {
     Float32 target = PendingSoundGain();
     Float32 gain = target;
     size_t slot = kSoundClientCount;
@@ -214,5 +255,8 @@ static void ApplySoundGain(UInt32 id, Float32* buffer, UInt32 frames) {
     if (slot != kSoundClientCount) {
         atomic_compare_exchange_strong_explicit(&gClients[slot].applied, &applied, SoundClientGain(id, gain),
                                                 memory_order_relaxed, memory_order_relaxed);
+        UInt64 call = atomic_load_explicit(&gClients[slot].callRoute, memory_order_acquire);
+        if ((UInt32)(call >> 32) == id) return (UInt32)call;
     }
+    return 0;
 }

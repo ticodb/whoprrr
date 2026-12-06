@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import CoreAudio
 import AudioToolbox
 import CMixerDSP
@@ -48,6 +49,8 @@ final class TapChain {
     private let sharedGain: Float
     private let limitsSharedAudio: Bool
     private let usesSound: Bool
+    private let callReturnBuffer: Int?
+    private let bypassesEffects: Bool
     var layoutFailed: Bool { whoprrr_mixer_layout_failed(mixer) }
 
     @available(macOS 14.2, *)
@@ -89,10 +92,12 @@ final class TapChain {
          mix: MixSettings = MixSettings(), plan: MixTapPlan = MixTapPlan(mix: MixSettings(), live: []),
          fadeIn: Bool = false, sharedGain: Float = 1, trace: MixerTrace, reason: String, gapStart: UInt64?,
          sound: SoundLoopback? = nil, measuresOutputPeak: Bool = false, bypassedProcesses: [AudioObjectID] = [],
+         onlyPlannedApps: Bool = false, bypassesEffects: Bool = false,
          canOpen: () -> Bool = { true }) throws {
         guard #available(macOS 14.2, *) else { throw BuildError.unsupportedOS }
         self.deviceUID = deviceUID; self.muted = muted; self.renders = renders; self.sampleRate = sampleRate; self.rack = rack
         self.trace = trace; self.sharedGain = sharedGain
+        self.bypassesEffects = bypassesEffects
         processor = EQProcessor(sampleRate: sampleRate, measuresPeak: false)
         processor.update(profile)
         self.dynamics = StereoDynamics(sampleRate: sampleRate); self.dynamics.update(dynamics)
@@ -101,9 +106,10 @@ final class TapChain {
         else {
             routing = try TapRouting(deviceUID: deviceUID, muted: muted, plan: plan, mix: mix,
                                      trace: trace, reason: reason, gapStart: gapStart,
-                                     bypassedProcesses: bypassedProcesses, canOpen: canOpen)
+                                     bypassedProcesses: bypassedProcesses, onlyPlannedApps: onlyPlannedApps, canOpen: canOpen)
         }
         usesSound = sound != nil
+        callReturnBuffer = sound?.callReturnBuffer
         limitsSharedAudio = !usesSound && muted && routing.appIDs.isEmpty
         let rampFrames = UInt32(max(1, sampleRate * 0.020))
         let streams = routing.streams
@@ -125,7 +131,8 @@ final class TapChain {
         st = AudioDeviceCreateIOProcIDWithBlock(&pidProc, aggID, nil) { [unowned self] _, inData, _, outData, _ in self.io(inData, outData) }
         guard st == noErr, let pidProc else { throw BuildError.start(st) }
         procID = pidProc
-        try HAL.disableHardwareInputs(on: aggID, procID: pidProc, count: routing.hardwareInputStreams)
+        try HAL.disableHardwareInputs(on: aggID, procID: pidProc, count: routing.hardwareInputStreams,
+                                      extra: routing.disabledExtraInputs)
         guard canOpen() else { throw BuildError.outputFormat }
         st = AudioDeviceStart(aggID, pidProc)
         guard st == noErr else { throw BuildError.start(st) }
@@ -140,15 +147,31 @@ final class TapChain {
         let hasInput = (!muted || measuresOutputPeak) && whoprrr_mixer_measure(mixer, scratchL, scratchR, UInt32(frames))
 
         if renders, frames > 0 {
-            processor.process(left: scratchL, right: scratchR, frames: frames)
-            rack.process(left: scratchL, right: scratchR, frames: frames)
-            dynamics.process(left: scratchL, right: scratchR, frames: frames)
+            if !bypassesEffects {
+                processor.process(left: scratchL, right: scratchR, frames: frames)
+                rack.process(left: scratchL, right: scratchR, frames: frames)
+                dynamics.process(left: scratchL, right: scratchR, frames: frames)
+            }
             whoprrr_mixer_finish(mixer, scratchL, scratchR, UInt32(frames))
             // A shared-only route can add a ceiling after effects and the master fade.
             if limitsSharedAudio {
                 whoprrr_mixer_apply_shared_ceiling(mixer, sharedGain, scratchL, scratchR, UInt32(frames))
             } else if sharedGain < 1 {
                 for i in 0..<frames { scratchL[i] *= sharedGain; scratchR[i] *= sharedGain }
+            }
+            if let callReturnBuffer {
+                let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData))
+                if callReturnBuffer < inputs.count {
+                    let call = inputs[callReturnBuffer]
+                    if call.mNumberChannels == 2, let data = call.mData {
+                        let samples = data.assumingMemoryBound(to: Float.self)
+                        let count = min(frames, Int(call.mDataByteSize) / (2 * MemoryLayout<Float>.size))
+                        for i in 0..<count {
+                            scratchL[i] += samples[i * 2]
+                            scratchR[i] += samples[i * 2 + 1]
+                        }
+                    }
+                }
             }
             if measuresOutputPeak && hasInput { whoprrr_mixer_measure_output(mixer, scratchL, scratchR, UInt32(frames)) }
         }
@@ -186,7 +209,7 @@ final class TapChain {
     func updateGains(_ mix: MixSettings) {
         if limitsSharedAudio { whoprrr_mixer_set_shared_ceiling(mixer, mix.unidentifiedGainCeiling) }
         for (i, id) in routing.appIDs.enumerated() {
-            whoprrr_mixer_set_gain(mixer, UInt32(i + 1), mix.apps[id]?.gain ?? 1)
+            whoprrr_mixer_set_gain(mixer, UInt32(i) + routing.appStreamOffset, mix.apps[id]?.gain ?? 1)
         }
     }
 
@@ -233,6 +256,19 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var chain: TapChain?
     private var sound: SoundSession?
     private var soundWatchdog: URL?
+    private var soundMainReadback: SoundReadback?
+    private let soundPhysical = SoundPhysicalRoutes()
+    private var soundSelection = SoundMainSelection()
+    private var soundBluetoothProfile = BluetoothMixerProfile()
+    private var soundMainAwake = true
+    private var soundPowerObservers: [NSObjectProtocol] = []
+    private var soundMainFallbackUID: String?
+    private struct SoundAttempt: Equatable {
+        let device: AudioObjectID
+        let rate: Double
+        let readback: SoundReadback
+    }
+    private var blockedSoundAttempt: SoundAttempt?
     private var measuresProcessedPeak = false
     private var soundMeter: DispatchSourceTimer?
     private var soundVolumeDevice: AudioObjectID?
@@ -275,6 +311,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var rateDevice: AudioObjectID?
     private lazy var rateListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
         self?.bluetoothProfile.streamsChanged()
+        self?.soundBluetoothProfile.streamsChanged()
         self?.scheduleReconcile()
     }
     private lazy var soundVolumeListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
@@ -304,23 +341,34 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     public func apply(_ s: OutputEQSettings, mix: MixSettings = MixSettings(), soundWatchdog: URL? = nil,
-                      measuresProcessedPeak: Bool = false) {
+                      measuresProcessedPeak: Bool = false, soundMainReadback: SoundReadback? = nil) {
         lock.lock()
+        let modeChanged = self.soundMainReadback != soundMainReadback
         settings = s
         self.mix = mix
         self.soundWatchdog = soundWatchdog
+        self.soundMainReadback = soundMainReadback
         self.measuresProcessedPeak = measuresProcessedPeak
         lock.unlock()
         work.async { [weak self] in
             guard let self else { return }
             let (settings, mix, measuresProcessedPeak) = self.configuration()
+            if modeChanged { self.blockedSoundAttempt = nil }
             if !settings.enabled {
                 self.reconcile()
                 return
             }
             self.observeIfNeeded()
-            if self.sound != nil { self.scheduleReconcile(); return }
-            if self.requestedSound() != nil { self.reconcile(); return }
+            if let sound = self.sound {
+                do { try sound.update(settings, mix: mix, apps: self.liveApps) }
+                catch { self.failSound(error) }
+                self.scheduleReconcile()
+                return
+            }
+            if self.requestedSound() != nil || self.requestedMainSound() != nil {
+                self.scheduleReconcile()
+                return
+            }
             // A fader gesture updates atomic targets immediately. Coalesce topology changes.
             self.chain?.setMeasuresOutputPeak(measuresProcessedPeak)
             self.suspendIfUnprotected(settings: settings, mix: mix)
@@ -350,7 +398,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     public func stop(completion: (@Sendable () -> Void)? = nil) {
-        lock.lock(); settings.enabled = false; soundWatchdog = nil; lock.unlock()
+        lock.lock(); settings.enabled = false; soundWatchdog = nil; soundMainReadback = nil; lock.unlock()
         work.async {
             self.cancel?()
             self.cancel = nil
@@ -367,6 +415,40 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func requestedSound() -> URL? {
         lock.lock(); defer { lock.unlock() }
         return soundWatchdog
+    }
+
+    private func requestedMainSound() -> SoundReadback? {
+        lock.lock(); defer { lock.unlock() }
+        return soundMainReadback
+    }
+
+    private func observeSoundPower(_ enabled: Bool) {
+        let center = NSWorkspace.shared.notificationCenter
+        if !enabled {
+            soundPowerObservers.forEach(center.removeObserver)
+            soundPowerObservers.removeAll()
+            soundMainAwake = true
+        } else if soundPowerObservers.isEmpty {
+            soundPowerObservers = [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification].map { name in
+                center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    guard let self else { return }
+                    self.work.async {
+                        guard self.requestedMainSound() != nil else { return }
+                        self.soundMainAwake = name == NSWorkspace.didWakeNotification
+                        if self.soundMainAwake {
+                            self.blockedSoundAttempt = nil
+                            self.soundBluetoothProfile.streamsChanged()
+                            MixerTrace.logger.notice("sound route wake")
+                            self.scheduleReconcile()
+                        } else {
+                            MixerTrace.logger.notice("sound route sleep")
+                            self.stopSound(reason: "Mac sleeping")
+                            self.soundPhysical.releaseHolds()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func observeIfNeeded() {
@@ -559,7 +641,8 @@ public final class OutputEQEngine: @unchecked Sendable {
         if !watchesBluetoothMic { stopObservingProcesses() }
         onCallBypass?([])
         handsFreeDevice = nil
-        stopSound()
+        stopSound(reason: reason)
+        resetMainSound()
         teardown(reason: reason, trace: currentTrace)
         releaseMuteCoverage()
         attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
@@ -590,7 +673,14 @@ public final class OutputEQEngine: @unchecked Sendable {
         let (s, mix, measuresProcessedPeak) = configuration()
         guard s.enabled else { turnOff(reason: "equalizer disabled"); return }
         observeProcessesIfNeeded()
-        if let watchdog = requestedSound(), sound != nil {
+        if let readback = requestedMainSound(), s.permissionVerified {
+            observeSoundPower(true)
+            if reconcileMainSound(s, mix: mix, readback: readback) { return }
+        } else {
+            if sound?.isMainRoute == true { stopSound() }
+            resetMainSound()
+        }
+        if let watchdog = requestedSound(), sound?.isMainRoute == false {
             onCallBypass?([])
             do {
                 try runSound(s, mix: mix, watchdog: watchdog)
@@ -603,7 +693,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         let reduced = Set(adjusted.apps.flatMap(\.processes))
 
         let devices = system.devices()
-        let uid = s.targetUID ?? system.defaultOutputUID()
+        let uid = soundMainFallbackUID ?? s.targetUID ?? system.defaultOutputUID()
         let dev = devices.first { $0.uid == uid && ($0.hasOutput || $0.transport == .bluetooth) }
         if let c = chain, uid != c.deviceUID, c.kind == "all outputs" { suspendRendering(c) }
         guard let dev, dev.transport != .virtual, dev.transport != .aggregate else {
@@ -838,6 +928,119 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
     }
 
+    private func resetMainSound() {
+        observeSoundPower(false)
+        soundPhysical.releaseHolds()
+        soundSelection = SoundMainSelection()
+        soundMainFallbackUID = nil
+        blockedSoundAttempt = nil
+    }
+
+    private func reconcileMainSound(_ settings: OutputEQSettings, mix: MixSettings, readback: SoundReadback) -> Bool {
+        guard soundMainAwake else { return true }
+        if sound?.isMainRoute == false { stopSound() }
+        let outputs = system.devices().filter(SoundOutput.physical)
+        let current = SoundOutput.currentUID()
+        let selected = soundSelection.select(picker: settings.targetUID, current: current, renderer: sound?.output.uid)
+        guard let target = outputs.first(where: { $0.uid == selected })
+                ?? outputs.first(where: { $0.transport == .builtIn }) ?? outputs.first else {
+            stopSound(reason: "output unavailable")
+            return false
+        }
+        soundMainFallbackUID = target.uid
+        let nominal = Self.sampleRate(target.objectID)
+        if !SoundPhysicalRoutes.canUseSound(target) {
+            giveSoundBack(to: target, reason: "output uses standard playback")
+            return false
+        }
+        observeRate(on: target.objectID)
+        if target.transport == .bluetooth {
+            switch soundBluetoothProfile.observe(deviceID: target.objectID, rate: nominal, now: .now()) {
+            case .settling:
+                if nominal.map({ target.isHandsFree(at: $0) }) == true { sound?.chain.suspend() }
+                scheduleReconcile(after: .milliseconds(100))
+                // Let standard playback continue while a newly connected device settles.
+                return sound != nil
+            case .handsFree:
+                giveSoundBack(to: target, reason: "Bluetooth hands-free")
+                return false
+            case .stereo: break
+            }
+        }
+        guard let rate = nominal, let current else { return false }
+        if current == SoundOutput.uid && sound == nil {
+            SoundOutput.recover(previousUID: target.uid, reason: "stale Sound default")
+            scheduleReconcile()
+            return true
+        }
+        guard current == SoundOutput.uid || outputs.contains(where: { $0.uid == current }) else { return false }
+
+        let attempt = SoundAttempt(device: target.objectID, rate: rate, readback: readback)
+        if blockedSoundAttempt == attempt { return false }
+        blockedSoundAttempt = nil
+
+        let calls = Set(callBypass.processIDs)
+        let pids = Set(calls.compactMap {
+            HAL.get($0, kAudioProcessPropertyPID, pid_t(0)).flatMap { $0 > 1 ? $0 : nil }
+        }).sorted()
+        do {
+            // Stop physical renderers before retaking the default. The silent holds
+            // remain active across both routes and cover the native output.
+            if current != SoundOutput.uid || sound?.output.uid != target.uid {
+                soundPhysical.pauseDirectRoutes()
+            }
+            let protected = soundPhysical.arm(devices: outputs, mix: mix, apps: liveApps)
+            let wired = outputs.filter(SoundPhysicalRoutes.canPrearm)
+            guard wired.allSatisfy({ protected.contains($0.uid) }) else { throw SoundSession.Problem.protection }
+
+            if let sound {
+                let rebuilt = try sound.follow(settings, mix: mix, apps: liveApps, target: target,
+                                               currentUID: current, callPIDs: pids) {
+                    onSoundState?(.reconnecting(output: target.name, uid: target.uid))
+                }
+                if rebuilt || current != SoundOutput.uid {
+                    onSoundState?(.running(output: target.name, uid: target.uid))
+                    onState?(.running(device: target.name, muted: true))
+                }
+            } else {
+                onSoundState?(.starting)
+                teardown(reason: "switch to Whoprrr Sound", trace: currentTrace)
+                attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
+                gapStart = nil; currentTrace = nil
+                let session = try SoundSession(settings: settings, mix: mix, apps: liveApps, rack: rack,
+                                               watchdog: nil, preferredReadback: readback, target: target, callPIDs: pids)
+                attachSound(session)
+                muteCoverage.release()
+                scheduleReconcile(after: .milliseconds(350))
+            }
+            if current != SoundOutput.uid { scheduleReconcile(after: .milliseconds(350)) }
+            if let soundID = HAL.defaultDevice(SoundOutput.defaultOutput), SoundOutput.currentUID() == SoundOutput.uid {
+                reportFailures(soundPhysical.updateDirectRoutes(devices: outputs, sound: soundID, settings: settings,
+                                                                mix: mix, apps: liveApps, calls: calls))
+            }
+            onCallBypass?(callBypass.names)
+            return true
+        } catch {
+            blockedSoundAttempt = attempt
+            let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+            MixerTrace.logger.error("sound route fallback: \(message, privacy: .public)")
+            stopSound(handBackTo: target.uid, reason: "renderer unavailable")
+            soundPhysical.releaseHolds()
+            onSoundState?(.failed(message))
+            return false
+        }
+    }
+
+    private func giveSoundBack(to target: AudioDeviceInfo, reason: String) {
+        guard sound != nil else { return }
+        stopSound(handBackTo: target.uid, reason: reason)
+        soundPhysical.releaseHolds()
+        MixerTrace.logger.notice("sound route fallback output=\(target.name, privacy: .public) reason=\(reason, privacy: .public)")
+        if reason == "Bluetooth hands-free" {
+            onSoundState?(.failed(SoundSession.Problem.handsFreeOutput.errorDescription ?? reason))
+        }
+    }
+
     private func runSound(_ settings: OutputEQSettings, mix: MixSettings, watchdog: URL) throws {
         if let sound {
             guard sound.settings.targetUID == settings.targetUID else { throw SoundSession.Problem.changedOutput }
@@ -851,6 +1054,10 @@ public final class OutputEQEngine: @unchecked Sendable {
         attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
         gapStart = nil; currentTrace = nil
         let session = try SoundSession(settings: settings, mix: mix, apps: liveApps, rack: rack, watchdog: watchdog)
+        attachSound(session)
+    }
+
+    private func attachSound(_ session: SoundSession) {
         sound = session
         let volumeDevice = session.volumeBridge.deviceID
         var volumeProperty = HAL.address(SoundVolumeBridge.selector)
@@ -868,12 +1075,19 @@ public final class OutputEQEngine: @unchecked Sendable {
             do {
                 let (settings, mix, _) = self.configuration()
                 try sound.update(settings, mix: mix, apps: self.liveApps)
-                try self.refreshSoundRenderer(sound)
-                self.observeRate(on: sound.output.objectID)
+                if sound.isMainRoute {
+                    try sound.heartbeat()
+                } else {
+                    try self.refreshSoundRenderer(sound)
+                    self.observeRate(on: sound.output.objectID)
+                }
                 sound.volumeBridge.synchronize(output: sound.output)
             } catch {
-                self.failSound(error)
-                self.reconcile()
+                if sound.isMainRoute { self.scheduleReconcile() }
+                else {
+                    self.failSound(error)
+                    self.reconcile()
+                }
             }
         }
         timer.resume()
@@ -887,7 +1101,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         if recovered { onSoundState?(.running(output: sound.output.name, uid: sound.output.uid)) }
     }
 
-    private func stopSound() {
+    private func stopSound(handBackTo: String? = nil, reason: String = "session ended") {
         guard let sound else { return }
         soundMeter?.cancel(); soundMeter = nil
         if let soundVolumeDevice {
@@ -895,7 +1109,8 @@ public final class OutputEQEngine: @unchecked Sendable {
             AudioObjectRemovePropertyListenerBlock(soundVolumeDevice, &property, work, soundVolumeListener)
             self.soundVolumeDevice = nil
         }
-        sound.stop()
+        soundPhysical.pauseDirectRoutes()
+        sound.stop(handBackTo: handBackTo, reason: reason)
         self.sound = nil
         rack.clear()
         onSoundState?(.off)
