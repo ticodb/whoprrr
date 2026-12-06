@@ -8,7 +8,7 @@ if [[ "${1:-}" == sound ]]; then
   NAME=WhopperSound
   DEFINES=(-DWHOPRRR_SOUND)
 fi
-OUT="build/$NAME.driver"
+OUT="${WHOPRRR_DRIVER_BUILD_DIR:-build}/$NAME.driver"
 rm -rf "$OUT"; mkdir -p "$OUT/Contents/MacOS"
 clang -bundle -O2 -Wall -Wextra "${DEFINES[@]}" -arch arm64 -arch x86_64 -mmacosx-version-min=14.0 \
   -framework CoreAudio -framework CoreFoundation \
@@ -17,7 +17,7 @@ if [[ "$NAME" == WhopperSound ]]; then
   sed -e 's/WhopperMic/WhopperSound/g' -e 's/gg.tico.whopper.mic/gg.tico.whopper.sound/g' \
     -e 's/8F4A1B2C-5D3E-4F60-9A7B-2C1D0E9F8A71/92701478-DBD2-44D8-8C47-0CBFB4022534/g' \
     WhopperMic/Info.plist > "$OUT/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 3' "$OUT/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 4' "$OUT/Contents/Info.plist"
 else
   cp WhopperMic/Info.plist "$OUT/Contents/Info.plist"
 fi

@@ -111,6 +111,7 @@ static void testNativeControls(AudioObjectID device, AudioObjectID output) {
           "native control values start at the physical device's values");
     checkVolumeState(device, 0.35f, 1, 0, 0, "mirroring never issues a hardware request");
 
+    CHECK(setGainForKey(device, CFSTR("@pending"), 1) == noErr, "arms unity when there are no saved adjustments");
     AudioServerPlugInIOCycleInfo cycle = {0};
     Float32 samples[] = {0.8f, -0.8f};
     I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, samples, NULL);
@@ -131,13 +132,33 @@ static void testNativeControls(AudioObjectID device, AudioObjectID output) {
 }
 
 static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID output) {
-    AudioServerPlugInCustomPropertyInfo custom[2];
+    AudioServerPlugInCustomPropertyInfo custom[3];
     OSStatus status = get(device, kAudioObjectPropertyCustomPropertyInfoList, kAudioObjectPropertyScopeGlobal,
                           0, NULL, &custom, sizeof custom, NULL);
-    CHECK(status == noErr && custom[0].mSelector == 'wsgn' && custom[1].mSelector == 'wsvc' &&
+    CHECK(status == noErr && custom[0].mSelector == 'wsgn' && custom[1].mSelector == 'wsvc' && custom[2].mSelector == 'wstm' &&
           custom[0].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList &&
           custom[1].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
-          "registers gain and volume state for HAL property-list transport");
+          "registers gain, volume and timing for HAL property-list transport");
+    AudioServerPlugInIOCycleInfo idle = {0};
+    Float32 cold[] = {1, -1};
+    I->DoIOOperation(drv, device, output, 0, kAudioServerPlugInIOOperationProcessOutput, 1, &idle, cold, NULL);
+    CHECK(cold[0] == 0 && cold[1] == 0, "a cold driver without settings is silent");
+
+    SInt64 values[] = { 1192, 64 };
+    const void* timingValues[] = {
+        CFNumberCreate(NULL, kCFNumberSInt64Type, &values[0]),
+        CFNumberCreate(NULL, kCFNumberSInt64Type, &values[1]),
+    };
+    CFArrayRef timing = CFArrayCreate(NULL, timingValues, 2, &kCFTypeArrayCallBacks);
+    CHECK(setProperty(device, 'wstm', sizeof timing, &timing) == noErr, "accepts output timing");
+    UInt32 latency = 0, safety = 0, inputLatency = 1;
+    get(device, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, 0, NULL, &latency, sizeof latency, NULL);
+    get(device, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput, 0, NULL, &safety, sizeof safety, NULL);
+    get(device, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput, 0, NULL, &inputLatency, sizeof inputLatency, NULL);
+    CHECK(latency == 1192 && safety == 64 && inputLatency == 0, "reports measured output latency and safety offset only for output");
+    CFRelease(timing);
+    CFRelease(timingValues[0]);
+    CFRelease(timingValues[1]);
     testNativeControls(device, output);
     CHECK(setGain(device, 0.25) == noErr, "saved gains can be armed before any player joins");
     CHECK(setGain(device, 2) != noErr, "rejects out-of-range settings");
@@ -153,15 +174,15 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID o
     I->DoIOOperation(drv, device, output, app.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, first, NULL);
     I->DoIOOperation(drv, device, output, other.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
     CHECK(first[0] == 0.2f && first[1] == -0.2f, "saved attenuation applies to the first stereo sample");
-    CHECK(second[0] == 0.4f && second[1] == -0.4f, "unidentified app audio keeps its level");
+    CHECK(second[0] == 0.1f && second[1] == -0.1f, "unidentified clients use the lowest gain");
     CHECK(setGain(device, 0) == noErr, "running clients can be adjusted");
     I->DoIOOperation(drv, device, output, app.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, first, NULL);
-    CHECK(first[0] == 0 && first[1] == 0, "mute does not affect the other client");
+    CHECK(first[0] == 0 && first[1] == 0, "mute takes effect in the first sample");
     I->RemoveDeviceClient(drv, device, &app);
     AudioServerPlugInClientInfo replacement = { .mClientID = 10 };
     I->AddDeviceClient(drv, device, &replacement);
     I->DoIOOperation(drv, device, output, replacement.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
-    CHECK(second[0] == 0.4f && second[1] == -0.4f, "a reused HAL client ID does not inherit gain");
+    CHECK(second[0] == 0 && second[1] == 0, "a reused HAL client ID uses the pending mute");
     I->RemoveDeviceClient(drv, device, &replacement);
     I->RemoveDeviceClient(drv, device, &other);
 
@@ -176,9 +197,46 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID o
     I->DoIOOperation(drv, device, output, helper.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, first, NULL);
     I->DoIOOperation(drv, device, output, unrelated.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
     CHECK(first[0] == 0.2f && first[1] == -0.2f, "attributed helper's first sample uses its owner's gain");
-    CHECK(second[0] == 0.8f && second[1] == -0.8f, "the same helper bundle in another browser keeps its own gain");
+    CHECK(second[0] == 0.2f && second[1] == -0.2f, "a different PID with the same bundle remains pending");
+    CHECK(setGainForKey(device, CFSTR("@pending"), 0) == noErr, "mutes unresolved clients");
+    Float32 rise[1024];
+    for (size_t i = 0; i < 1024; i++) rise[i] = 1;
+    I->DoIOOperation(drv, device, output, unrelated.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, rise, NULL);
+    CHECK(rise[0] == 0, "an unresolved client drops to the new ceiling immediately");
+    rise[0] = 1;
+    CHECK(setGainForKey(device, CFSTR(":pid:201:com.apple.WebKit.GPU"), 0.8f) == noErr, "resolves a playing helper");
+    I->DoIOOperation(drv, device, output, unrelated.mClientID, kAudioServerPlugInIOOperationProcessOutput, 512, &cycle, rise, NULL);
+    CHECK(rise[0] > 0 && rise[0] < 0.01f && rise[1022] == 0.8f,
+          "rises from silence to the resolved level without overshoot");
     I->RemoveDeviceClient(drv, device, &helper);
     I->RemoveDeviceClient(drv, device, &unrelated);
+
+    for (UInt32 id = 100; id < 229; id++) {
+        AudioServerPlugInClientInfo client = { .mClientID = id, .mBundleID = CFSTR("test.whoprrr.player") };
+        I->AddDeviceClient(drv, device, &client);
+    }
+    CHECK(setGainForKey(device, CFSTR("@pending"), 0.08f) == noErr, "arms gain for a full client table");
+    Float32 overflow[] = { 1, -1 };
+    I->DoIOOperation(drv, device, output, 228, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, overflow, NULL);
+    CHECK(overflow[0] == 0.08f && overflow[1] == -0.08f, "an overflow client cannot bypass the ceiling");
+    CFMutableDictionaryRef oversized = CFDictionaryCreateMutable(NULL, 513, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    Float32 zero = 0;
+    CFNumberRef muteLevel = CFNumberCreate(NULL, kCFNumberFloat32Type, &zero);
+    for (int n = 0; n < 513; n++) {
+        CFStringRef key = CFStringCreateWithFormat(NULL, NULL, CFSTR("test.%d"), n);
+        CFDictionarySetValue(oversized, key, muteLevel);
+        CFRelease(key);
+    }
+    CHECK(setProperty(device, 'wsgn', sizeof oversized, &oversized) == noErr, "oversized settings replace the stale table");
+    overflow[0] = 1; overflow[1] = -1;
+    I->DoIOOperation(drv, device, output, 228, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, overflow, NULL);
+    CHECK(overflow[0] == 0 && overflow[1] == 0, "the overflow table applies its mute immediately");
+    CFRelease(muteLevel);
+    CFRelease(oversized);
+    for (UInt32 id = 100; id < 229; id++) {
+        AudioServerPlugInClientInfo client = { .mClientID = id };
+        I->RemoveDeviceClient(drv, device, &client);
+    }
 
     I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 1, &cycle, second, NULL);
     cycle.mInputTime.mSampleTime += 16384;

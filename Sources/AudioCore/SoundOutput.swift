@@ -138,6 +138,7 @@ final class SoundSession {
         do {
             try updateGains(mix.soundGains(for: apps))
             try Self.startRenderer(chain)
+            publishTiming(for: chain, output: output)
             try launchGuard(watchdog)
             guard SoundOutput.currentUID() == previous.uid else { throw Problem.changedOutput }
             guard volumeBridge.attach(to: output) else { throw Problem.volumeControl }
@@ -195,6 +196,25 @@ final class SoundSession {
         guard guardProcess.isRunning else { throw Problem.watchdog }
     }
 
+    private func publishTiming(for renderer: TapChain, output: AudioDeviceInfo) {
+        let scope = kAudioObjectPropertyScopeOutput
+        let deviceLatency = HAL.get(output.objectID, kAudioDevicePropertyLatency, scope: scope, UInt32(0)) ?? 0
+        let streamLatency = HAL.objectIDs(output.objectID, kAudioDevicePropertyStreams, scope: scope)
+            .compactMap { HAL.get($0, kAudioStreamPropertyLatency, UInt32(0)) }.max() ?? 0
+        let safety = HAL.get(output.objectID, kAudioDevicePropertySafetyOffset, scope: scope, UInt32(0)) ?? 0
+        let buffer = renderer.bufferFrameSize ?? 0
+        let soundRate = HAL.get(sound.objectID, kAudioDevicePropertyNominalSampleRate, renderer.sampleRate)
+            ?? renderer.sampleRate
+        let ratio = soundRate.isFinite && soundRate > 0 ? soundRate / renderer.sampleRate : 1
+        let latencyFrames = UInt32(clamping: Int64(ceil((Double(deviceLatency) + Double(streamLatency) + Double(buffer)) * ratio)))
+        let safetyFrames = UInt32(clamping: Int64(ceil(Double(safety) * ratio)))
+        let timing = [latencyFrames, safetyFrames] as NSArray
+        let status = HAL.set(sound.objectID, 0x7773746d, Unmanaged.passUnretained(timing)) // 'wstm'
+        if status != noErr {
+            MixerTrace.logger.error("sound route timing update failed status=\(status, privacy: .public)")
+        }
+    }
+
     private func updateGains(_ next: [String: Float]) throws {
         guard next != gains else { return }
         let table = next as NSDictionary
@@ -250,6 +270,7 @@ final class SoundSession {
             }
             chain = replacement
             output = currentOutput
+            publishTiming(for: replacement, output: currentOutput)
             MixerTrace.logger.notice("Sound renderer reconnected")
             return true
         }

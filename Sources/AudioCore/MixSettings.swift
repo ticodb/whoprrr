@@ -38,6 +38,7 @@ public struct MixSettings: Codable, Equatable, Sendable {
 
     func soundGains(for liveApps: [MixApp]) -> [String: Float] {
         var gains = apps.mapValues(\.gain)
+        gains["@pending"] = apps.values.map(\.gain).min() ?? 1
         for app in liveApps {
             guard let adjustment = apps[app.id] else { continue }
             for client in app.soundClients {

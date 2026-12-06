@@ -55,6 +55,7 @@ final class TapChain {
         (routing as? TapRouting)?.excludeFromSharedTap(processes)
     }
     private var aggregateID: AudioObjectID { routing.aggregateID }
+    var bufferFrameSize: UInt32? { HAL.get(aggregateID, kAudioDevicePropertyBufferFrameSize, UInt32(0)) }
     private var procID: AudioDeviceIOProcID?
     let processor: EQProcessor
     let dynamics: StereoDynamics

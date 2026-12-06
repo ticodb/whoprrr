@@ -450,7 +450,7 @@ final class AudioModel: ObservableObject {
     private static func readSoundDriver() -> SoundDriverState {
         let installed = URL(fileURLWithPath: SoundOutput.driverPath, isDirectory: true)
         guard FileManager.default.fileExists(atPath: installed.path) else { return .missing }
-        return (DriverInstaller.version(at: installed) ?? 0) >= 3 ? .ready : .needsUpdate
+        return (DriverInstaller.version(at: installed) ?? 0) >= 4 ? .ready : .needsUpdate
     }
 
     private static func readMicDriverUpdate() -> Bool {

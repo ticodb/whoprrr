@@ -183,7 +183,7 @@ final class MixerTests: XCTestCase {
         var mix = MixSettings()
         mix.set("gg.tico.brwsrrr", volume: 0.25, muted: false, name: "brwsrrr")
         XCTAssertEqual(mix.soundGains(for: playback.update(groups)), [
-            "gg.tico.brwsrrr": 0.25, ":pid:21:com.apple.WebKit.GPU": 0.25,
+            "gg.tico.brwsrrr": 0.25, ":pid:21:com.apple.WebKit.GPU": 0.25, "@pending": 0.25,
         ])
     }
 

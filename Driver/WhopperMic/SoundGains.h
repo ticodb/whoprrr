@@ -1,0 +1,192 @@
+// Included by the Sound variant only. The callback reads targets and keeps its ramp progress without the HAL lock.
+enum { kSoundGainTable = 'wsgn', kSoundClientCount = 128, kSoundMaxGains = 512 };
+static CFDictionaryRef gGainTable;
+static _Atomic UInt32 gPendingGainBits;
+static _Atomic UInt32 gGainRampFrames = 480;
+static os_log_t gSoundLog;
+static struct {
+    UInt32 id;
+    CFStringRef bundleID;
+    CFStringRef attributedClient;
+    Boolean resolved;
+    _Atomic UInt64 target;
+    _Atomic UInt64 applied;
+} gClients[kSoundClientCount];
+
+static UInt32 SoundGainBits(Float32 gain) {
+    UInt32 bits;
+    memcpy(&bits, &gain, sizeof(bits));
+    return bits;
+}
+
+static Float32 SoundGainFromBits(UInt32 bits) {
+    Float32 gain;
+    memcpy(&gain, &bits, sizeof(gain));
+    return gain;
+}
+
+static UInt64 SoundClientGain(UInt32 id, Float32 gain) {
+    return ((UInt64)id << 32) | SoundGainBits(gain);
+}
+
+static Float32 PendingSoundGain(void) {
+    return SoundGainFromBits(atomic_load_explicit(&gPendingGainBits, memory_order_relaxed));
+}
+
+// Called under the control lock. Return the attribution transition for logging after unlocking.
+static int PublishClientGain(size_t slot, Float32 pending, Boolean newClient) {
+    CFNumberRef value = NULL;
+    if (gGainTable) {
+        CFStringRef client = gClients[slot].attributedClient;
+        CFStringRef bundle = gClients[slot].bundleID;
+        if (client) value = CFDictionaryGetValue(gGainTable, client);
+        if (!value && bundle) value = CFDictionaryGetValue(gGainTable, bundle);
+    }
+    Float32 gain = pending;
+    if (value) CFNumberGetValue(value, kCFNumberFloat32Type, &gain);
+    const UInt64 state = SoundClientGain(gClients[slot].id, gain);
+    if (newClient) atomic_store_explicit(&gClients[slot].applied, state, memory_order_relaxed);
+    atomic_store_explicit(&gClients[slot].target, state, memory_order_release);
+    Boolean resolved = value != NULL;
+    int change = newClient || resolved != gClients[slot].resolved ? (resolved ? 1 : -1) : 0;
+    gClients[slot].resolved = resolved;
+    return change;
+}
+
+typedef struct {
+    Boolean valid;
+    Float32 minimum;
+} SoundGainValidation;
+
+static void ValidateGain(const void* key, const void* value, void* context) {
+    SoundGainValidation* validation = context;
+    Float32 gain;
+    if (CFGetTypeID(key) != CFStringGetTypeID() || CFGetTypeID(value) != CFNumberGetTypeID() ||
+        !CFNumberGetValue(value, kCFNumberFloat32Type, &gain) || !isfinite(gain) || gain < 0 || gain > 1) {
+        validation->valid = false;
+    } else {
+        validation->minimum = fminf(validation->minimum, gain);
+    }
+}
+
+static void LogClientGain(UInt32 id, int transition) {
+    if (transition < 0) os_log(gSoundLog, "sound route gain-pending client=%{public}u", id);
+    if (transition > 0) os_log(gSoundLog, "sound route gain-resolved client=%{public}u", id);
+}
+
+static OSStatus SetGainTable(CFPropertyListRef value) {
+    if (!value || CFGetTypeID(value) != CFDictionaryGetTypeID()) return kAudioHardwareIllegalOperationError;
+    CFDictionaryRef table = value;
+    CFIndex count = CFDictionaryGetCount(table);
+    SoundGainValidation validation = { .valid = true, .minimum = 1 };
+    CFDictionaryApplyFunction(table, ValidateGain, &validation);
+    if (!validation.valid) return kAudioHardwareIllegalOperationError;
+    // An old sender can exceed the table limit. Apply its new ceiling to everyone instead of
+    // leaving obsolete exact gains in place or taking a partial table as authoritative.
+    CFDictionaryRef next = count && count <= kSoundMaxGains ? CFDictionaryCreateCopy(NULL, table) : NULL;
+    if (count > kSoundMaxGains) {
+        os_log(gSoundLog, "sound route gain-pending table overflow entries=%{public}ld", count);
+    }
+    UInt32 ids[kSoundClientCount] = {0};
+    int transitions[kSoundClientCount] = {0};
+    pthread_mutex_lock(&gMutex);
+    CFDictionaryRef previous = gGainTable;
+    gGainTable = next;
+    Float32 pending = count ? validation.minimum : PendingSoundGain();
+    if (pending < PendingSoundGain()) {
+        atomic_store_explicit(&gPendingGainBits, SoundGainBits(pending), memory_order_relaxed);
+    }
+    for (size_t i = 0; i < kSoundClientCount; i++) {
+        ids[i] = gClients[i].id;
+        if (ids[i]) transitions[i] = PublishClientGain(i, pending, false);
+    }
+    atomic_store_explicit(&gPendingGainBits, SoundGainBits(pending), memory_order_relaxed);
+    pthread_mutex_unlock(&gMutex);
+    if (previous) CFRelease(previous);
+    for (size_t i = 0; i < kSoundClientCount; i++) LogClientGain(ids[i], transitions[i]);
+    return noErr;
+}
+
+static void AddSoundClient(const AudioServerPlugInClientInfo* client) {
+    CFStringRef bundle = client->mBundleID ? CFRetain(client->mBundleID) : NULL;
+    CFStringRef key = client->mProcessID > 0 && bundle
+        ? CFStringCreateWithFormat(NULL, NULL, CFSTR(":pid:%d:%@"), client->mProcessID, bundle) : NULL;
+    size_t freeSlot = kSoundClientCount;
+    int transition = 0;
+    pthread_mutex_lock(&gMutex);
+    for (size_t i = 0; i < kSoundClientCount; i++) {
+        if (gClients[i].id == client->mClientID) {
+            freeSlot = kSoundClientCount;
+            break;
+        }
+        if (!gClients[i].id && freeSlot == kSoundClientCount) freeSlot = i;
+    }
+    if (freeSlot < kSoundClientCount) {
+        gClients[freeSlot].id = client->mClientID;
+        gClients[freeSlot].bundleID = bundle;
+        gClients[freeSlot].attributedClient = key;
+        transition = PublishClientGain(freeSlot, PendingSoundGain(), true);
+    }
+    pthread_mutex_unlock(&gMutex);
+    if (freeSlot == kSoundClientCount) {
+        if (bundle) CFRelease(bundle);
+        if (key) CFRelease(key);
+        os_log(gSoundLog, "sound route gain-pending untracked client=%{public}u", client->mClientID);
+    } else {
+        LogClientGain(client->mClientID, transition);
+    }
+}
+
+static void RemoveSoundClient(UInt32 id) {
+    CFStringRef bundle = NULL;
+    CFStringRef key = NULL;
+    pthread_mutex_lock(&gMutex);
+    for (size_t i = 0; i < kSoundClientCount; i++) {
+        if (gClients[i].id != id) continue;
+        atomic_store_explicit(&gClients[i].target, 0, memory_order_release);
+        bundle = gClients[i].bundleID;
+        key = gClients[i].attributedClient;
+        gClients[i].bundleID = gClients[i].attributedClient = NULL;
+        gClients[i].id = 0;
+        break;
+    }
+    pthread_mutex_unlock(&gMutex);
+    if (bundle) CFRelease(bundle);
+    if (key) CFRelease(key);
+}
+
+static void ApplySoundGain(UInt32 id, Float32* buffer, UInt32 frames) {
+    Float32 target = PendingSoundGain();
+    Float32 gain = target;
+    size_t slot = kSoundClientCount;
+    UInt64 applied = 0;
+    if (id) {
+        for (size_t i = 0; i < kSoundClientCount; i++) {
+            UInt64 state = atomic_load_explicit(&gClients[i].target, memory_order_acquire);
+            if ((UInt32)(state >> 32) != id) continue;
+            slot = i;
+            target = SoundGainFromBits((UInt32)state);
+            applied = atomic_load_explicit(&gClients[i].applied, memory_order_relaxed);
+            gain = (UInt32)(applied >> 32) == id ? SoundGainFromBits((UInt32)applied) : PendingSoundGain();
+            break;
+        }
+    }
+    // Attenuation and mute take effect immediately. Only rises are interpolated.
+    gain = fminf(gain, target);
+    if (gain < target) {
+        Float32 step = 1.0f / atomic_load_explicit(&gGainRampFrames, memory_order_relaxed);
+        for (size_t frame = 0; frame < frames; frame++) {
+            gain = fminf(target, gain + step);
+            buffer[frame * kChannels] *= gain;
+            buffer[frame * kChannels + 1] *= gain;
+        }
+    } else if (gain == 0) {
+        memset(buffer, 0, (size_t)frames * kChannels * sizeof(Float32));
+    } else if (gain < 1) {
+        for (size_t i = 0; i < (size_t)frames * kChannels; i++) buffer[i] *= gain;
+    }
+    if (slot != kSoundClientCount) {
+        atomic_compare_exchange_strong_explicit(&gClients[slot].applied, &applied, SoundClientGain(id, gain),
+                                                memory_order_relaxed, memory_order_relaxed);
+    }
+}
