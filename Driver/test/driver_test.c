@@ -132,11 +132,11 @@ static void testNativeControls(AudioObjectID device, AudioObjectID output) {
 }
 
 static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID callInput, AudioObjectID output) {
-    AudioServerPlugInCustomPropertyInfo custom[5];
+    AudioServerPlugInCustomPropertyInfo custom[6];
     OSStatus status = get(device, kAudioObjectPropertyCustomPropertyInfoList, kAudioObjectPropertyScopeGlobal,
                           0, NULL, &custom, sizeof custom, NULL);
     CHECK(status == noErr && custom[0].mSelector == 'wsgn' && custom[1].mSelector == 'wsvc' && custom[2].mSelector == 'wstm' &&
-          custom[3].mSelector == 'wscb' && custom[4].mSelector == 'wsrt' &&
+          custom[3].mSelector == 'wscb' && custom[4].mSelector == 'wsrt' && custom[5].mSelector == 'wsdg' &&
           custom[0].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList &&
           custom[1].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
           "registers gain, volume and timing for HAL property-list transport");
@@ -174,6 +174,18 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID c
     Float32 second[] = {0.4f, -0.4f};
     I->DoIOOperation(drv, device, output, app.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, first, NULL);
     I->DoIOOperation(drv, device, output, other.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
+    CFArrayRef diagnostics = NULL;
+    status = get(device, 'wsdg', kAudioObjectPropertyScopeGlobal, 0, NULL, &diagnostics, sizeof diagnostics, NULL);
+    CHECK(status == noErr && diagnostics && CFArrayGetCount(diagnostics) == 2, "diagnostics report both registered clients");
+    if (diagnostics) {
+        CFArrayRef row = CFArrayGetValueAtIndex(diagnostics, 0);
+        SInt64 registered = 0, firstOutput = 0, resolved = 0;
+        CFNumberGetValue(CFArrayGetValueAtIndex(row, 2), kCFNumberSInt64Type, &registered);
+        CFNumberGetValue(CFArrayGetValueAtIndex(row, 3), kCFNumberSInt64Type, &firstOutput);
+        CFNumberGetValue(CFArrayGetValueAtIndex(row, 4), kCFNumberSInt64Type, &resolved);
+        CHECK(registered > 0 && resolved >= registered && firstOutput >= resolved, "diagnostics identify gain resolution before first output");
+        CFRelease(diagnostics);
+    }
     CHECK(first[0] == 0.2f && first[1] == -0.2f, "saved attenuation applies to the first stereo sample");
     CHECK(second[0] == 0.1f && second[1] == -0.1f, "unidentified clients use the lowest gain");
     CHECK(setGain(device, 0) == noErr, "running clients can be adjusted");
@@ -240,9 +252,22 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID c
     overflow[0] = 1; overflow[1] = -1;
     I->DoIOOperation(drv, device, output, 228, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, overflow, NULL);
     CHECK(overflow[0] == 0 && overflow[1] == 0, "the overflow table applies its mute immediately");
+    CFMutableDictionaryRef promotion = CFDictionaryCreateMutable(NULL, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    Float32 newGain = 0.25f;
+    CFNumberRef exactLevel = CFNumberCreate(NULL, kCFNumberFloat32Type, &newGain);
+    CFDictionarySetValue(promotion, CFSTR("@pending"), muteLevel);
+    CFDictionarySetValue(promotion, CFSTR("test.whoprrr.player"), exactLevel);
+    CHECK(setProperty(device, 'wsgn', sizeof promotion, &promotion) == noErr, "restores an exact gain while the client is queued");
+    CFRelease(exactLevel);
+    CFRelease(promotion);
+    AudioServerPlugInClientInfo leaving = { .mClientID = 100 };
+    I->RemoveDeviceClient(drv, device, &leaving);
+    for (size_t i = 0; i < 1024; i++) rise[i] = 1;
+    I->DoIOOperation(drv, device, output, 228, kAudioServerPlugInIOOperationProcessOutput, 512, &cycle, rise, NULL);
+    CHECK(rise[0] > 0 && rise[0] < 0.01f && rise[1022] == 0.25f, "a queued client ramps to its gain when a slot becomes free");
     CFRelease(muteLevel);
     CFRelease(oversized);
-    for (UInt32 id = 100; id < 229; id++) {
+    for (UInt32 id = 101; id < 229; id++) {
         AudioServerPlugInClientInfo client = { .mClientID = id };
         I->RemoveDeviceClient(drv, device, &client);
     }

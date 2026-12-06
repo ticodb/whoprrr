@@ -651,6 +651,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         handsFreeDevice = nil
         stopSound(reason: reason)
         resetMainSound()
+        soundPhysical.releaseHolds()
         teardown(reason: reason, trace: currentTrace)
         releaseMuteCoverage()
         attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
@@ -705,6 +706,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         let dev = devices.first { $0.uid == uid && ($0.hasOutput || $0.transport == .bluetooth) }
         if let c = chain, uid != c.deviceUID, c.kind == "all outputs" { suspendRendering(c) }
         guard let dev, dev.transport != .virtual, dev.transport != .aggregate else {
+            soundPhysical.releaseHolds()
             observeRate(on: nil)
             handsFreeDevice = nil
             let message = dev.map { "\($0.name) is a virtual device (eqMac?). Pick a real output, or quit eqMac." } ?? "No output device"
@@ -859,6 +861,14 @@ public final class OutputEQEngine: @unchecked Sendable {
             // hold failed. The next reconciliation can still establish coverage.
             scheduleReconcile(after: .seconds(1))
         }
+        if soundPhysical.hasHolds {
+            let standardRendered = chain.map {
+                $0.deviceUID == dev.uid && $0.muted && $0.renderedAt != 0 && !$0.suspended && !$0.layoutFailed
+            } ?? false
+            if !s.permissionVerified || muteCoverage.covers(reduced, on: dev.uid) || standardRendered {
+                soundPhysical.releaseHolds()
+            }
+        }
         guard profile(for: dev, expectedRate: rate) == .stereo else { scheduleReconcile(); return }
         if !reassigned.isEmpty { suspendIfUnprotected(settings: s, mix: mix) }
         if !startTimedOut, !bypassChanged, let c = chain, fadeBeforeRebuild(c) { return }
@@ -938,7 +948,6 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func resetMainSound() {
         observeSoundPower(false)
-        soundPhysical.releaseHolds()
         soundSelection = SoundMainSelection()
         soundMainFallbackUID = nil
         blockedSoundAttempt = nil
@@ -1033,7 +1042,6 @@ public final class OutputEQEngine: @unchecked Sendable {
             let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
             MixerTrace.logger.error("sound route fallback: \(message, privacy: .public)")
             stopSound(handBackTo: target.uid, reason: "renderer unavailable")
-            soundPhysical.releaseHolds()
             onSoundState?(.failed(message))
             return false
         }
@@ -1042,7 +1050,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func giveSoundBack(to target: AudioDeviceInfo, reason: String) {
         guard sound != nil else { return }
         stopSound(handBackTo: target.uid, reason: reason)
-        soundPhysical.releaseHolds()
+        if !SoundPhysicalRoutes.canPrearm(target) { soundPhysical.releaseHolds() }
         MixerTrace.logger.notice("sound route fallback output=\(target.name, privacy: .public) reason=\(reason, privacy: .public)")
         if reason == "Bluetooth hands-free" {
             onSoundState?(.failed(SoundSession.Problem.handsFreeOutput.errorDescription ?? reason))
@@ -1078,6 +1086,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         onSoundState?(.running(output: session.output.name, uid: session.output.uid))
         let timer = DispatchSource.makeTimerSource(queue: work)
         timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(30))
+        var checksDirectRoutes = false
         timer.setEventHandler { [weak self] in
             guard let self, let sound = self.sound else { return }
             do {
@@ -1085,6 +1094,9 @@ public final class OutputEQEngine: @unchecked Sendable {
                 try sound.update(settings, mix: mix, apps: self.liveApps)
                 if sound.isMainRoute {
                     try sound.heartbeat()
+                    checksDirectRoutes.toggle()
+                    // The process can change its output device without a process-list or activity event.
+                    if checksDirectRoutes { self.scheduleReconcile() }
                 } else {
                     try self.refreshSoundRenderer(sound)
                     self.observeRate(on: sound.output.objectID)

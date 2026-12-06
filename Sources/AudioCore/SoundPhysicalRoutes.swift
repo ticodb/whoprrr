@@ -164,5 +164,7 @@ final class SoundPhysicalRoutes {
         return failed
     }
 
+    var hasHolds: Bool { !holds.isEmpty }
+
     func releaseHolds() { holds.removeAll() }
 }

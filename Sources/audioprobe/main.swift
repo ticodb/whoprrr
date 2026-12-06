@@ -21,6 +21,28 @@ case "sound-guard":
 case "sound-guard-agent":
     guard let label = args.dropFirst().first else { exit(1) }
     SoundOutput.watchRenderer(label: label)
+case "sound-diagnostics":
+    let duration = flag("--seconds", 20)
+    guard duration.isFinite, duration > 0 else { exit(1) }
+    var timebase = mach_timebase_info_data_t()
+    mach_timebase_info(&timebase)
+    let millisecondsPerTick = Double(timebase.numer) / Double(timebase.denom) / 1_000_000
+    var previous: [Int64: [Int64]] = [:]
+    let deadline = Date().addingTimeInterval(duration)
+    repeat {
+        guard let rows = SoundOutput.diagnostics() else { print("Sound diagnostics are unavailable"); exit(1) }
+        var current: [Int64: [Int64]] = [:]
+        for row in rows where row.count == 5 {
+            let pid = row[0], client = row[1], registered = row[2], firstOutput = row[3], resolved = row[4]
+            current[client] = row
+            guard row != previous[client] else { continue }
+            let lead = firstOutput > 0 && resolved > 0
+                ? String(format: "%.3f", Double(firstOutput - resolved) * millisecondsPerTick) : "pending"
+            print("sound route client pid=\(pid) id=\(client) registered=\(registered) first_output=\(firstOutput) resolved=\(resolved) lead_ms=\(lead)")
+        }
+        previous = current
+        Thread.sleep(forTimeInterval: 0.05)
+    } while Date() < deadline
 case "plugins":
     // audioprobe plugins [name-substring]: loads each matching effect Audio Unit in a PluginRack, pushes a sine through it, reports.
     let filter = args.dropFirst().first?.lowercased()

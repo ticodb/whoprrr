@@ -13,11 +13,11 @@ final class SoundRecovery {
 
     private struct Agent: Codable {
         let pid: pid_t
-        let checkedAt: UInt64
     }
 
     private static let timeout: UInt64 = 2_500_000_000
     private let label: String
+    private let executablePath: String
     private let session = UUID()
     private var service: SMAppService { .agent(plistName: label + ".plist") }
     private var leaseURL: URL { Self.location(label).appendingPathExtension("lease") }
@@ -26,6 +26,8 @@ final class SoundRecovery {
     init?(bundle: Bundle = .main) {
         guard let id = bundle.bundleIdentifier, Self.valid(id + ".sound-guard") else { return nil }
         label = id + ".sound-guard"
+        executablePath = bundle.bundleURL.appendingPathComponent("Contents/Helpers/WhoprrrSoundGuard")
+            .resolvingSymlinksInPath().path
     }
 
     func start() throws {
@@ -38,9 +40,11 @@ final class SoundRecovery {
         guard service.status == .enabled else { throw SoundSession.Problem.loginGuard }
         let deadline = DispatchTime.now() + .seconds(2)
         repeat {
-            if let agent = Self.read(Agent.self, from: agentURL),
-               Self.recent(agent.checkedAt, at: Self.now),
-               kill(agent.pid, 0) == 0 { return }
+            if let agent = Self.read(Agent.self, from: agentURL), agent.pid > 1 {
+                var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+                if proc_pidpath(agent.pid, &path, UInt32(path.count)) > 0,
+                   String(cString: path) == executablePath { return }
+            }
             Thread.sleep(forTimeInterval: 0.05)
         } while DispatchTime.now() < deadline
         throw SoundSession.Problem.watchdog
@@ -90,16 +94,24 @@ final class SoundRecovery {
         let location = location(label)
         let agentURL = location.appendingPathExtension("agent")
         let leaseURL = location.appendingPathExtension("lease")
+        do { try write(Agent(pid: getpid()), to: agentURL) }
+        catch { return }
+        MixerTrace.logger.notice("sound route recovery agent ready")
         while true {
             autoreleasepool {
-                let time = now
-                try? write(Agent(pid: getpid(), checkedAt: time), to: agentURL)
-                guard let lease = read(Lease.self, from: leaseURL),
-                      !recent(lease.renderedAt, at: time) || kill(lease.pid, 0) != 0,
-                      SoundOutput.currentUID() == SoundOutput.uid,
+                guard let lease = read(Lease.self, from: leaseURL), lease.pid > 1,
+                      !recent(lease.renderedAt, at: now) || kill(lease.pid, 0) != 0,
+                      let current = SoundOutput.currentUID(),
                       let latest = read(Lease.self, from: leaseURL),
                       lease.session == latest.session, lease.renderedAt == latest.renderedAt else { return }
-                SoundOutput.recover(previousUID: lease.output, reason: "renderer heartbeat expired")
+                if current == SoundOutput.uid {
+                    SoundOutput.recover(previousUID: lease.output, reason: "renderer heartbeat expired")
+                }
+                if let output = SoundOutput.currentUID(), output != SoundOutput.uid,
+                   let latest = read(Lease.self, from: leaseURL), lease.session == latest.session,
+                   lease.renderedAt == latest.renderedAt {
+                    try? FileManager.default.removeItem(at: leaseURL)
+                }
             }
             Thread.sleep(forTimeInterval: 0.5)
         }

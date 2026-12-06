@@ -71,7 +71,7 @@ static Float32 gRing[kRingFrames * kChannels];
 
 #ifdef WHOPRRR_SOUND
 #include "SoundVolume.h"
-enum { kSoundTiming = 'wstm', kSoundCallList = 'wscb', kSoundRate = 'wsrt', kSoundClientCount = 128 };
+enum { kSoundTiming = 'wstm', kSoundCallList = 'wscb', kSoundRate = 'wsrt', kSoundDiagnostics = 'wsdg', kSoundClientCount = 128 };
 static _Atomic UInt32 gSoundRateLock;
 #include "SoundCalls.h"
 #include "SoundGains.h"
@@ -82,6 +82,7 @@ static const AudioServerPlugInCustomPropertyInfo kSoundCustomInfo[] = {
     { kSoundTiming, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
     { kSoundCallList, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
     { kSoundRate, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
+    { kSoundDiagnostics, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
 };
 static UInt64 gSampleTags[kRingFrames];
 static _Atomic UInt64 gOutputTiming;
@@ -282,7 +283,7 @@ static Boolean HasProp(AudioObjectID obj, const AudioObjectPropertyAddress* a) {
         if (HasCommon(a)) return true;
         switch (a->mSelector) {
 #ifdef WHOPRRR_SOUND
-            case kAudioObjectPropertyCustomPropertyInfoList: case kSoundGainTable: case kSoundVolumeState: case kSoundTiming: case kSoundCallList: case kSoundRate: return true;
+            case kAudioObjectPropertyCustomPropertyInfoList: case kSoundGainTable: case kSoundVolumeState: case kSoundTiming: case kSoundCallList: case kSoundRate: case kSoundDiagnostics: return true;
 #endif
             case kAudioObjectPropertyName: case kAudioObjectPropertyManufacturer:
             case kAudioDevicePropertyDeviceUID: case kAudioDevicePropertyModelUID: case kAudioDevicePropertyTransportType:
@@ -375,6 +376,8 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
             memcpy(out, kSoundCustomInfo, *outSize);
         }
         return noErr;
+    case kSoundDiagnostics:
+        PUT(CFPropertyListRef, CopySoundDiagnostics(), 1);
     case kSoundVolumeState:
         if (!wantData) { *outSize = sizeof(CFPropertyListRef); return noErr; }
         if (inSize < sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;

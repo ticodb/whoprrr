@@ -10,6 +10,13 @@ public enum SoundOutput {
     public static let driverBundle = "WhopperSound.driver"
     static let defaultOutput = kAudioHardwarePropertyDefaultOutputDevice
 
+    public static func diagnostics() -> [[Int64]]? {
+        guard let device = HAL.device(uid: uid),
+              let result = HAL.get(device.objectID, 0x77736467, Optional<Unmanaged<CFArray>>.none),
+              let values = result?.takeRetainedValue() as? [[NSNumber]] else { return nil }
+        return values.map { $0.map(\.int64Value) }
+    }
+
     static func current() -> AudioDeviceInfo? { HAL.defaultDevice(defaultOutput).flatMap(HAL.info) }
     static func currentUID() -> String? {
         HAL.defaultDevice(defaultOutput).flatMap { HAL.string($0, kAudioDevicePropertyDeviceUID) }
@@ -350,7 +357,13 @@ final class SoundSession {
     private func gainTable(_ mix: MixSettings, apps: [MixApp]) -> [String: Float] {
         let now = DispatchTime.now()
         if now >= nextScan {
-            prescanned = SoundAttribution.scan()
+            let scanned = SoundAttribution.scan()
+            for (owner, clients) in scanned {
+                for client in clients where prescanned[owner]?.contains(client) != true {
+                    MixerTrace.logger.notice("sound route pre-attributed app=\(owner, privacy: .public) helper=\(client.bundleID, privacy: .public) pid=\(client.pid)")
+                }
+            }
+            prescanned = scanned
             nextScan = now + .milliseconds(250)
         }
         return mix.soundGains(for: apps, prescanned: prescanned)

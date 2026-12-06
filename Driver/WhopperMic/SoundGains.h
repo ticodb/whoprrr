@@ -1,5 +1,5 @@
 // Included by the Sound variant only. The callback reads targets and keeps its ramp progress without the HAL lock.
-enum { kSoundGainTable = 'wsgn', kSoundMaxGains = 512 };
+enum { kSoundGainTable = 'wsgn', kSoundMaxGains = 512, kSoundMaxOverflowClients = 512 };
 static CFDictionaryRef gGainTable;
 static _Atomic UInt32 gPendingGainBits;
 static _Atomic UInt32 gGainRampFrames = 480;
@@ -10,10 +10,25 @@ static struct {
     CFStringRef bundleID;
     CFStringRef attributedClient;
     Boolean resolved;
+    UInt64 registeredAt;
+    UInt64 resolvedAt;
+    _Atomic UInt64 firstOutputAt;
     _Atomic UInt64 target;
     _Atomic UInt64 applied;
     _Atomic UInt64 callRoute;
 } gClients[kSoundClientCount];
+
+typedef struct SoundOverflowClient {
+    UInt32 id;
+    pid_t pid;
+    CFStringRef bundle;
+    CFStringRef key;
+    struct SoundOverflowClient* next;
+} SoundOverflowClient;
+
+static SoundOverflowClient* gOverflowHead;
+static SoundOverflowClient* gOverflowTail;
+static size_t gOverflowCount;
 
 static void PublishSoundCall(size_t slot) {
     UInt32 id = gClients[slot].id;
@@ -92,7 +107,7 @@ static void MatchSoundPrefix(const void* key, const void* value, void* context) 
 }
 
 // Called under the control lock. Return the attribution transition for logging after unlocking.
-static int PublishClientGain(size_t slot, Float32 pending, Boolean newClient) {
+static int PublishClientGain(size_t slot, Float32 pending, Boolean newClient, Boolean startPending) {
     CFNumberRef value = NULL;
     if (gGainTable) {
         CFStringRef client = gClients[slot].attributedClient;
@@ -108,10 +123,14 @@ static int PublishClientGain(size_t slot, Float32 pending, Boolean newClient) {
     Float32 gain = pending;
     if (value) CFNumberGetValue(value, kCFNumberFloat32Type, &gain);
     const UInt64 state = SoundClientGain(gClients[slot].id, gain);
-    if (newClient) atomic_store_explicit(&gClients[slot].applied, state, memory_order_relaxed);
+    if (newClient) {
+        UInt64 applied = startPending ? SoundClientGain(gClients[slot].id, pending) : state;
+        atomic_store_explicit(&gClients[slot].applied, applied, memory_order_relaxed);
+    }
     atomic_store_explicit(&gClients[slot].target, state, memory_order_release);
     Boolean resolved = value != NULL;
     int change = newClient || resolved != gClients[slot].resolved ? (resolved ? 1 : -1) : 0;
+    if (change) gClients[slot].resolvedAt = resolved ? mach_absolute_time() : 0;
     gClients[slot].resolved = resolved;
     return change;
 }
@@ -161,7 +180,7 @@ static OSStatus SetGainTable(CFPropertyListRef value) {
     }
     for (size_t i = 0; i < kSoundClientCount; i++) {
         ids[i] = gClients[i].id;
-        if (ids[i]) transitions[i] = PublishClientGain(i, pending, false);
+        if (ids[i]) transitions[i] = PublishClientGain(i, pending, false, false);
     }
     atomic_store_explicit(&gPendingGainBits, SoundGainBits(pending), memory_order_relaxed);
     pthread_mutex_unlock(&gMutex);
@@ -170,41 +189,72 @@ static OSStatus SetGainTable(CFPropertyListRef value) {
     return noErr;
 }
 
+static int RegisterSoundClient(size_t slot, UInt32 id, pid_t pid, CFStringRef bundle, CFStringRef key, Boolean promoted) {
+    gClients[slot].id = id;
+    gClients[slot].pid = pid;
+    gClients[slot].bundleID = bundle;
+    gClients[slot].attributedClient = key;
+    gClients[slot].registeredAt = mach_absolute_time();
+    atomic_store_explicit(&gClients[slot].firstOutputAt, 0, memory_order_relaxed);
+    PublishSoundCall(slot);
+    return PublishClientGain(slot, PendingSoundGain(), true, promoted);
+}
+
 static void AddSoundClient(const AudioServerPlugInClientInfo* client) {
     CFStringRef bundle = client->mBundleID ? CFRetain(client->mBundleID) : NULL;
     CFStringRef key = client->mProcessID > 0 && bundle
         ? CFStringCreateWithFormat(NULL, NULL, CFSTR(":pid:%d:%@"), client->mProcessID, bundle) : NULL;
+    SoundOverflowClient* overflow = malloc(sizeof(*overflow));
     size_t freeSlot = kSoundClientCount;
+    Boolean duplicate = false;
+    Boolean queued = false;
     int transition = 0;
     pthread_mutex_lock(&gMutex);
     for (size_t i = 0; i < kSoundClientCount; i++) {
-        if (gClients[i].id == client->mClientID) {
-            freeSlot = kSoundClientCount;
-            break;
-        }
+        if (gClients[i].id == client->mClientID) { duplicate = true; break; }
         if (!gClients[i].id && freeSlot == kSoundClientCount) freeSlot = i;
     }
-    if (freeSlot < kSoundClientCount) {
-        gClients[freeSlot].id = client->mClientID;
-        gClients[freeSlot].pid = client->mProcessID;
-        PublishSoundCall(freeSlot);
-        gClients[freeSlot].bundleID = bundle;
-        gClients[freeSlot].attributedClient = key;
-        transition = PublishClientGain(freeSlot, PendingSoundGain(), true);
+    for (SoundOverflowClient* entry = gOverflowHead; entry && !duplicate; entry = entry->next) {
+        duplicate = entry->id == client->mClientID;
+    }
+    if (!duplicate && freeSlot < kSoundClientCount) {
+        transition = RegisterSoundClient(freeSlot, client->mClientID, client->mProcessID, bundle, key, false);
+    } else if (!duplicate && overflow && gOverflowCount < kSoundMaxOverflowClients) {
+        *overflow = (SoundOverflowClient){ .id = client->mClientID, .pid = client->mProcessID, .bundle = bundle, .key = key };
+        if (gOverflowTail) gOverflowTail->next = overflow;
+        else gOverflowHead = overflow;
+        gOverflowTail = overflow;
+        gOverflowCount++;
+        queued = true;
     }
     pthread_mutex_unlock(&gMutex);
-    if (freeSlot == kSoundClientCount) {
+    if (!queued) free(overflow);
+    if (duplicate || (freeSlot == kSoundClientCount && !queued)) {
         if (bundle) CFRelease(bundle);
         if (key) CFRelease(key);
+    }
+    if (queued || (!duplicate && freeSlot == kSoundClientCount)) {
         os_log(gSoundLog, "sound route gain-pending untracked client=%{public}u", client->mClientID);
     } else {
         LogClientGain(client->mClientID, transition);
     }
 }
 
+static SoundOverflowClient* DetachOverflowClient(SoundOverflowClient* previous, SoundOverflowClient* entry) {
+    if (previous) previous->next = entry->next;
+    else gOverflowHead = entry->next;
+    if (gOverflowTail == entry) gOverflowTail = previous;
+    gOverflowCount--;
+    return entry;
+}
+
 static void RemoveSoundClient(UInt32 id) {
     CFStringRef bundle = NULL;
     CFStringRef key = NULL;
+    SoundOverflowClient* detached = NULL;
+    UInt32 promotedID = 0;
+    int transition = 0;
+    size_t removed = kSoundClientCount;
     pthread_mutex_lock(&gMutex);
     for (size_t i = 0; i < kSoundClientCount; i++) {
         if (gClients[i].id != id) continue;
@@ -215,11 +265,30 @@ static void RemoveSoundClient(UInt32 id) {
         key = gClients[i].attributedClient;
         gClients[i].bundleID = gClients[i].attributedClient = NULL;
         gClients[i].id = 0;
+        removed = i;
         break;
+    }
+    if (removed < kSoundClientCount && gOverflowHead) {
+        detached = DetachOverflowClient(NULL, gOverflowHead);
+        promotedID = detached->id;
+        transition = RegisterSoundClient(removed, detached->id, detached->pid, detached->bundle, detached->key, true);
+    } else if (removed == kSoundClientCount) {
+        SoundOverflowClient* previous = NULL;
+        for (SoundOverflowClient* entry = gOverflowHead; entry; entry = entry->next) {
+            if (entry->id == id) {
+                detached = DetachOverflowClient(previous, entry);
+                bundle = detached->bundle;
+                key = detached->key;
+                break;
+            }
+            previous = entry;
+        }
     }
     pthread_mutex_unlock(&gMutex);
     if (bundle) CFRelease(bundle);
     if (key) CFRelease(key);
+    free(detached);
+    LogClientGain(promotedID, transition);
 }
 
 static UInt32 ApplySoundGain(UInt32 id, Float32* buffer, UInt32 frames) {
@@ -253,10 +322,48 @@ static UInt32 ApplySoundGain(UInt32 id, Float32* buffer, UInt32 frames) {
         for (size_t i = 0; i < (size_t)frames * kChannels; i++) buffer[i] *= gain;
     }
     if (slot != kSoundClientCount) {
+        if (!atomic_load_explicit(&gClients[slot].firstOutputAt, memory_order_relaxed)) {
+            UInt64 first = 0;
+            atomic_compare_exchange_strong_explicit(&gClients[slot].firstOutputAt, &first, mach_absolute_time(),
+                                                    memory_order_relaxed, memory_order_relaxed);
+        }
         atomic_compare_exchange_strong_explicit(&gClients[slot].applied, &applied, SoundClientGain(id, gain),
                                                 memory_order_relaxed, memory_order_relaxed);
         UInt64 call = atomic_load_explicit(&gClients[slot].callRoute, memory_order_acquire);
         if ((UInt32)(call >> 32) == id) return (UInt32)call;
     }
     return 0;
+}
+
+// The QA probe fetches these timing events from the control plane. The audio callback never logs.
+static CFArrayRef CopySoundDiagnostics(void) {
+    enum { columns = 5 };
+    SInt64 rows[kSoundClientCount][columns];
+    size_t count = 0;
+    pthread_mutex_lock(&gMutex);
+    for (size_t i = 0; i < kSoundClientCount; i++) {
+        if (!gClients[i].id) continue;
+        rows[count][0] = gClients[i].pid;
+        rows[count][1] = gClients[i].id;
+        rows[count][2] = (SInt64)gClients[i].registeredAt;
+        rows[count][3] = (SInt64)atomic_load_explicit(&gClients[i].firstOutputAt, memory_order_relaxed);
+        rows[count][4] = (SInt64)gClients[i].resolvedAt;
+        count++;
+    }
+    pthread_mutex_unlock(&gMutex);
+    CFMutableArrayRef result = CFArrayCreateMutable(NULL, (CFIndex)count, &kCFTypeArrayCallBacks);
+    if (!result) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        CFMutableArrayRef row = CFArrayCreateMutable(NULL, columns, &kCFTypeArrayCallBacks);
+        if (!row) break;
+        for (size_t j = 0; j < columns; j++) {
+            CFNumberRef number = CFNumberCreate(NULL, kCFNumberSInt64Type, &rows[i][j]);
+            if (!number) break;
+            CFArrayAppendValue(row, number);
+            CFRelease(number);
+        }
+        if (CFArrayGetCount(row) == columns) CFArrayAppendValue(result, row);
+        CFRelease(row);
+    }
+    return result;
 }

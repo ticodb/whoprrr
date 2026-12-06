@@ -21,6 +21,10 @@ if [[ "$NAME" == WhopperSound ]]; then
 else
   cp WhopperMic/Info.plist "$OUT/Contents/Info.plist"
 fi
-IDENTITY="Whopper Local Signing"
-if security find-identity -p codesigning | grep -q "$IDENTITY"; then codesign --force --sign "$IDENTITY" "$OUT"; else codesign --force --sign - "$OUT"; fi
+IDENTITY="${SIGN_IDENTITY:-}"
+if [[ -z "$IDENTITY" ]]; then
+  LOCAL_IDENTITY="Whopper Local Signing"
+  if security find-identity -p codesigning | grep -q "$LOCAL_IDENTITY"; then IDENTITY="$LOCAL_IDENTITY"; else IDENTITY="-"; fi
+fi
+codesign --force --sign "$IDENTITY" "$OUT"
 echo "Built $OUT"
