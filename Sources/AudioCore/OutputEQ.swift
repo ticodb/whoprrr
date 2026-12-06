@@ -72,11 +72,13 @@ final class TapChain {
     private let capacity = 32768
 
     enum BuildError: Error, CustomStringConvertible {
-        case unsupportedOS, tap(OSStatus), aggregate(OSStatus), start(OSStatus), outputFormat, mixLayout, mixerMemory, noRender
+        case unsupportedOS, tap(OSStatus), aggregate(OSStatus), start(OSStatus), deviceUnavailable,
+             outputFormat, mixLayout, mixerMemory, noRender
         var description: String {
             switch self {
             case .unsupportedOS: "Needs macOS 14.2 or newer"
-            case .tap(kAudioHardwareBadObjectError): "The output became unavailable while Whoprrr was opening it."
+            case .deviceUnavailable, .tap(kAudioHardwareBadObjectError):
+                "The output became unavailable while Whoprrr was opening it."
             case .tap(let s): "Could not tap system audio (OSStatus \(s)). Allow System Audio Recording for Whoprrr in System Settings."
             case .aggregate(let s): "Could not create the routing device (OSStatus \(s))"
             case .start(let s): "Could not start audio (OSStatus \(s))"
@@ -271,6 +273,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var soundBluetoothProfile = BluetoothMixerProfile()
     private var soundWakeCheck: DispatchWorkItem?
     private var soundServiceRestarted = false
+    private var soundRendererNeedsRestart = false
     private var listeningForSoundRestart = false
     private var bluetoothDirectChanged = false
     private var soundHandBack: SoundHandBack?
@@ -278,12 +281,13 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var checkedSoundRecovery = false
     private var soundPowerObservers: [NSObjectProtocol] = []
     private var soundMainFallbackUID: String?
-    private struct SoundAttempt: Equatable {
-        let device: AudioObjectID
-        let rate: Double
+    private struct SoundAttempt {
+        let uid: String?
         let readback: SoundReadback
     }
-    private var blockedSoundAttempt: SoundAttempt?
+    private var soundAttempt: SoundAttempt?
+    private var soundRetry = SoundRouteRetry()
+    private var soundRetryWork: DispatchWorkItem?
     private var blockedSoundOutputUID: String?
     private var measuresProcessedPeak = false
     private var soundMeter: DispatchSourceTimer?
@@ -376,7 +380,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             guard let self else { return }
             let (settings, mix, measuresProcessedPeak) = self.configuration()
             if modeChanged {
-                self.blockedSoundAttempt = nil
+                self.resetSoundRetry()
                 self.blockedSoundOutputUID = nil
                 self.checkedSoundRecovery = false
             }
@@ -424,7 +428,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     public func retryMainSound() {
         work.async { [weak self] in
             guard let self else { return }
-            self.blockedSoundAttempt = nil
+            self.resetSoundRetry()
             self.blockedSoundOutputUID = nil
             self.scheduleReconcile()
         }
@@ -498,7 +502,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func soundWoke() {
         soundWakeCheck?.cancel()
         soundWakeCheck = nil
-        blockedSoundAttempt = nil
+        resetSoundRetry()
         soundBluetoothProfile.streamsChanged()
         scheduleReconcile(after: .nanoseconds(0), urgent: true)
     }
@@ -786,8 +790,14 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func reconcile(startTimedOut: Bool = false) {
         let (s, mix, measuresProcessedPeak) = configuration()
         guard s.enabled else { turnOff(reason: "equalizer disabled"); return }
-        recoverUnownedSound(preferredUID: s.targetUID)
         if soundServiceRestarted {
+            if sound?.isMainRoute != false {
+                soundServiceRestarted = false
+                soundRendererNeedsRestart = sound != nil
+                resetSoundRetry(serviceRestarted: true)
+                blockedSoundOutputUID = nil
+                restartRequested = true
+            }
             observeRate(on: nil)
             if processMonitor != nil { stopObservingProcesses(publishEmpty: false) }
             soundPhysical.pauseDirectRoutes()
@@ -797,6 +807,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             observeSoundRestart(true)
         }
         observeProcessesIfNeeded()
+        recoverUnownedSound(preferredUID: s.targetUID)
         if bluetoothDirectChanged {
             bluetoothDirectChanged = false
             soundPhysical.pauseBluetoothRoutes()
@@ -1086,22 +1097,54 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func resetMainSound() {
         observeSoundPower(false)
+        if sound == nil { observeSoundRestart(false) }
         soundSelection = SoundMainSelection()
         soundMainFallbackUID = nil
-        blockedSoundAttempt = nil
+        resetSoundRetry()
         blockedSoundOutputUID = nil
+    }
+
+    private func resetSoundRetry(serviceRestarted: Bool = false) {
+        soundAttempt = nil
+        soundRetryWork?.cancel()
+        soundRetryWork = nil
+        soundRetry = SoundRouteRetry(serviceRestarted: serviceRestarted)
+    }
+
+    private func recordSoundFailure(_ error: Error, target: AudioDeviceInfo?, reason: String = "renderer unavailable") {
+        let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+        MixerTrace.logger.error("sound route fallback: \(message, privacy: .public)")
+        // A failed standard build may have seen the same stale device as Sound.
+        if chain == nil, attemptedRoute != nil { restartRequested = true }
+        if let output = target ?? sound?.output {
+            giveSoundBack(to: output, reason: reason, failure: message)
+        }
+        onSoundState?(.failed(message))
+        soundRetryWork?.cancel()
+        soundRetryWork = nil
+        switch soundRetry.recordFailure(error, at: .now()) {
+        case .scheduled(let attempt, let delayMS):
+            MixerTrace.logger.notice("sound route retry scheduled attempt=\(attempt) delay_ms=\(delayMS)")
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.soundRetryWork = nil
+                self.reconcile()
+            }
+            soundRetryWork = item
+            work.asyncAfter(deadline: .now() + .milliseconds(delayMS), execute: item)
+        case .exhausted:
+            MixerTrace.logger.error("sound route retry exhausted")
+        case .blocked:
+            break
+        }
     }
 
     private func reconcileMainSound(_ settings: OutputEQSettings, mix: MixSettings, readback: SoundReadback) -> Bool {
         if sound?.isMainRoute == false { stopSound() }
+        observeSoundRestart(true)
         let currentID = HAL.defaultDevice(SoundOutput.defaultOutput)
         let current = currentID.flatMap { HAL.string($0, kAudioDevicePropertyDeviceUID) }
-        let selected = soundSelection.select(picker: settings.targetUID, current: current, renderer: sound?.output.uid)
-        guard let current else {
-            if sound != nil { scheduleReconcile(after: .milliseconds(100)); return true }
-            return false
-        }
-        if current != SoundOutput.uid {
+        if let current, current != SoundOutput.uid {
             let transport = currentID.flatMap { HAL.get($0, kAudioDevicePropertyTransportType, UInt32(0)) }.map(AudioTransport.init)
             if current.hasPrefix("gg.tico.whopper.") || current == WhopperMic.uid || transport == .virtual || transport == .aggregate {
                 stopSound(reason: "macOS selected a virtual output")
@@ -1109,7 +1152,10 @@ public final class OutputEQEngine: @unchecked Sendable {
                 return false
             }
         }
-        if let sound, current != SoundOutput.uid {
+        let selected = current.flatMap {
+            soundSelection.select(picker: settings.targetUID, current: $0, renderer: sound?.output.uid)
+        } ?? settings.targetUID ?? soundAttempt?.uid
+        if let sound, let current, current != SoundOutput.uid, !soundRendererNeedsRestart {
             guard sound.canReclaimDefault else {
                 let output = SoundOutput.current()
                 if let output, SoundOutput.physical(output) {
@@ -1131,27 +1177,46 @@ public final class OutputEQEngine: @unchecked Sendable {
             }
         }
         let outputs = system.devices().filter(SoundOutput.physical)
-        if sound != nil, current != SoundOutput.uid, selected == current,
+        if sound != nil, let current, current != SoundOutput.uid, selected == current,
+           !soundRendererNeedsRestart,
            !outputs.contains(where: { $0.uid == current }) {
             // Bluetooth can temporarily have no output channels while changing profiles.
             scheduleReconcile(after: .milliseconds(100))
             return true
         }
-        guard let target = outputs.first(where: { $0.uid == selected })
-                ?? outputs.first(where: { $0.transport == .builtIn }) ?? outputs.first else {
-            stopSound(reason: "output unavailable")
-            return false
+        let target = outputs.first(where: { $0.uid == selected })
+            ?? outputs.first(where: { $0.transport == .builtIn }) ?? outputs.first
+        let uid = selected ?? soundAttempt?.uid ?? target?.uid
+        if let fallbackUID = target?.uid ?? uid {
+            soundMainFallbackUID = fallbackUID
+            if blockedSoundOutputUID == fallbackUID { return false }
+            blockedSoundOutputUID = nil
         }
-        soundMainFallbackUID = target.uid
-        if blockedSoundOutputUID == target.uid { return false }
-        blockedSoundOutputUID = nil
-        let nominal = Self.sampleRate(target.objectID)
-        if !SoundPhysicalRoutes.canUseSound(target) {
+        if let previous = soundAttempt, previous.readback != readback
+            || (previous.uid != nil && uid != nil && previous.uid != uid) {
+            resetSoundRetry(serviceRestarted: soundRendererNeedsRestart)
+        }
+        soundAttempt = SoundAttempt(uid: uid, readback: readback)
+        if let target, !SoundPhysicalRoutes.canUseSound(target) {
+            resetSoundRetry()
             giveSoundBack(to: target, reason: "output uses standard playback")
             return false
         }
+        guard let attempt = soundRetry.attempt(at: .now()) else { return false }
+        guard let current, let target else {
+            logSoundRetryAttempt(attempt)
+            recordSoundFailure(SoundSession.Problem.missingOutput, target: target)
+            return false
+        }
+        // A restarted renderer must rebuild its gain table before it can take the default.
+        if soundRendererNeedsRestart, current != SoundOutput.uid {
+            logSoundRetryAttempt(attempt)
+            recordSoundFailure(SoundSession.Problem.stoppedRendering, target: target, reason: "Core Audio restarted")
+            return false
+        }
+        let nominal = Self.sampleRate(target.objectID)
         observeRate(on: target.objectID)
-        if target.transport == .bluetooth {
+        if target.transport == .bluetooth, nominal != nil || (sound != nil && !soundRendererNeedsRestart) {
             switch soundBluetoothProfile.observe(deviceID: target.objectID, rate: nominal, now: .now()) {
             case .settling:
                 if let sound, sound.output.uid == target.uid, nominal.map({ target.isHandsFree(at: $0) }) == true {
@@ -1160,22 +1225,25 @@ public final class OutputEQEngine: @unchecked Sendable {
                 scheduleReconcile(after: .milliseconds(100))
                 return sound != nil
             case .handsFree:
+                resetSoundRetry()
                 giveSoundBack(to: target, reason: "Bluetooth hands-free",
                               failure: SoundSession.Problem.handsFreeOutput.errorDescription)
                 return false
             case .stereo: break
             }
         }
-        guard let rate = nominal else {
-            if sound != nil { scheduleReconcile(after: .milliseconds(100)); return true }
+        guard nominal != nil else {
+            logSoundRetryAttempt(attempt)
+            recordSoundFailure(SoundSession.Problem.missingOutput, target: target)
             return false
         }
-
-        let attempt = SoundAttempt(device: target.objectID, rate: rate, readback: readback)
-        if blockedSoundAttempt == attempt && !soundServiceRestarted { return false }
-        blockedSoundAttempt = nil
+        logSoundRetryAttempt(attempt)
 
         let processes = processChanges.observed
+        if (attempt > 0 || soundRendererNeedsRestart), !mix.apps.isEmpty, processes == nil {
+            recordSoundFailure(SoundSession.Problem.processesUnavailable, target: target)
+            return false
+        }
         let calls = Set(callBypass.processIDs).union(processes?.soundCallProcesses ?? [])
         let pids = Set(calls.compactMap {
             HAL.get($0, kAudioProcessPropertyPID, pid_t(0)).flatMap { $0 > 1 ? $0 : nil }
@@ -1183,16 +1251,12 @@ public final class OutputEQEngine: @unchecked Sendable {
         let moving = current != SoundOutput.uid || sound?.output.uid != target.uid
         do {
             if moving { soundPhysical.pauseDirectRoutes() }
-            let protected = soundPhysical.arm(devices: outputs, target: target, moving: moving, mix: mix,
-                                              apps: liveApps, processes: processes?.ids ?? [], excluding: calls,
-                                              keeping: sound?.output.uid)
-            if SoundPhysicalRoutes.canPrearm(target), !protected.contains(target.uid) {
-                throw SoundSession.Problem.protection
-            }
+            try soundPhysical.arm(devices: outputs, target: target, moving: moving, mix: mix,
+                                  apps: liveApps, processes: processes?.ids ?? [], excluding: calls,
+                                  keeping: sound?.output.uid)
 
             if let sound {
-                let restarted = soundServiceRestarted
-                soundServiceRestarted = false
+                let restarted = soundRendererNeedsRestart
                 let rebuilt = try sound.follow(settings, mix: mix, apps: liveApps, target: target,
                                                callPIDs: pids, processes: processes, serviceRestarted: restarted) {
                     onSoundState?(.reconnecting(output: target.name, uid: target.uid))
@@ -1203,12 +1267,11 @@ public final class OutputEQEngine: @unchecked Sendable {
                     onState?(.running(device: target.name, muted: true))
                 }
             } else {
-                onSoundState?(.starting)
+                if attempt == 0 { onSoundState?(.starting) }
                 let primed = chain != nil
                 let session = try SoundSession(settings: settings, mix: mix, apps: liveApps, rack: rack,
                                                watchdog: nil, preferredReadback: readback, target: target,
                                                callPIDs: pids, processes: processes, primed: primed)
-                soundServiceRestarted = false
                 teardown(reason: "switch to Whoprrr Sound", keepRack: true, trace: currentTrace)
                 attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
                 gapStart = nil; currentTrace = nil
@@ -1217,6 +1280,9 @@ public final class OutputEQEngine: @unchecked Sendable {
                 releaseMuteCoverage()
                 scheduleReconcile(after: .milliseconds(350))
             }
+            soundRendererNeedsRestart = false
+            if attempt > 0 { MixerTrace.logger.notice("sound route retry recovered attempt=\(attempt)") }
+            resetSoundRetry()
             if let soundID = HAL.defaultDevice(SoundOutput.defaultOutput), SoundOutput.currentUID() == SoundOutput.uid {
                 reportFailures(soundPhysical.updateDirectRoutes(devices: outputs, sound: soundID, settings: settings,
                                                                 mix: mix, apps: liveApps, calls: calls))
@@ -1225,14 +1291,13 @@ public final class OutputEQEngine: @unchecked Sendable {
             onCallBypass?(callBypass.names)
             return true
         } catch {
-            soundServiceRestarted = false
-            blockedSoundAttempt = attempt
-            let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-            MixerTrace.logger.error("sound route fallback: \(message, privacy: .public)")
-            giveSoundBack(to: target, reason: "renderer unavailable", failure: message)
-            onSoundState?(.failed(message))
+            recordSoundFailure(error, target: target)
             return false
         }
+    }
+
+    private func logSoundRetryAttempt(_ attempt: Int) {
+        if attempt > 0 { MixerTrace.logger.notice("sound route retry attempt=\(attempt)") }
     }
 
     private func logSoundHandBack(output: String, hold: SoundHandBack.Hold, reason: String, outcome: String) {
@@ -1254,7 +1319,8 @@ public final class OutputEQEngine: @unchecked Sendable {
     /// True while the default must stay on Sound and the standard mixer must wait.
     private func advanceSoundHandBack(settings: OutputEQSettings, mix: MixSettings, standardReady: Bool = false) -> Bool {
         guard let handBack = soundHandBack else { return false }
-        let target = handBack.device
+        let retrying = soundRetry.isPending || (soundRendererNeedsRestart && soundAttempt == nil)
+        let target = retrying ? HAL.device(uid: handBack.device.uid) ?? handBack.device : handBack.device
         let primed = chain.flatMap { c in
             c.isPrimed && c.deviceUID == target.uid && c.renderedAt != 0 && !c.suspended
                 && !c.layoutFailed && c.failedApps.isEmpty ? c : nil
@@ -1263,8 +1329,11 @@ public final class OutputEQEngine: @unchecked Sendable {
         if let current, current != SoundOutput.uid {
             let output = SoundOutput.current()
             soundMainFallbackUID = current
-            blockedSoundOutputUID = current
-            logSoundHandBack(output: output?.name ?? current, hold: .unavailable,
+            if !retrying { blockedSoundOutputUID = current }
+            let hold = output.flatMap { device in
+                retrying && SoundPhysicalRoutes.canPrearm(device) ? armSoundHandBack(on: device, mix: mix) : nil
+            } ?? .unavailable
+            logSoundHandBack(output: output?.name ?? current, hold: hold,
                              reason: handBack.reason, outcome: "default already changed")
             finishHandBack(handBack, primed: target.uid == current ? primed : nil, settings: settings)
             return false
@@ -1303,6 +1372,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     private func finishHandBack(_ handBack: SoundHandBack, primed: TapChain?, settings: OutputEQSettings) {
+        let restartDuringHandBack = soundRendererNeedsRestart && soundAttempt == nil
         stopSound(handBackTo: handBack.device.uid, reason: handBack.reason)
         let current = SoundOutput.currentUID()
         if let current, current != SoundOutput.uid { soundPhysical.keepHandBackHold(on: current) }
@@ -1314,6 +1384,9 @@ public final class OutputEQEngine: @unchecked Sendable {
             attemptedRoute = nil
         }
         if let failure = handBack.failure { onSoundState?(.failed(failure)) }
+        if restartDuringHandBack || (soundRetry.isPending && soundRetry.attempt(at: .now()) != nil) {
+            scheduleReconcile()
+        }
         unregisterUnusedSoundRecovery()
     }
 
@@ -1423,8 +1496,9 @@ public final class OutputEQEngine: @unchecked Sendable {
         guard let sound else { return }
         soundMeter?.cancel(); soundMeter = nil
         observeSoundVolume(nil)
-        observeSoundRestart(false)
+        if !sound.isMainRoute { observeSoundRestart(false) }
         soundServiceRestarted = false
+        soundRendererNeedsRestart = false
         soundHandBack = nil
         soundPhysical.pauseDirectRoutes()
         let (settings, mix, _) = configuration()

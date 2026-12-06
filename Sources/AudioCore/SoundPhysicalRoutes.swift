@@ -51,8 +51,8 @@ final class SoundPhysicalRoutes {
 
     func arm(devices: [AudioDeviceInfo], target: AudioDeviceInfo, moving: Bool, mix: MixSettings,
              apps: [MixApp], processes: Set<AudioObjectID>, excluding calls: Set<AudioObjectID>,
-             keeping previousUID: String?) -> Set<String> {
-        guard #available(macOS 14.2, *) else { return [] }
+             keeping previousUID: String?) throws {
+        guard #available(macOS 14.2, *) else { throw TapChain.BuildError.unsupportedOS }
         let now = DispatchTime.now()
         let present = Set(devices.map(\.objectID))
         if let deviceIDs {
@@ -71,24 +71,24 @@ final class SoundPhysicalRoutes {
         let keep = Set(candidates.map(\.uid))
         holds = holds.filter { keep.contains($0.key) }
         let (ids, bundles) = holdClients(mix: mix, apps: apps, excluding: calls)
-        var ready = Set<String>()
+        var targetError: Error?
         for device in candidates {
             if device.uid != target.uid, device.uid != previousUID,
                let covered = coveredAt[device.uid], now >= covered + .seconds(3) {
                 holds[device.uid] = nil
-                ready.insert(device.uid)
-            } else if armHold(on: device, ids: ids, bundles: bundles) != .unconfirmed {
-                ready.insert(device.uid)
+            } else {
+                do { _ = try armHold(on: device, ids: ids, bundles: bundles) }
+                catch { if device.uid == target.uid { targetError = error } }
             }
         }
-        return ready
+        if let targetError { throw SoundSession.Problem.protection(targetError) }
     }
 
     func armForHandBack(to device: AudioDeviceInfo, mix: MixSettings, apps: [MixApp],
                         excluding calls: Set<AudioObjectID>) -> SoundHandBack.Hold {
         coveredAt[device.uid] = nil
         let (ids, bundles) = holdClients(mix: mix, apps: apps, excluding: calls)
-        return armHold(on: device, ids: ids, bundles: bundles)
+        return (try? armHold(on: device, ids: ids, bundles: bundles)) ?? .unconfirmed
     }
 
     private func holdClients(mix: MixSettings, apps: [MixApp],
@@ -105,14 +105,14 @@ final class SoundPhysicalRoutes {
     }
 
     private func armHold(on device: AudioDeviceInfo, ids: Set<AudioObjectID>,
-                         bundles: Set<String>) -> SoundHandBack.Hold {
+                         bundles: Set<String>) throws -> SoundHandBack.Hold {
         if ids.isEmpty && bundles.isEmpty {
             holds[device.uid] = nil
             return .notNeeded
         }
         if let old = holds[device.uid], old.deviceID == device.objectID,
            old.ids == ids, old.bundleIDs == bundles { return .confirmed }
-        guard #available(macOS 14.2, *) else { return .unconfirmed }
+        guard #available(macOS 14.2, *) else { throw TapChain.BuildError.unsupportedOS }
         do {
             let tap = try MuteHold(processes: ids.sorted(), deviceUID: device.uid,
                                    timeout: .milliseconds(200), bundleIDs: bundles.sorted())
@@ -122,7 +122,7 @@ final class SoundPhysicalRoutes {
             return .confirmed
         } catch {
             MixerTrace.logger.error("sound route hold failed output=\(device.name, privacy: .public) error=\(String(describing: error), privacy: .public)")
-            return .unconfirmed
+            throw error
         }
     }
 

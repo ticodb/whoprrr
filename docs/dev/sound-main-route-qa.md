@@ -100,6 +100,8 @@ Look for `sound route hold ready`, `sound route takeover output=`, `sound route 
 2. With the owner’s approval, run `sudo killall -9 coreaudiod` at low physical volume. This interrupts audio on the Mac. Wait for a new renderer and confirm Sound still owns or reclaims the default.
 3. Verify the reference is audible, the adjusted app stays within its saved level, and the selected microphone stays latched. A temporary dip during the restart is acceptable. Silence after the renderer reports running fails. Switch wired outputs once in Control Center and confirm Sound reclaims the default within about 0.5 seconds. During the controlled call check, verify the call lane also recovers and bypasses effects.
 
+If the first renderer or hold fails while devices are settling, expect `sound route fallback` and, if Sound still owns the default, a hand-back with `hold=confirmed` or `hold=not-needed`. Standard playback carries audio between attempts. Look for `sound route retry scheduled attempt=1 delay_ms=500`, then `sound route retry attempt=1`. Further transient failures use delays of 1000 and 2000 ms. A successful retry logs a new renderer, takeover and `sound route retry recovered attempt=`. If all three retries fail, `sound route retry exhausted` leaves the failure visible in Playback. Check that the adjusted app stays within its saved level through the fallback and takeover.
+
 ## 5. Sleep, wake and rate changes
 
 1. Keep the two reference signals running on Mac speakers and put the Mac to sleep. Wake it and check that Sound resumes on the intended speakers, retains app levels and leaves the selected input in place. Repeat with USB connected before sleep. Save any AirPods wake check for step 7. Note any automatic default change on wake.

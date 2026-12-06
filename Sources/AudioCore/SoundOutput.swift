@@ -105,7 +105,8 @@ final class SoundLoopback: EQRouting {
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceMainSubDeviceKey: output.uid,
         ]
-        guard HAL.inputBufferChannels(sound.objectID) == [2, 2],
+        guard let soundInputs = HAL.inputBufferChannels(sound.objectID) else { throw TapChain.BuildError.deviceUnavailable }
+        guard soundInputs == [2, 2],
               HAL.inputStreamCount(sound.objectID) == 2 else { throw TapChain.BuildError.mixLayout }
         let planar: Bool
         switch readback {
@@ -129,13 +130,14 @@ final class SoundLoopback: EQRouting {
             guard let physicalInputs = HAL.inputBufferChannels(output.objectID),
                   let physicalOutputs = HAL.bufferChannels(output.objectID, scope: kAudioObjectPropertyScopeOutput),
                   let aggregateOutputs = HAL.bufferChannels(id, scope: kAudioObjectPropertyScopeOutput),
-                  (physicalOutputs.first ?? 0) >= 2 || physicalOutputs.starts(with: [1, 1]),
+                  let aggregateInputs = HAL.inputBufferChannels(id) else { throw TapChain.BuildError.deviceUnavailable }
+            guard (physicalOutputs.first ?? 0) >= 2 || physicalOutputs.starts(with: [1, 1]),
                   aggregateOutputs == physicalOutputs + [2] else {
                 throw TapChain.BuildError.mixLayout
             }
             let tapChannels: [UInt32] = readback == .tap ? (planar ? [1, 1] : [2]) : []
             let expected = physicalInputs + [2, 2] + tapChannels
-            guard HAL.inputBufferChannels(id) == expected else { throw TapChain.BuildError.mixLayout }
+            guard aggregateInputs == expected else { throw TapChain.BuildError.mixLayout }
             if let readbackTap, HAL.aggregateTapUIDs(id) != [readbackTap.uid] { throw TapChain.BuildError.mixLayout }
             hardwareInputStreams = HAL.inputStreamCount(output.objectID)
             disabledExtraInputs = callLane ? [] : [hardwareInputStreams + 1]
@@ -187,7 +189,7 @@ struct SoundDriverState {
 final class SoundSession {
     enum Problem: LocalizedError {
         case missingDriver, missingOutput, handsFreeOutput, gainTable(OSStatus), volumeControl, watchdog, loginGuard,
-             changedOutput, switchFailed, stoppedRendering, rateChange, callLane, protection
+             changedOutput, switchFailed, stoppedRendering, rateChange, callLane, protection(Error), processesUnavailable
 
         var errorDescription: String? {
             switch self {
@@ -204,6 +206,7 @@ final class SoundSession {
             case .rateChange: "Could not switch to this output’s audio format."
             case .callLane: "Could not play call audio without effects."
             case .protection: "Could not protect saved app levels on this output."
+            case .processesUnavailable: "Could not read the apps playing audio."
             }
         }
     }

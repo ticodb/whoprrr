@@ -83,8 +83,12 @@ final class AudioModel: ObservableObject {
         eqEngine.onSoundState = { [weak self] state in
             Task { @MainActor in
                 guard let self else { return }
-                if case .running = state, case .reconnecting = self.soundState {
-                    self.lastSoundTransition = "Whoprrr Sound reconnected to the physical output."
+                if case .running = state {
+                    switch self.soundState {
+                    case .reconnecting, .failed:
+                        self.lastSoundTransition = "Whoprrr Sound reconnected to the physical output."
+                    default: break
+                    }
                 }
                 self.soundState = state
                 if case .failed(let reason) = state {
