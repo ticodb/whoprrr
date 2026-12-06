@@ -53,6 +53,9 @@ struct WhoprrrMixer {
     atomic_bool suspended;
     atomic_bool primed;
     atomic_uint readbackEvidence;
+    atomic_ullong readbackLevels;
+    WhoprrrReadbackLevels readbackWindow;
+    uint32_t readbackFrames;
     atomic_ullong firstRender;
     WhoprrrGainRamp master;
     WhoprrrGainRamp sharedCeiling;
@@ -76,6 +79,7 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->suspended, false);
     atomic_init(&mixer->primed, false);
     atomic_init(&mixer->readbackEvidence, 0);
+    atomic_init(&mixer->readbackLevels, UINT64_MAX);
     atomic_init(&mixer->firstRender, 0);
     float start = fadeIn ? 0 : 1;
     mixer->master = (WhoprrrGainRamp){.gain = start, .target = start};
@@ -148,19 +152,9 @@ bool whoprrr_mixer_is_primed(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->primed, memory_order_relaxed);
 }
 
-bool whoprrr_sound_readback_matches(const float *left, const float *right, uint32_t stride,
-                                    const float *referenceLeft, const float *referenceRight, uint32_t frames) {
-    bool hasSignal = false;
-    for (uint32_t i = 0; i < frames; i++) {
-        const float l = left[i * stride], r = right[i * stride];
-        if (l != referenceLeft[i] || r != referenceRight[i] || !isfinite(l) || !isfinite(r)) return false;
-        hasSignal |= l != 0 || r != 0;
-    }
-    return hasSignal;
-}
-
 void whoprrr_mixer_verify_readback(WhoprrrMixer *mixer, const AudioBufferList *input, uint32_t first,
-                                   bool planar, float *left, float *right, uint32_t frames) {
+                                   bool planar, const float *left, const float *right, uint32_t frames,
+                                   uint32_t windowFrames) {
     if (first >= input->mNumberBuffers || (planar && first + 1 >= input->mNumberBuffers)) return;
     const AudioBuffer *l = &input->mBuffers[first];
     const AudioBuffer *r = planar ? l + 1 : l;
@@ -170,20 +164,40 @@ void whoprrr_mixer_verify_readback(WhoprrrMixer *mixer, const AudioBufferList *i
         !l->mData || !r->mData || l->mDataByteSize < bytes || r->mDataByteSize < bytes) return;
     const float *tapLeft = l->mData;
     const float *tapRight = planar ? r->mData : tapLeft + 1;
-    if (whoprrr_sound_readback_matches(tapLeft, tapRight, stride, left, right, frames)) {
-        for (uint32_t i = 0; i < frames; i++) {
-            left[i] = tapLeft[i * stride];
-            right[i] = tapRight[i * stride];
+    bool matches = true;
+    float driverPeak = 0, tapPeak = 0;
+    for (uint32_t i = 0; i < frames; i++) {
+        const float lSample = tapLeft[i * stride], rSample = tapRight[i * stride];
+        matches &= lSample == left[i] && rSample == right[i];
+        if (!isfinite(lSample) || !isfinite(rSample) || !isfinite(left[i]) || !isfinite(right[i])) {
+            atomic_fetch_or_explicit(&mixer->readbackEvidence, 2, memory_order_relaxed);
+            return;
         }
-        atomic_fetch_or_explicit(&mixer->readbackEvidence, 1, memory_order_relaxed);
-    } else {
-        for (uint32_t i = 0; i < frames; i++) {
-            if (tapLeft[i * stride] != 0 || tapRight[i * stride] != 0 || left[i] != 0 || right[i] != 0) {
-                atomic_fetch_or_explicit(&mixer->readbackEvidence, 2, memory_order_relaxed);
-                break;
-            }
-        }
+        driverPeak = fmaxf(driverPeak, fmaxf(fabsf(left[i]), fabsf(right[i])));
+        tapPeak = fmaxf(tapPeak, fmaxf(fabsf(lSample), fabsf(rSample)));
     }
+    if (driverPeak > 0 || tapPeak > 0)
+        atomic_fetch_or_explicit(&mixer->readbackEvidence, matches ? 1 : 2, memory_order_relaxed);
+
+    mixer->readbackWindow.driverPeak = fmaxf(mixer->readbackWindow.driverPeak, driverPeak);
+    mixer->readbackWindow.tapPeak = fmaxf(mixer->readbackWindow.tapPeak, tapPeak);
+    mixer->readbackFrames += frames;
+    if (mixer->readbackFrames < windowFrames) return;
+
+    // Publish both peaks from the same window in one lock-free store. UINT64_MAX is never two finite peaks.
+    uint64_t packed;
+    _Static_assert(sizeof(packed) == sizeof(mixer->readbackWindow), "Readback levels must fit one atomic");
+    memcpy(&packed, &mixer->readbackWindow, sizeof(packed));
+    atomic_store_explicit(&mixer->readbackLevels, packed, memory_order_relaxed);
+    mixer->readbackWindow = (WhoprrrReadbackLevels){0};
+    mixer->readbackFrames = 0;
+}
+
+bool whoprrr_mixer_take_readback_levels(WhoprrrMixer *mixer, WhoprrrReadbackLevels *levels) {
+    const uint64_t packed = atomic_exchange_explicit(&mixer->readbackLevels, UINT64_MAX, memory_order_relaxed);
+    if (packed == UINT64_MAX) return false;
+    memcpy(levels, &packed, sizeof(packed));
+    return true;
 }
 
 uint32_t whoprrr_mixer_readback_evidence(const WhoprrrMixer *mixer) {

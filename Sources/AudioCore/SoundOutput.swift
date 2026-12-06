@@ -445,9 +445,12 @@ final class SoundSession {
                 MixerTrace.logger.notice("sound route tap readback matched non-silent post-gain driver input")
             }
             if evidence & 2 != 0 && lastReadbackEvidence & 2 == 0 {
-                MixerTrace.logger.notice("sound route tap readback differed, using driver input for unmatched buffers")
+                MixerTrace.logger.notice("sound route tap readback differed from post-gain driver input")
             }
             lastReadbackEvidence = evidence
+        }
+        if let levels = chain.takeReadbackLevels() {
+            MixerTrace.logger.notice("sound route tap probe driver_peak=\(levels.driverPeak, format: .fixed(precision: 6), privacy: .public) tap_peak=\(levels.tapPeak, format: .fixed(precision: 6), privacy: .public)")
         }
         updateEffects(next)
     }

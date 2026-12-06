@@ -245,14 +245,56 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(callWrites, [calls, calls, [], []])
     }
 
-    func testTapReadbackNeedsMatchingNonSilentPostGainSamples() {
-        let attenuated: [Float] = [0, 0.125, -0.125]
-        let muted: [Float] = [0, 0, 0]
-        let preGain: [Float] = [0, 1, -1]
-        XCTAssertTrue(whoprrr_sound_readback_matches(attenuated, muted, 1, attenuated, muted, 3))
-        XCTAssertFalse(whoprrr_sound_readback_matches(preGain, muted, 1, attenuated, muted, 3))
-        XCTAssertFalse(whoprrr_sound_readback_matches(preGain, muted, 1, muted, muted, 3))
-        XCTAssertFalse(whoprrr_sound_readback_matches(muted, muted, 1, muted, muted, 3))
+    func testTapReadbackReportsBothPeaksEvenWhenSamplesDiffer() throws {
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 1, 4, false))
+        defer { whoprrr_mixer_destroy(mixer) }
+        let input = AudioBufferList.allocate(maximumBuffers: 1)
+        defer { free(input.unsafeMutablePointer) }
+        input.count = 1
+        var levels = WhoprrrReadbackLevels()
+        var stereo: [Float] = [0, -1, 0.75, 0]
+        stereo.withUnsafeMutableBufferPointer { samples in
+            input[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 16, mData: samples.baseAddress)
+            whoprrr_mixer_verify_readback(mixer, input.unsafePointer, 0, false,
+                                         [0.125, 0], [0, -0.125], 2, 4)
+            XCTAssertFalse(whoprrr_mixer_take_readback_levels(mixer, &levels))
+            samples[1] = 0
+            whoprrr_mixer_verify_readback(mixer, input.unsafePointer, 0, false,
+                                         [0, 0], [0, 0], 2, 4)
+        }
+        XCTAssertEqual(whoprrr_mixer_readback_evidence(mixer), 2)
+        XCTAssertTrue(whoprrr_mixer_take_readback_levels(mixer, &levels))
+        XCTAssertEqual(levels.driverPeak, 0.125)
+        XCTAssertEqual(levels.tapPeak, 1)
+        XCTAssertFalse(whoprrr_mixer_take_readback_levels(mixer, &levels))
+    }
+
+    func testTapReadbackReportsSilenceWithoutCountingItAsAMatch() throws {
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 2, 4, false))
+        defer { whoprrr_mixer_destroy(mixer) }
+        let input = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { free(input.unsafeMutablePointer) }
+        input.count = 2
+        var levels = WhoprrrReadbackLevels()
+        var left: [Float] = [0, 0], right: [Float] = [0, 0]
+        left.withUnsafeMutableBufferPointer { tapLeft in
+            right.withUnsafeMutableBufferPointer { tapRight in
+                input[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 8, mData: tapLeft.baseAddress)
+                input[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 8, mData: tapRight.baseAddress)
+                whoprrr_mixer_verify_readback(mixer, input.unsafePointer, 0, true, [0, 0], [0, 0], 2, 2)
+                XCTAssertEqual(whoprrr_mixer_readback_evidence(mixer), 0)
+                XCTAssertTrue(whoprrr_mixer_take_readback_levels(mixer, &levels))
+                XCTAssertEqual(levels.driverPeak, 0)
+                XCTAssertEqual(levels.tapPeak, 0)
+
+                tapRight[1] = -0.25
+                whoprrr_mixer_verify_readback(mixer, input.unsafePointer, 0, true, [0, 0], [0, -0.25], 2, 2)
+                XCTAssertEqual(whoprrr_mixer_readback_evidence(mixer), 1)
+                XCTAssertTrue(whoprrr_mixer_take_readback_levels(mixer, &levels))
+                XCTAssertEqual(levels.driverPeak, 0.25)
+                XCTAssertEqual(levels.tapPeak, 0.25)
+            }
+        }
     }
 
     func testCallKeepsItsSignalAndTheSumStaysWithinOutputRange() {

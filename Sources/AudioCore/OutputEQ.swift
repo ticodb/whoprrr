@@ -51,6 +51,7 @@ final class TapChain {
     private let usesSound: Bool
     private let callReturnBuffer: Int?
     private let verificationTap: WhoprrrTapStream?
+    private let readbackWindowFrames: UInt32
     private let bypassesEffects: Bool
     var layoutFailed: Bool { whoprrr_mixer_layout_failed(mixer) }
 
@@ -114,6 +115,7 @@ final class TapChain {
         usesSound = sound != nil
         callReturnBuffer = sound?.callReturnBuffer
         verificationTap = sound?.verificationTap
+        readbackWindowFrames = UInt32(max(1, sampleRate * 0.5))
         limitsSharedAudio = !usesSound && muted && routing.appIDs.isEmpty
         let rampFrames = UInt32(max(1, sampleRate * 0.020))
         let streams = routing.streams
@@ -149,9 +151,10 @@ final class TapChain {
         let frames = Int(whoprrr_mixer_sum(mixer, inData, scratchL, scratchR, UInt32(capacity)))
         let primed = isPrimed
         if let verificationTap, frames > 0 {
-            // Only substitute tap audio that matches this callback's post-gain driver input.
+            // Measure the tap against the driver's post-gain audio before applying effects.
             whoprrr_mixer_verify_readback(mixer, inData, verificationTap.firstBuffer,
-                                         verificationTap.planar, scratchL, scratchR, UInt32(frames))
+                                         verificationTap.planar, scratchL, scratchR, UInt32(frames),
+                                         readbackWindowFrames)
         }
         let measuresOutputPeak = whoprrr_mixer_output_meter(mixer)
         // The unmuted tap still needs to prove System Audio Recording permission.
@@ -222,6 +225,11 @@ final class TapChain {
     }
 
     var readbackEvidence: UInt32 { whoprrr_mixer_readback_evidence(mixer) }
+    func takeReadbackLevels() -> WhoprrrReadbackLevels? {
+        guard verificationTap != nil else { return nil }
+        var levels = WhoprrrReadbackLevels()
+        return whoprrr_mixer_take_readback_levels(mixer, &levels) ? levels : nil
+    }
     var isPrimed: Bool { whoprrr_mixer_is_primed(mixer) }
     func activate() { whoprrr_mixer_set_primed(mixer, false) }
     func suspend() { whoprrr_mixer_suspend(mixer) }
