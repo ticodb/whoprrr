@@ -684,7 +684,10 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeProcessesIfNeeded()
         if let readback = requestedMainSound(), s.permissionVerified {
             observeSoundPower(true)
-            if reconcileMainSound(s, mix: mix, readback: readback) { return }
+            if reconcileMainSound(s, mix: mix, readback: readback) {
+                processChanges.didReconcile()
+                return
+            }
         } else {
             if sound?.isMainRoute == true { stopSound() }
             resetMainSound()
@@ -1027,7 +1030,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                 let session = try SoundSession(settings: settings, mix: mix, apps: liveApps, rack: rack,
                                                watchdog: nil, preferredReadback: readback, target: target, callPIDs: pids)
                 attachSound(session)
-                muteCoverage.release()
+                releaseMuteCoverage()
                 scheduleReconcile(after: .milliseconds(350))
             }
             if current != SoundOutput.uid { scheduleReconcile(after: .milliseconds(350)) }
