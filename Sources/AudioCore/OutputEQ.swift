@@ -244,6 +244,13 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var processMonitor: MixProcessMonitor?
     private var watchesBluetoothMic = false
     private var liveApps: [MixApp] = []
+    private var processChanges = MixerProcessChanges()
+    private var appliedProcessIdentities: [AudioObjectID: MixProcessIdentity] = [:]
+    private var staleProcessIDs = Set<AudioObjectID>()
+    private var reassignedProcesses: Set<AudioObjectID> {
+        processChanges.reassignments(from: appliedProcessIdentities, stale: staleProcessIDs)
+    }
+    private var heldProcessIdentities: [String: [AudioObjectID: MixProcessIdentity]] = [:]
     private var callBypass = CallBypass(processIDs: [], names: [])
     private var handsFreeDevice: String?
     private var bluetoothProfile = BluetoothMixerProfile()
@@ -305,8 +312,8 @@ public final class OutputEQEngine: @unchecked Sendable {
             if self.requestedSound() != nil { self.reconcile(); return }
             // A fader gesture updates atomic targets immediately. Coalesce topology changes.
             self.chain?.setMeasuresOutputPeak(measuresProcessedPeak)
-            self.chain?.updateGains(mix)
             self.suspendIfUnprotected(settings: settings, mix: mix)
+            if let c = self.chain, !c.suspended { c.updateGains(mix) }
             if self.chain == nil && self.attemptedRoute == nil { self.reconcile() }
             else { self.scheduleReconcile() }
         }
@@ -380,10 +387,13 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func observeProcessesIfNeeded() {
         guard processMonitor == nil, #available(macOS 14.2, *) else { return }
-        let monitor = MixProcessMonitor(queue: work) { [weak self] apps, bypass in
+        let monitor = MixProcessMonitor(queue: work) { [weak self] apps, bypass, snapshot in
             guard let self else { return }
-            self.liveApps = apps
-            self.onMixApps?(apps)
+            if self.liveApps != apps {
+                self.liveApps = apps
+                self.onMixApps?(apps)
+            }
+            self.processChanges.observe(snapshot)
             if self.callBypass != bypass {
                 let previous = self.callBypass
                 self.callBypass = bypass
@@ -407,6 +417,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func stopObservingProcesses() {
         processMonitor?.stop(); processMonitor = nil
         liveApps = []; onMixApps?([])
+        processChanges = MixerProcessChanges()
         callBypass = CallBypass(processIDs: [], names: [])
     }
 
@@ -438,9 +449,16 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     private func hold(_ processes: Set<AudioObjectID>, on dev: AudioDeviceInfo, trace: MixerTrace) -> Bool {
-        if muteCoverage.covers(processes, on: dev.uid) { return true }
-        let phase = profile(for: dev, expectedRate: trace.rate)
-        return muteCoverage.protect(processes, on: dev.uid, profile: phase) { missing in
+        let observed = processChanges.observed?.identities ?? [:]
+        var held = heldProcessIdentities[dev.uid] ?? [:]
+        let reassigned = reassignedProcesses
+        let refreshing = processes.intersection(muteCoverage.processes(on: dev.uid)).filter { id in
+            guard let old = held[id], let new = observed[id] else { return reassigned.contains(id) }
+            return old != new
+        }
+        let covered = muteCoverage.covers(processes, on: dev.uid, refreshing: refreshing)
+        let phase = covered ? .stereo : profile(for: dev, expectedRate: trace.rate)
+        let protected = muteCoverage.protect(processes, on: dev.uid, profile: phase, refreshing: refreshing) { missing in
             guard #available(macOS 14.2, *) else { return nil }
             do {
                 trace.log("hold opening", reason: "mixer transition", kind: "this output only", gapStart: gapStart)
@@ -455,6 +473,34 @@ public final class OutputEQEngine: @unchecked Sendable {
                 return nil
             }
         }
+        if protected {
+            held.merge(observed.filter { processes.contains($0.key) }) { _, new in new }
+            heldProcessIdentities[dev.uid] = held
+        }
+        return protected
+    }
+
+    private func retainMuteCoverage(_ reduced: Set<AudioObjectID>, stale: Set<AudioObjectID> = []) {
+        let observed = processChanges.observed
+        let bypassed = Set(callBypass.processIDs)
+        let uncertain = muteCoverage.processes.subtracting(reduced).subtracting(bypassed).filter { id in
+            guard let observed else { return true }
+            if observed.identities[id]?.owner != nil { return false }
+            let identities = heldProcessIdentities.values.compactMap { $0[id] }
+            return identities.isEmpty || !identities.allSatisfy {
+                observed.confirmedExit(id, identity: $0, hasExited: MixProcessMonitor.hasExited)
+            }
+        }
+        muteCoverage.retain(reduced.union(stale), uncertain: uncertain)
+        for uid in Array(heldProcessIdentities.keys) {
+            let heldIDs = muteCoverage.processes(on: uid)
+            heldProcessIdentities[uid] = heldIDs.isEmpty ? nil : heldProcessIdentities[uid]?.filter { heldIDs.contains($0.key) }
+        }
+    }
+
+    private func releaseMuteCoverage() {
+        muteCoverage.release()
+        heldProcessIdentities.removeAll()
     }
 
     private func profile(for dev: AudioDeviceInfo, expectedRate: Double) -> BluetoothMixerProfile.Phase {
@@ -464,13 +510,20 @@ public final class OutputEQEngine: @unchecked Sendable {
         return current == expectedRate ? phase : .settling
     }
 
+    private func unresolvedAdjusted(_ adjusted: MixTapPlan, mix: MixSettings) -> Set<AudioObjectID> {
+        processChanges.unresolvedAdjusted(in: adjusted, mix: mix, applied: appliedProcessIdentities,
+                                          held: muteCoverage.processes, bypassed: Set(callBypass.processIDs))
+    }
+
     private func suspendIfUnprotected(settings: OutputEQSettings, mix: MixSettings) {
         guard settings.enabled, settings.permissionVerified, let c = chain, let route = attemptedRoute else { return }
         let adjusted = tapPlan(for: mix).adjusted(by: mix)
-        let unsafe = route.unprotected(adjusted, routedApps: c.appIDs, fallback: fallback, mix: mix)
+        let unsafe = route.unprotected(adjusted, routedApps: c.appIDs, fallback: fallback, mix: mix,
+                                       reassigned: reassignedProcesses)
         // A stale shared stream can still replay an adjusted app, even when
         // Core Audio is holding down that app's direct output.
-        if !unsafe.apps.isEmpty || (c.kind == "all outputs" && !mix.apps.isEmpty) { suspendRendering(c) }
+        if !unsafe.apps.isEmpty || !unresolvedAdjusted(adjusted, mix: mix).isEmpty
+            || (c.kind == "all outputs" && !mix.apps.isEmpty) { suspendRendering(c) }
     }
 
     private func suspendRendering(_ c: TapChain) {
@@ -483,6 +536,8 @@ public final class OutputEQEngine: @unchecked Sendable {
         meter?.cancel(); meter = nil; readyDeadline = nil
         chain?.stop(reason: reason, currentTrace: trace, currentGap: gapStart)
         chain = nil
+        appliedProcessIdentities.removeAll()
+        staleProcessIDs.removeAll()
         appliedSettings = nil
         if !keepRack { rack.clear() }
     }
@@ -495,7 +550,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         handsFreeDevice = nil
         stopSound()
         teardown(reason: reason, trace: currentTrace)
-        muteCoverage.release()
+        releaseMuteCoverage()
         attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
         gapStart = nil; currentTrace = nil
         reportFailures([]); onState?(.off)
@@ -579,8 +634,8 @@ public final class OutputEQEngine: @unchecked Sendable {
                 }
                 // Reuse confirmed stereo holds. Updating existing membership lets a late
                 // input client play directly without starting replacement IO at 16 kHz.
-                if s.permissionVerified { muteCoverage.retain(reduced) }
-                else { muteCoverage.release() }
+                if s.permissionVerified { retainMuteCoverage(reduced) }
+                else { releaseMuteCoverage() }
                 let muted = muteCoverage.covers(reduced, on: dev.uid)
                 if entering {
                     trace.log("bypass ready", reason: muted ? "existing stereo mute" : "native playback",
@@ -598,14 +653,22 @@ public final class OutputEQEngine: @unchecked Sendable {
             onCallBypass?([])
             do {
                 try runSound(s, mix: mix, watchdog: watchdog)
-                muteCoverage.release()
+                releaseMuteCoverage()
                 return
             } catch { failSound(error) }
         }
         if s.permissionVerified {
-            muteCoverage.retain(reduced)
-        } else {
-            muteCoverage.release()
+            let unresolved = unresolvedAdjusted(adjusted, mix: mix)
+            if !unresolved.isEmpty {
+                // A replacement shared tap could replay this client at unity while its
+                // native output is held. Wait for attribution before replacing the route.
+                if let c = chain { suspendRendering(c) }
+                let protected = reduced.union(unresolved)
+                retainMuteCoverage(protected, stale: staleProcessIDs)
+                _ = hold(protected, on: dev, trace: MixerTrace(device: dev.name, rate: rate, mix: mix))
+                scheduleReconcile(after: .seconds(1))
+                return
+            }
         }
         // While a call is active, use the shared stream for apps that need no separate level.
         // Transient process objects during the IO restart then leave the call route alone.
@@ -624,8 +687,26 @@ public final class OutputEQEngine: @unchecked Sendable {
         let fallbackChanged = (chain == nil || fallback != nil) && attemptedFallback != desiredFallback
         let retry = newPlayback || fallbackChanged
         let badLayout = chain?.layoutFailed == true
-        let reason = startTimedOut ? "IO confirmation timed out" :
+        let reassigned = reassignedProcesses
+        var reason = startTimedOut ? "IO confirmation timed out" :
             route.rebuildReason(after: attemptedRoute, restart: restartRequested, retry: retry, layoutFailed: badLayout)
+        if reason == nil, !callActive, !reassigned.isEmpty { reason = "audio processes changed" }
+        var retained: MixerRetainedRoute?
+        if let c = chain, c.muted, c.renderedAt != 0, !c.suspended, c.failedApps.isEmpty, fallback == nil,
+           !callActive, fadeDeadline == nil, !startTimedOut, reassigned.isEmpty,
+           let previous = attemptedRoute, let observed = processChanges.observed,
+           route.rebuildReason(after: previous, restart: restartRequested, retry: retry, layoutFailed: badLayout,
+                               ignoringProcessChanges: true) == nil {
+            retained = MixerRetainedRoute(applied: previous.plan, identities: appliedProcessIdentities,
+                                          desired: livePlan, mix: mix, observed: observed,
+                                          handled: processChanges.handled, hasExited: MixProcessMonitor.hasExited)
+            if retained != nil { reason = nil }
+        }
+        if s.permissionVerified {
+            retainMuteCoverage(reduced, stale: retained?.stale ?? [])
+        } else {
+            releaseMuteCoverage()
+        }
         if reason == nil, fadeDeadline == nil, chain?.suspended != true {
             if let c = chain, let old = appliedSettings {
                 c.updateGains(mix)
@@ -638,6 +719,16 @@ public final class OutputEQEngine: @unchecked Sendable {
             if s.permissionVerified, !hold(reduced, on: dev, trace: trace) {
                 scheduleReconcile(after: .seconds(1))
             }
+            if let retained {
+                staleProcessIDs = retained.stale
+                for (app, count) in retained.exits.sorted(by: { $0.key < $1.key }) {
+                    MixerTrace.logger.notice("skip rebuild reason=process exited app=\(app, privacy: .public) processes=\(count, privacy: .public)")
+                }
+                for app in retained.joins.sorted() {
+                    MixerTrace.logger.notice("skip rebuild reason=full-volume join app=\(app, privacy: .public)")
+                }
+            }
+            processChanges.didReconcile()
             failedWhilePlaying.formIntersection(liveApps.filter(\.isPlaying).map(\.id))
             return
         }
@@ -660,6 +751,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             scheduleReconcile(after: .seconds(1))
         }
         guard profile(for: dev, expectedRate: rate) == .stereo else { scheduleReconcile(); return }
+        if !reassigned.isEmpty { suspendIfUnprotected(settings: s, mix: mix) }
         if !startTimedOut, !bypassChanged, let c = chain, fadeBeforeRebuild(c) { return }
         let buildReason = reason ?? "resume mixer routing"
         let canReduce = plan != desiredFallback.separate
@@ -672,6 +764,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         teardown(reason: buildReason, keepRack: keepRack, trace: currentTrace)
         restartRequested = false
         attemptedRoute = route
+        processChanges.didReconcile()
         fallback = nil
         attemptedFallback = desiredFallback
         currentTrace = trace
@@ -716,6 +809,9 @@ public final class OutputEQEngine: @unchecked Sendable {
             if !s.permissionVerified { failures.formUnion(adjusted.apps.map(\.id)) }
             if fallback != nil { failures.formUnion(plan.apps.map(\.id)) }
             chain = c
+            let dedicated = (fallback?.separate ?? plan).apps.filter { c.appIDs.contains($0.id) }
+            let routedIDs = Set(dedicated.flatMap(\.processes))
+            appliedProcessIdentities = processChanges.observed?.identities.filter { routedIDs.contains($0.key) } ?? [:]
             appliedSettings = s
             reportFailures(failures)
             readyDeadline = .now() + .milliseconds(1500)
@@ -819,7 +915,10 @@ public final class OutputEQEngine: @unchecked Sendable {
                     self.currentTrace?.log("rendering", reason: "first IO", kind: c.kind, gapStart: self.gapStart, at: c.renderedAt)
                     self.gapStart = nil
                     self.readyDeadline = nil
-                    if c.muted { self.muteCoverage.replacementConfirmed(on: c.deviceUID) }
+                    if c.muted {
+                        self.muteCoverage.replacementConfirmed(on: c.deviceUID)
+                        self.heldProcessIdentities = self.heldProcessIdentities.filter { $0.key == c.deviceUID }
+                    }
                     self.onState?(.running(device: self.currentTrace?.device ?? "unknown", muted: c.muted))
                 case .wait: break
                 case .idle:
