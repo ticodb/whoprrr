@@ -21,33 +21,60 @@ final class SoundPhysicalRoutes {
         let plan: MixTapPlan
         let chain: TapChain
         var settings: OutputEQSettings
+        let bluetooth: Bool
     }
 
     private var holds: [String: Hold] = [:]
     private var routes: [RouteKey: Route] = [:]
     private var directAfter = DispatchTime.now()
+    private var bluetoothAfter = DispatchTime.now()
+    private var deviceIDs: Set<AudioObjectID>?
+    private var arrivals: [AudioObjectID: DispatchTime] = [:]
+    private var coveredAt: [String: DispatchTime] = [:]
+    private var bluetoothDevices = Set<AudioObjectID>()
+    private let listenerQueue: DispatchQueue
+    var onBluetoothChange: (() -> Void)?
+    private lazy var bluetoothListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        self?.onBluetoothChange?()
+    }
+
+    init(queue: DispatchQueue) { listenerQueue = queue }
 
     static func canUseSound(_ device: AudioDeviceInfo) -> Bool {
         SoundOutput.physical(device) && device.outputChannels == 2
-            && device.transport != .airplay && device.transport != .hdmi
+            && device.transport != .airplay && device.transport != .hdmi && device.transport != .displayPort
     }
 
     static func canPrearm(_ device: AudioDeviceInfo) -> Bool {
         SoundOutput.physical(device) && device.transport != .bluetooth && device.transport != .airplay
     }
 
-    func arm(devices: [AudioDeviceInfo], mix: MixSettings, apps: [MixApp]) -> Set<String> {
+    func arm(devices: [AudioDeviceInfo], target: AudioDeviceInfo, moving: Bool, mix: MixSettings,
+             apps: [MixApp], processes: Set<AudioObjectID>, excluding calls: Set<AudioObjectID>) -> Set<String> {
         guard #available(macOS 14.2, *) else { return [] }
+        let now = DispatchTime.now()
+        let present = Set(devices.map(\.objectID))
+        if let deviceIDs {
+            for id in present.subtracting(deviceIDs) { arrivals[id] = now + .seconds(3) }
+        }
+        deviceIDs = present
+        arrivals = arrivals.filter { present.contains($0.key) && now < $0.value }
+        let routed = Set(processes.flatMap {
+            HAL.objectIDs($0, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)
+        })
         let reduced = apps.filter { mix.apps[$0.id] != nil }
-        let ids = Set(reduced.flatMap(\.processIDs))
+        let ids = Set(reduced.flatMap(\.processIDs)).subtracting(calls)
         var bundles = Set<String>()
         if #available(macOS 26.0, *) {
-            bundles = Set(mix.apps.keys).union(reduced.flatMap(\.soundClients).map(\.bundleID))
-            if !bundles.isEmpty {
-                bundles.formUnion(["com.apple.WebKit.GPU", "com.apple.WebKit.WebContent", "com.apple.WebKit.Networking"])
-            }
+            // Shared WebKit helpers can belong to unrelated apps. Their process IDs,
+            // when attributed above, keep the hold scoped to the adjusted app.
+            bundles = Set(mix.apps.keys.filter { !$0.hasPrefix("com.apple.WebKit.") })
         }
-        let candidates = devices.filter(Self.canPrearm)
+        let candidates = devices.filter { device in
+            Self.canPrearm(device) && (device.uid == target.uid || routed.contains(device.objectID)
+                || arrivals[device.objectID] != nil)
+        }
+        if moving { coveredAt[target.uid] = nil }
         let keep = Set(candidates.map(\.uid))
         holds = holds.filter { keep.contains($0.key) }
         if ids.isEmpty && bundles.isEmpty {
@@ -56,6 +83,11 @@ final class SoundPhysicalRoutes {
         }
         var ready = Set<String>()
         for device in candidates {
+            if let covered = coveredAt[device.uid], now >= covered + .seconds(3) {
+                holds[device.uid] = nil
+                ready.insert(device.uid)
+                continue
+            }
             if let old = holds[device.uid], old.deviceID == device.objectID,
                old.ids == ids, old.bundleIDs == bundles {
                 ready.insert(device.uid)
@@ -75,12 +107,48 @@ final class SoundPhysicalRoutes {
         return ready
     }
 
+    func releaseCovered(on covered: Set<String>) {
+        let now = DispatchTime.now()
+        coveredAt = coveredAt.filter { covered.contains($0.key) }
+        for uid in holds.keys where covered.contains(uid) && coveredAt[uid] == nil { coveredAt[uid] = now }
+        holds = holds.filter { uid, _ in
+            coveredAt[uid].map { now < $0 + .seconds(3) } ?? true
+        }
+    }
+
+    func pauseBluetoothRoutes() {
+        for key in Array(routes.keys) where routes[key]?.bluetooth == true {
+            routes.removeValue(forKey: key)?.chain.stop(reason: "Bluetooth output changed")
+        }
+        bluetoothAfter = .now() + .milliseconds(500)
+    }
+
+    private func observeBluetooth(_ devices: Set<AudioObjectID>) -> Set<AudioObjectID> {
+        var rate = HAL.address(kAudioDevicePropertyNominalSampleRate)
+        var streams = HAL.address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput)
+        for id in bluetoothDevices.subtracting(devices) {
+            AudioObjectRemovePropertyListenerBlock(id, &rate, listenerQueue, bluetoothListener)
+            AudioObjectRemovePropertyListenerBlock(id, &streams, listenerQueue, bluetoothListener)
+            bluetoothDevices.remove(id)
+        }
+        for id in devices.subtracting(bluetoothDevices) {
+            guard AudioObjectAddPropertyListenerBlock(id, &rate, listenerQueue, bluetoothListener) == noErr else { continue }
+            guard AudioObjectAddPropertyListenerBlock(id, &streams, listenerQueue, bluetoothListener) == noErr else {
+                AudioObjectRemovePropertyListenerBlock(id, &rate, listenerQueue, bluetoothListener)
+                continue
+            }
+            bluetoothDevices.insert(id)
+        }
+        return bluetoothDevices
+    }
+
     func pauseDirectRoutes() {
         for route in routes.values {
             route.chain.suspend()
             route.chain.stop(reason: "Sound output moving")
         }
         routes.removeAll()
+        _ = observeBluetooth([])
         directAfter = .now() + .milliseconds(300)
     }
 
@@ -89,6 +157,7 @@ final class SoundPhysicalRoutes {
         guard DispatchTime.now() >= directAfter, #available(macOS 14.2, *) else { return [] }
         let outputScope = kAudioObjectPropertyScopeOutput
         let deviceByID = Dictionary(devices.map { ($0.objectID, $0) }, uniquingKeysWith: { first, _ in first })
+        var bluetoothCandidates = Set<AudioObjectID>()
         var direct: [RouteKey: [String: Set<AudioObjectID>]] = [:]
         var unsupported = Set<String>()
         for app in apps where app.hasPlayedAudio || mix.apps[app.id] != nil {
@@ -98,6 +167,13 @@ final class SoundPhysicalRoutes {
                 guard !outputs.contains(sound) else { continue }
                 for id in outputs {
                     guard let device = deviceByID[id], SoundOutput.physical(device) else { continue }
+                    if device.transport == .bluetooth {
+                        bluetoothCandidates.insert(id)
+                        if !calls.isEmpty || DispatchTime.now() < bluetoothAfter {
+                            if mix.apps[app.id] != nil { unsupported.insert(app.id) }
+                            continue
+                        }
+                    }
                     let rate = HAL.get(id, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 0
                     guard rate.isFinite, rate > 0, !device.isHandsFree(at: rate) else {
                         if mix.apps[app.id] != nil { unsupported.insert(app.id) }
@@ -108,6 +184,7 @@ final class SoundPhysicalRoutes {
                 }
             }
         }
+        let observedBluetooth = observeBluetooth(bluetoothCandidates)
         let plans = direct.mapValues { groups in
             MixTapPlan(apps: groups.keys.sorted().compactMap { id in
                 groups[id].map { MixTapPlan.App(id: id, processes: $0.sorted()) }
@@ -123,6 +200,11 @@ final class SoundPhysicalRoutes {
             guard let device = devices.first(where: { $0.uid == key.uid }),
                   let rate = HAL.get(device.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)),
                   rate.isFinite, rate > 0, !device.isHandsFree(at: rate) else { continue }
+            if device.transport == .bluetooth, !observedBluetooth.contains(device.objectID) {
+                routes.removeValue(forKey: key)?.chain.stop(reason: "Bluetooth output monitoring unavailable")
+                failed.formUnion(plan.apps.map(\.id))
+                continue
+            }
             if var current = routes[key], current.deviceID == device.objectID, current.plan == plan,
                current.chain.sampleRate == rate, !current.chain.layoutFailed {
                 current.chain.updateGains(mix)
@@ -153,7 +235,8 @@ final class SoundPhysicalRoutes {
                 try chain.start {
                     HAL.get(device.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) == rate
                 }
-                routes[key] = Route(deviceID: device.objectID, plan: plan, chain: chain, settings: settings)
+                routes[key] = Route(deviceID: device.objectID, plan: plan, chain: chain, settings: settings,
+                                    bluetooth: device.transport == .bluetooth)
                 failed.formUnion(chain.failedApps)
                 MixerTrace.logger.notice("sound route direct output=\(device.name, privacy: .public) call_lane=\(key.calls) apps=\(plan.apps.count)")
             } catch {
@@ -164,7 +247,21 @@ final class SoundPhysicalRoutes {
         return failed
     }
 
+    var coveredDirectOutputs: Set<String> {
+        let byOutput = Dictionary(grouping: routes, by: { $0.key.uid })
+        return Set(byOutput.compactMap { uid, entries in
+            entries.allSatisfy { _, route in
+                route.chain.renderedAt != 0 && !route.chain.layoutFailed && route.chain.failedApps.isEmpty
+            } ? uid : nil
+        })
+    }
+
     var hasHolds: Bool { !holds.isEmpty }
 
-    func releaseHolds() { holds.removeAll() }
+    func releaseHolds() {
+        holds.removeAll()
+        coveredAt.removeAll()
+        arrivals.removeAll()
+        deviceIDs = nil
+    }
 }

@@ -144,6 +144,7 @@ final class AudioModel: ObservableObject {
 
     func startDevices() {
         guard cancelObserve == nil else { return }
+        eqEngine.recoverSoundAtStartup(keepRecovery: settings.useSoundByDefault)
         refreshDevices()
         cancelObserve = system.observe { [weak self] in Task { @MainActor in self?.refreshDevices() } }
     }
@@ -381,9 +382,10 @@ final class AudioModel: ObservableObject {
         let watchdog = soundRequested ? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/WhoprrrSoundGuard") : nil
         let measuresProcessedPeak = testingEQ
         let mainReadback = soundReadback(for: s)
+        let keepSoundRecovery = settings.useSoundByDefault
         engineControl.async {
             engine.apply(s, mix: enabledMix, soundWatchdog: watchdog, measuresProcessedPeak: measuresProcessedPeak,
-                         soundMainReadback: mainReadback)
+                         soundMainReadback: mainReadback, keepSoundRecovery: keepSoundRecovery)
         }
     }
 
@@ -447,12 +449,7 @@ final class AudioModel: ObservableObject {
         }
     }
 
-    private var otherWhoprrrIsRunning: Bool {
-        NSWorkspace.shared.runningApplications.contains { app in
-            app.processIdentifier != ProcessInfo.processInfo.processIdentifier && !app.isTerminated
-                && (app.bundleIdentifier == "gg.tico.whopper" || app.bundleIdentifier?.hasPrefix("gg.tico.whopper.qa.") == true)
-        }
-    }
+    private var otherWhoprrrIsRunning: Bool { SoundOutput.otherCopyIsRunning }
 
     private func soundReadback(for eq: OutputEQSettings) -> SoundReadback? {
         guard AppInfo.soundEnabled, settings.useSoundByDefault, eq.enabled, !testingEQ, soundDriver == .ready,
@@ -466,6 +463,7 @@ final class AudioModel: ObservableObject {
         soundRequested = false
         lastSoundTransition = nil
         settings.useSoundByDefault = enabled
+        if !enabled && !eqRunning { eqEngine.recoverSoundAtStartup(keepRecovery: false) }
         if enabled, otherWhoprrrIsRunning {
             lastSoundTransition = "Close the other copy of Whoprrr, then try again."
         }

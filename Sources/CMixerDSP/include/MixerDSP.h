@@ -38,6 +38,14 @@ bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer);
 void whoprrr_mixer_suspend(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer);
 void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime);
+void whoprrr_mixer_set_primed(WhoprrrMixer *mixer, bool primed);
+bool whoprrr_mixer_is_primed(const WhoprrrMixer *mixer);
+bool whoprrr_sound_readback_matches(const float *left, const float *right, uint32_t stride,
+                                   const float *referenceLeft, const float *referenceRight, uint32_t frames);
+void whoprrr_mixer_verify_readback(WhoprrrMixer *mixer, const AudioBufferList *input, uint32_t first,
+                                   bool planar, float *left, float *right, uint32_t frames);
+uint32_t whoprrr_mixer_readback_evidence(const WhoprrrMixer *mixer);
+void whoprrr_mixer_add_call(float *left, float *right, const float *call, uint32_t frames);
 uint64_t whoprrr_mixer_first_render(const WhoprrrMixer *mixer);
 uint32_t whoprrr_mixer_sum(WhoprrrMixer *mixer, const AudioBufferList *input,
                            float *left, float *right, uint32_t capacity);

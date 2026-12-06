@@ -199,6 +199,19 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID c
     I->RemoveDeviceClient(drv, device, &replacement);
     I->RemoveDeviceClient(drv, device, &other);
 
+    AudioServerPlugInClientInfo cli = { .mClientID = 12, .mProcessID = 345 };
+    CHECK(setGainForKey(device, CFSTR("@pending"), 0) == noErr, "arms the pending mute for a new process");
+    I->AddDeviceClient(drv, device, &cli);
+    Float32 audible[1024];
+    for (size_t i = 0; i < 1024; i++) audible[i] = 1;
+    I->DoIOOperation(drv, device, output, cli.mClientID, kAudioServerPlugInIOOperationProcessOutput, 512, &cycle, audible, NULL);
+    CHECK(audible[0] == 0 && audible[1022] == 0, "a client without a bundle starts pending");
+    CHECK(setGainForKey(device, CFSTR(":pid:345"), 1) == noErr, "accepts a PID entry without a bundle");
+    for (size_t i = 0; i < 1024; i++) audible[i] = 1;
+    I->DoIOOperation(drv, device, output, cli.mClientID, kAudioServerPlugInIOOperationProcessOutput, 512, &cycle, audible, NULL);
+    CHECK(audible[0] > 0 && audible[0] < 0.01 && audible[1022] == 1, "the bundleless client ramps up to unity after classification");
+    I->RemoveDeviceClient(drv, device, &cli);
+
     CHECK(setGainForKey(device, CFSTR(":pid:200:com.apple.WebKit.GPU"), 0.25) == noErr,
           "sets a gain for a positively attributed browser helper before it joins");
     AudioServerPlugInClientInfo helper = { .mClientID = 21, .mProcessID = 200, .mBundleID = CFSTR("com.apple.WebKit.GPU") };

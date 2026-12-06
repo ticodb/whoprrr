@@ -12,6 +12,8 @@ struct MixProcessSnapshot: Equatable {
     let ids: Set<UInt32>
     let identities: [UInt32: MixProcessIdentity]
     let idle: Bool
+    var soundClients: [SoundClientAddress: SoundClientOwner] = [:]
+    var soundCallProcesses: Set<UInt32> = []
 
     func confirmedExit(_ id: UInt32, identity: MixProcessIdentity?, hasExited: (Int32) -> Bool) -> Bool {
         guard !ids.contains(id), let identity else { return false }

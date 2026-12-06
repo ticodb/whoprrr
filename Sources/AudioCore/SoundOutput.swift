@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Darwin
 import Foundation
@@ -15,6 +16,13 @@ public enum SoundOutput {
               let result = HAL.get(device.objectID, 0x77736467, Optional<Unmanaged<CFArray>>.none),
               let values = result?.takeRetainedValue() as? [[NSNumber]] else { return nil }
         return values.map { $0.map(\.int64Value) }
+    }
+
+    public static var otherCopyIsRunning: Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            app.processIdentifier != getpid() && !app.isTerminated
+                && (app.bundleIdentifier == "gg.tico.whopper" || app.bundleIdentifier?.hasPrefix("gg.tico.whopper.qa.") == true)
+        }
     }
 
     static func current() -> AudioDeviceInfo? { HAL.defaultDevice(defaultOutput).flatMap(HAL.info) }
@@ -35,11 +43,25 @@ public enum SoundOutput {
             + outputs.filter { $0.uid != previousUID && $0.transport != .builtIn }
         for output in candidates {
             guard currentUID() == uid else { return }
-            if HAL.set(HAL.system, defaultOutput, output.objectID) == noErr {
-                MixerTrace.logger.notice("sound route hand-back output=\(output.name, privacy: .public) reason=\(reason, privacy: .public)")
-                return
-            }
+            if handBack(to: output, reason: reason) { return }
         }
+    }
+
+    static func handBack(to output: AudioDeviceInfo, reason: String) -> Bool {
+        let before = currentUID()
+        if before == output.uid { return true }
+        guard before == uid, HAL.set(HAL.system, defaultOutput, output.objectID) == noErr else { return false }
+        let deadline = DispatchTime.now() + .milliseconds(350)
+        repeat {
+            let current = currentUID()
+            if current == output.uid {
+                MixerTrace.logger.notice("sound route hand-back output=\(output.name, privacy: .public) reason=\(reason, privacy: .public)")
+                return true
+            }
+            guard current == uid || current == nil else { return false }
+            Thread.sleep(forTimeInterval: 0.010)
+        } while DispatchTime.now() < deadline
+        return false
     }
 
     /// Runs in the independent helper before enabling Sound. EOF also arrives if the app is killed.
@@ -66,18 +88,24 @@ final class SoundLoopback: EQRouting {
     let failedApps: Set<String> = []
     let kind = "Whoprrr Sound"
     let readback: SoundReadback
+    let verificationTap: WhoprrrTapStream?
     private var readbackTap: ProcessTap?
 
     @available(macOS 14.2, *)
     init(sound: AudioDeviceInfo, output: AudioDeviceInfo, readback: SoundReadback, callLane: Bool) throws {
         self.readback = readback
-        var subdevices: [[String: Any]] = [[kAudioSubDeviceUIDKey: output.uid]]
+        let subdevices: [[String: Any]] = [
+            [kAudioSubDeviceUIDKey: output.uid],
+            [kAudioSubDeviceUIDKey: sound.uid, kAudioSubDeviceDriftCompensationKey: true],
+        ]
         var properties: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Whoprrr Sound Renderer",
             kAudioAggregateDeviceUIDKey: "gg.tico.whopper.sound.render.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceMainSubDeviceKey: output.uid,
         ]
+        guard HAL.inputBufferChannels(sound.objectID) == [2, 2],
+              HAL.inputStreamCount(sound.objectID) == 2 else { throw TapChain.BuildError.mixLayout }
         let planar: Bool
         switch readback {
         case .tap:
@@ -89,9 +117,6 @@ final class SoundLoopback: EQRouting {
             properties[kAudioAggregateDeviceTapListKey] = [[kAudioSubTapUIDKey: tap.uid, kAudioSubTapDriftCompensationKey: true]]
             properties[kAudioAggregateDeviceTapAutoStartKey] = true
         case .driverInput:
-            guard HAL.inputBufferChannels(sound.objectID) == [2, 2],
-                  HAL.inputStreamCount(sound.objectID) == 2 else { throw TapChain.BuildError.mixLayout }
-            subdevices.append([kAudioSubDeviceUIDKey: sound.uid, kAudioSubDeviceDriftCompensationKey: true])
             planar = false
         }
         properties[kAudioAggregateDeviceSubDeviceListKey] = subdevices
@@ -104,16 +129,20 @@ final class SoundLoopback: EQRouting {
                   let physicalOutputs = HAL.bufferChannels(output.objectID, scope: kAudioObjectPropertyScopeOutput),
                   let aggregateOutputs = HAL.bufferChannels(id, scope: kAudioObjectPropertyScopeOutput),
                   (physicalOutputs.first ?? 0) >= 2 || physicalOutputs.starts(with: [1, 1]),
-                  aggregateOutputs == physicalOutputs + (readback == .driverInput ? [2] : []) else {
+                  aggregateOutputs == physicalOutputs + [2] else {
                 throw TapChain.BuildError.mixLayout
             }
-            let expected = physicalInputs + (readback == .driverInput ? [2, 2] : (planar ? [1, 1] : [2]))
+            let tapChannels: [UInt32] = readback == .tap ? (planar ? [1, 1] : [2]) : []
+            let expected = physicalInputs + [2, 2] + tapChannels
             guard HAL.inputBufferChannels(id) == expected else { throw TapChain.BuildError.mixLayout }
             if let readbackTap, HAL.aggregateTapUIDs(id) != [readbackTap.uid] { throw TapChain.BuildError.mixLayout }
             hardwareInputStreams = HAL.inputStreamCount(output.objectID)
-            disabledExtraInputs = readback == .driverInput && !callLane ? [hardwareInputStreams + 1] : []
-            callReturnBuffer = readback == .driverInput && callLane ? physicalInputs.count + 1 : nil
-            streams = [WhoprrrTapStream(firstBuffer: UInt32(physicalInputs.count), planar: planar, gain: 1)]
+            disabledExtraInputs = callLane ? [] : [hardwareInputStreams + 1]
+            callReturnBuffer = callLane ? physicalInputs.count + 1 : nil
+            streams = [WhoprrrTapStream(firstBuffer: UInt32(physicalInputs.count), planar: false, gain: 1)]
+            verificationTap = readback == .tap
+                ? WhoprrrTapStream(firstBuffer: UInt32(physicalInputs.count + 2), planar: planar, gain: 1)
+                : nil
             inputBufferCount = UInt32(expected.count)
             aggregateID = id
         } catch {
@@ -130,6 +159,27 @@ final class SoundLoopback: EQRouting {
     }
 
     deinit { close() }
+}
+
+/// HAL can restart its driver without changing the device ID. A new renderer never
+/// inherits the previous renderer's assumptions about the driver.
+struct SoundDriverState {
+    private var gains: [String: Float]?
+    private(set) var callPIDs: [pid_t] = []
+
+    mutating func publish(gains next: [String: Float], calls: [pid_t],
+                          rebuilding: Bool = false,
+                          writeGains: ([String: Float]) throws -> Void,
+                          writeCalls: ([pid_t]) throws -> Void) throws {
+        if rebuilding || gains != next {
+            try writeGains(next)
+            gains = next
+        }
+        if rebuilding || callPIDs != calls {
+            try writeCalls(calls)
+            callPIDs = calls
+        }
+    }
 }
 
 /// Owns one explicitly started Sound session. All lifecycle calls run on the EQ control queue.
@@ -150,9 +200,9 @@ final class SoundSession {
             case .changedOutput: "Your output changed in macOS. Whoprrr Sound stopped."
             case .switchFailed: "macOS didn’t switch playback to Whoprrr Sound."
             case .stoppedRendering: "Whoprrr Sound stopped receiving audio callbacks."
-            case .rateChange: "Whoprrr Sound couldn’t match the output’s sample rate."
-            case .callLane: "Whoprrr Sound couldn’t play call audio without effects."
-            case .protection: "Whoprrr Sound couldn’t protect your saved app levels on this output."
+            case .rateChange: "Could not switch to this output’s audio format."
+            case .callLane: "Could not play call audio without effects."
+            case .protection: "Could not protect saved app levels on this output."
             }
         }
     }
@@ -160,28 +210,32 @@ final class SoundSession {
     private(set) var chain: TapChain
     private(set) var output: AudioDeviceInfo
     private(set) var settings: OutputEQSettings
-    let volumeBridge: SoundVolumeBridge
-    private let sound: AudioDeviceInfo
+    private(set) var volumeBridge: SoundVolumeBridge
+    private var sound: AudioDeviceInfo
     private let previous: AudioDeviceInfo
     private let recovery: SoundRecovery?
     private let preferredReadback: SoundReadback?
-    private var callPIDs: [pid_t] = []
     private var hasCallLane = false
+    private var rendererPaused = false
     private var lastHeartbeat: UInt64 = 0
     var isMainRoute: Bool { recovery != nil }
     private let guardProcess = Process()
     private let guardPipe = Pipe()
     private var closed = false
     private var switchedOutput = false
-    private var gains: [String: Float]?
+    private var driverState = SoundDriverState()
     private var prescanned: [String: [SoundClientAddress]] = [:]
     private var nextScan = DispatchTime(uptimeNanoseconds: 0)
+    private var earliestScan = DispatchTime(uptimeNanoseconds: 0)
+    private var scannedProcessIDs: Set<AudioObjectID>?
+    private var lastReadbackEvidence: UInt32 = 0
+    private var nextGuardCheck = DispatchTime(uptimeNanoseconds: 0)
     private var lastRendererRestart: DispatchTime?
     private static let gainSelector: AudioObjectPropertySelector = 0x7773676e // 'wsgn'
 
     init(settings: OutputEQSettings, mix: MixSettings, apps: [MixApp] = [], rack: PluginRack,
          watchdog: URL?, preferredReadback: SoundReadback? = nil, target: AudioDeviceInfo? = nil,
-         callPIDs: [pid_t] = []) throws {
+         callPIDs: [pid_t] = [], processes: MixProcessSnapshot? = nil, primed: Bool = false) throws {
         guard let sound = HAL.device(uid: SoundOutput.uid) else { throw Problem.missingDriver }
         guard let previous = SoundOutput.current(), SoundOutput.physical(previous) else { throw Problem.missingOutput }
         let selected = settings.targetUID ?? previous.uid
@@ -201,12 +255,12 @@ final class SoundSession {
             try Self.lockRate(rate, on: sound)
         }
         let scanned = SoundAttribution.scan()
-        let initialGains = mix.soundGains(for: apps, prescanned: scanned)
+        let initialGains = mix.soundGains(for: apps, prescanned: scanned, classified: processes?.soundClients ?? [:])
+        var initialState = SoundDriverState()
         do {
-            try Self.writeGains(initialGains, on: sound)
-            if preferredReadback != nil { try Self.writeCallPIDs(callPIDs, on: sound) }
+            try Self.applyDriverState(&initialState, sound: sound, gains: initialGains, calls: callPIDs, rebuilding: true)
             chain = try Self.makeRenderer(sound: sound, output: output, rate: rate, settings: settings, rack: rack,
-                                          readback: preferredReadback ?? .driverInput, calls: !callPIDs.isEmpty)
+                                          readback: preferredReadback ?? .driverInput, calls: !callPIDs.isEmpty, primed: primed)
         } catch {
             try? Self.writeCallPIDs([], on: sound)
             try? Self.writeGains([:], on: sound)
@@ -214,9 +268,10 @@ final class SoundSession {
             throw error
         }
         prescanned = scanned
-        nextScan = .now() + .milliseconds(250)
-        gains = initialGains
-        self.callPIDs = callPIDs
+        nextScan = .now() + .seconds(1)
+        earliestScan = .now() + .milliseconds(250)
+        scannedProcessIDs = processes?.ids
+        driverState = initialState
         hasCallLane = !callPIDs.isEmpty
         do {
             if hasCallLane { MixerTrace.logger.notice("sound route call lane active=true processes=\(callPIDs.count)") }
@@ -260,9 +315,9 @@ final class SoundSession {
         throw Problem.rateChange
     }
 
-    private func takeDefault(expected: String) throws {
+    private func takeDefault(expected: String, device: AudioDeviceInfo? = nil) throws {
         guard SoundOutput.currentUID() == expected else { throw Problem.changedOutput }
-        guard HAL.set(HAL.system, SoundOutput.defaultOutput, sound.objectID) == noErr else { throw Problem.switchFailed }
+        guard HAL.set(HAL.system, SoundOutput.defaultOutput, (device ?? sound).objectID) == noErr else { throw Problem.switchFailed }
         switchedOutput = true
         let deadline = DispatchTime.now() + .milliseconds(350)
         while true {
@@ -277,7 +332,7 @@ final class SoundSession {
 
     private static func makeRenderer(sound: AudioDeviceInfo, output: AudioDeviceInfo, rate: Double,
                                      settings: OutputEQSettings, rack: PluginRack, readback: SoundReadback,
-                                     calls: Bool, fadeIn: Bool = false) throws -> TapChain {
+                                     calls: Bool, fadeIn: Bool = false, primed: Bool = false) throws -> TapChain {
         guard #available(macOS 14.2, *) else { throw TapChain.BuildError.unsupportedOS }
         let preferred: SoundReadback = calls ? .driverInput : readback
         let trace = MixerTrace(device: output.name, rate: rate, mix: MixSettings())
@@ -285,8 +340,9 @@ final class SoundSession {
             let routing = try SoundLoopback(sound: sound, output: output, readback: source, callLane: calls)
             let renderer = try TapChain(deviceUID: output.uid, sampleRate: rate, muted: true, renders: true,
                                         profile: settings.profile(for: output.uid), dynamics: settings.dynamics, rack: rack,
-                                        fadeIn: fadeIn, trace: trace, reason: "start Whoprrr Sound", gapStart: nil, sound: routing)
-            rack.apply(slots: settings.plugins, sampleRate: rate)
+                                        fadeIn: fadeIn, trace: trace, reason: "start Whoprrr Sound", gapStart: nil, sound: routing,
+                                        primed: primed)
+            if !primed { rack.apply(slots: settings.plugins, sampleRate: rate) }
             trace.log("build", reason: "start Whoprrr Sound", kind: routing.kind, gapStart: nil)
             try startRenderer(renderer)
             MixerTrace.logger.notice("sound route renderer output=\(output.name, privacy: .public) readback=\(source.rawValue, privacy: .public) call_lane=\(calls) rate=\(rate)")
@@ -348,29 +404,52 @@ final class SoundSession {
         guard status == noErr else { throw Problem.gainTable(status) }
     }
 
-    private func updateGains(_ next: [String: Float]) throws {
-        guard next != gains else { return }
-        try Self.writeGains(next, on: sound)
-        gains = next
+    private static func applyDriverState(_ state: inout SoundDriverState, sound: AudioDeviceInfo,
+                                         gains: [String: Float], calls: [pid_t], rebuilding: Bool) throws {
+        let previousCalls = state.callPIDs
+        try state.publish(gains: gains, calls: calls, rebuilding: rebuilding,
+                          writeGains: { try writeGains($0, on: sound) },
+                          writeCalls: { try writeCallPIDs($0, on: sound) })
+        if calls != previousCalls {
+            MixerTrace.logger.notice("sound route call lane active=\(!calls.isEmpty) processes=\(calls.count)")
+        }
     }
 
-    private func gainTable(_ mix: MixSettings, apps: [MixApp]) -> [String: Float] {
+    private func gainTable(_ mix: MixSettings, apps: [MixApp], processes: MixProcessSnapshot?) -> [String: Float] {
         let now = DispatchTime.now()
-        if now >= nextScan {
+        if now >= nextScan || (processes?.ids != scannedProcessIDs && now >= earliestScan) {
             let scanned = SoundAttribution.scan()
             for (owner, clients) in scanned {
                 for client in clients where prescanned[owner]?.contains(client) != true {
-                    MixerTrace.logger.notice("sound route pre-attributed app=\(owner, privacy: .public) helper=\(client.bundleID, privacy: .public) pid=\(client.pid)")
+                    MixerTrace.logger.notice("sound route pre-attributed app=\(owner, privacy: .public) helper=\(client.bundleID ?? "", privacy: .public) pid=\(client.pid)")
                 }
             }
             prescanned = scanned
-            nextScan = now + .milliseconds(250)
+            scannedProcessIDs = processes?.ids
+            nextScan = now + .seconds(1)
+            earliestScan = now + .milliseconds(250)
         }
-        return mix.soundGains(for: apps, prescanned: prescanned)
+        return mix.soundGains(for: apps, prescanned: prescanned, classified: processes?.soundClients ?? [:])
     }
 
-    func update(_ next: OutputEQSettings, mix: MixSettings, apps: [MixApp]) throws {
-        try updateGains(gainTable(mix, apps: apps))
+    func update(_ next: OutputEQSettings, mix: MixSettings, apps: [MixApp], processes: MixProcessSnapshot?) throws {
+        let gains = gainTable(mix, apps: apps, processes: processes)
+        let calls = driverState.callPIDs
+        try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: calls, rebuilding: false)
+        let evidence = chain.readbackEvidence
+        if evidence != lastReadbackEvidence {
+            if evidence & 1 != 0 && lastReadbackEvidence & 1 == 0 {
+                MixerTrace.logger.notice("sound route tap readback matched non-silent post-gain driver input")
+            }
+            if evidence & 2 != 0 && lastReadbackEvidence & 2 == 0 {
+                MixerTrace.logger.notice("sound route tap readback differed, using driver input for unmatched buffers")
+            }
+            lastReadbackEvidence = evidence
+        }
+        updateEffects(next)
+    }
+
+    private func updateEffects(_ next: OutputEQSettings) {
         if next.profile(for: output.uid) != settings.profile(for: output.uid) {
             chain.processor.update(next.profile(for: output.uid))
         }
@@ -386,57 +465,80 @@ final class SoundSession {
         }
     }
 
-    private func updateCallPIDs(_ next: [pid_t]) throws {
-        guard callPIDs != next else { return }
-        try Self.writeCallPIDs(next, on: sound)
-        callPIDs = next
-        MixerTrace.logger.notice("sound route call lane active=\(!next.isEmpty) processes=\(next.count)")
-    }
-
     func heartbeat(force: Bool = false) throws {
         guard let recovery else { return }
-        let now = DispatchTime.now().uptimeNanoseconds
-        if force || now - min(now, lastHeartbeat) >= 400_000_000 {
+        let tick = DispatchTime.now()
+        let now = tick.uptimeNanoseconds
+        if tick >= nextGuardCheck {
+            guard recovery.isRunning else { throw Problem.watchdog }
+            nextGuardCheck = tick + .seconds(2)
+        }
+        if force || now - min(now, lastHeartbeat) >= 1_000_000_000 {
             try recovery.heartbeat(output: output.uid, renderedAt: chain.renderedAt)
             lastHeartbeat = now
         }
     }
 
+    /// Reclaim the default before waiting for the destination to settle.
+    func reclaimDefault(from currentUID: String) throws {
+        if HAL.string(sound.objectID, kAudioDevicePropertyDeviceUID) == SoundOutput.uid {
+            try takeDefault(expected: currentUID)
+        } else {
+            guard let device = HAL.device(uid: SoundOutput.uid) else { throw Problem.missingDriver }
+            try takeDefault(expected: currentUID, device: device)
+        }
+    }
+
+    func pauseRendererForBluetooth() {
+        guard !rendererPaused else { return }
+        rendererPaused = true
+        chain.suspend()
+        chain.stop(reason: "Bluetooth hands-free rate")
+    }
+
     func follow(_ next: OutputEQSettings, mix: MixSettings, apps: [MixApp], target: AudioDeviceInfo,
-                currentUID: String, callPIDs: [pid_t], onReconnect: () -> Void) throws -> Bool {
+                callPIDs: [pid_t], processes: MixProcessSnapshot?, serviceRestarted: Bool,
+                onReconnect: () -> Void) throws -> Bool {
         guard let preferredReadback else { return false }
-        guard HAL.device(uid: SoundOutput.uid)?.objectID == sound.objectID else { throw Problem.missingDriver }
+        guard let device = HAL.device(uid: SoundOutput.uid) else { throw Problem.missingDriver }
         let rate = try Self.outputRate(target)
-        try updateGains(gainTable(mix, apps: apps))
+        let gains = gainTable(mix, apps: apps, processes: processes)
         let wantsCalls = !callPIDs.isEmpty
-        let deviceChanged = target.objectID != output.objectID || target.uid != output.uid
+        let deviceChanged = device.objectID != sound.objectID || target.objectID != output.objectID || target.uid != output.uid
         let rateChanged = rate != chain.sampleRate
         let layoutChanged = wantsCalls != hasCallLane
         let now = DispatchTime.now()
         let stalled = chain.layoutFailed || now.uptimeNanoseconds - min(now.uptimeNanoseconds, chain.renderedAt) >= 1_500_000_000
-        let rebuild = deviceChanged || rateChanged || layoutChanged || stalled
+        let rebuild = deviceChanged || rateChanged || layoutChanged || stalled || serviceRestarted || rendererPaused
         if rebuild {
-            if stalled && !deviceChanged && !rateChanged && !layoutChanged,
+            if stalled && !deviceChanged && !rateChanged && !layoutChanged && !serviceRestarted && !rendererPaused,
                let lastRendererRestart, now < lastRendererRestart + .seconds(3) { throw Problem.stoppedRendering }
             lastRendererRestart = now
             onReconnect()
             let rack = chain.rack
             chain.suspend()
-            if wantsCalls { try updateCallPIDs(callPIDs) }
             chain.stop(reason: "reconnect Whoprrr Sound")
-            if rateChanged || deviceChanged { try Self.lockRate(rate, on: sound) }
+            if device.objectID != sound.objectID {
+                volumeBridge.detach()
+                volumeBridge = SoundVolumeBridge(deviceID: device.objectID)
+            }
+            sound = device
+            try Self.lockRate(rate, on: sound)
+            try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: true)
             chain = try Self.makeRenderer(sound: sound, output: target, rate: rate, settings: next, rack: rack,
                                           readback: preferredReadback, calls: wantsCalls, fadeIn: true)
             output = target
+            rendererPaused = false
+            lastReadbackEvidence = 0
             settings = next
             hasCallLane = wantsCalls
             guard volumeBridge.attach(to: target) else { throw Problem.volumeControl }
             publishTiming(for: chain, output: target)
+        } else {
+            try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: false)
+            updateEffects(next)
         }
-        try updateCallPIDs(callPIDs)
-        try update(next, mix: mix, apps: apps)
-        try heartbeat(force: rebuild || currentUID != SoundOutput.uid)
-        if currentUID != SoundOutput.uid { try takeDefault(expected: currentUID) }
+        try heartbeat(force: rebuild)
         return rebuild
     }
 
@@ -455,12 +557,19 @@ final class SoundSession {
 
     /// Recover the renderer on the same physical output while clients stay on
     /// the virtual device. Never take back an output the user changed in macOS.
-    func ensureHealthy(checkDevices: Bool = false, onReconnect: () -> Void = {}) throws -> Bool {
-        do { try checkHealth(checkDevices: checkDevices) }
+    func ensureHealthy(checkDevices: Bool = false, serviceRestarted: Bool = false, mix: MixSettings,
+                       apps: [MixApp], processes: MixProcessSnapshot?, onReconnect: () -> Void = {}) throws -> Bool {
+        do {
+            if serviceRestarted { throw Problem.stoppedRendering }
+            try checkHealth(checkDevices: checkDevices)
+        }
         catch Problem.stoppedRendering {
             guard SoundOutput.currentUID() == SoundOutput.uid else { throw Problem.changedOutput }
             let now = DispatchTime.now()
-            if let lastRendererRestart, now < lastRendererRestart + .seconds(3) { throw Problem.stoppedRendering }
+            if !serviceRestarted, let lastRendererRestart, now < lastRendererRestart + .seconds(3) {
+                throw Problem.stoppedRendering
+            }
+            guard let device = HAL.device(uid: SoundOutput.uid) else { throw Problem.missingDriver }
             guard let currentOutput = HAL.device(uid: output.uid), SoundOutput.physical(currentOutput) else {
                 throw Problem.missingOutput
             }
@@ -470,12 +579,17 @@ final class SoundSession {
             let rack = chain.rack
             chain.stop(reason: "reconnect Whoprrr Sound")
             let rate = try Self.outputRate(currentOutput)
+            if device.objectID != sound.objectID {
+                volumeBridge.detach()
+                volumeBridge = SoundVolumeBridge(deviceID: device.objectID)
+            }
+            sound = device
+            let gains = gainTable(mix, apps: apps, processes: processes)
+            try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: [], rebuilding: true)
             let replacement = try Self.makeRenderer(sound: sound, output: currentOutput, rate: rate, settings: settings,
                                                     rack: rack, readback: .driverInput, calls: false, fadeIn: true)
             guard SoundOutput.currentUID() == SoundOutput.uid else { throw Problem.changedOutput }
-            if currentOutput.objectID != output.objectID, !volumeBridge.attach(to: currentOutput) {
-                throw Problem.volumeControl
-            }
+            guard volumeBridge.attach(to: currentOutput) else { throw Problem.volumeControl }
             chain = replacement
             output = currentOutput
             publishTiming(for: replacement, output: currentOutput)
@@ -483,6 +597,11 @@ final class SoundSession {
             return true
         }
         return false
+    }
+
+    func activateRenderer() {
+        chain.rack.apply(slots: settings.plugins, sampleRate: chain.sampleRate)
+        chain.activate()
     }
 
     func stop(handBackTo uid: String? = nil, reason: String = "session ended") {
@@ -500,9 +619,11 @@ final class SoundSession {
             guardProcess.terminate()
         }
         try? guardPipe.fileHandleForWriting.close()
-        try? updateCallPIDs([])
-        if gains != nil { try? updateGains([:]) }
-        if isMainRoute { try? Self.lockRate(0, on: sound) }
+        if let device = HAL.device(uid: SoundOutput.uid) {
+            try? Self.writeCallPIDs([], on: device)
+            try? Self.writeGains([:], on: device)
+            if isMainRoute { try? Self.lockRate(0, on: device) }
+        }
         chain.stop(reason: "stop Whoprrr Sound")
     }
 

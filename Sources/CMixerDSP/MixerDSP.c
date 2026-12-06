@@ -51,6 +51,8 @@ struct WhoprrrMixer {
     atomic_bool faded;
     atomic_bool badLayout;
     atomic_bool suspended;
+    atomic_bool primed;
+    atomic_uint readbackEvidence;
     atomic_ullong firstRender;
     WhoprrrGainRamp master;
     WhoprrrGainRamp sharedCeiling;
@@ -72,6 +74,8 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->faded, false);
     atomic_init(&mixer->badLayout, false);
     atomic_init(&mixer->suspended, false);
+    atomic_init(&mixer->primed, false);
+    atomic_init(&mixer->readbackEvidence, 0);
     atomic_init(&mixer->firstRender, 0);
     float start = fadeIn ? 0 : 1;
     mixer->master = (WhoprrrGainRamp){.gain = start, .target = start};
@@ -134,6 +138,69 @@ void whoprrr_mixer_suspend(WhoprrrMixer *mixer) {
 
 bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->suspended, memory_order_relaxed);
+}
+
+void whoprrr_mixer_set_primed(WhoprrrMixer *mixer, bool primed) {
+    atomic_store_explicit(&mixer->primed, primed, memory_order_relaxed);
+}
+
+bool whoprrr_mixer_is_primed(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->primed, memory_order_relaxed);
+}
+
+bool whoprrr_sound_readback_matches(const float *left, const float *right, uint32_t stride,
+                                    const float *referenceLeft, const float *referenceRight, uint32_t frames) {
+    bool hasSignal = false;
+    for (uint32_t i = 0; i < frames; i++) {
+        const float l = left[i * stride], r = right[i * stride];
+        if (l != referenceLeft[i] || r != referenceRight[i] || !isfinite(l) || !isfinite(r)) return false;
+        hasSignal |= l != 0 || r != 0;
+    }
+    return hasSignal;
+}
+
+void whoprrr_mixer_verify_readback(WhoprrrMixer *mixer, const AudioBufferList *input, uint32_t first,
+                                   bool planar, float *left, float *right, uint32_t frames) {
+    if (first >= input->mNumberBuffers || (planar && first + 1 >= input->mNumberBuffers)) return;
+    const AudioBuffer *l = &input->mBuffers[first];
+    const AudioBuffer *r = planar ? l + 1 : l;
+    const uint32_t stride = planar ? 1 : 2;
+    const uint32_t bytes = frames * stride * sizeof(float);
+    if (l->mNumberChannels != stride || r->mNumberChannels != stride ||
+        !l->mData || !r->mData || l->mDataByteSize < bytes || r->mDataByteSize < bytes) return;
+    const float *tapLeft = l->mData;
+    const float *tapRight = planar ? r->mData : tapLeft + 1;
+    if (whoprrr_sound_readback_matches(tapLeft, tapRight, stride, left, right, frames)) {
+        for (uint32_t i = 0; i < frames; i++) {
+            left[i] = tapLeft[i * stride];
+            right[i] = tapRight[i * stride];
+        }
+        atomic_fetch_or_explicit(&mixer->readbackEvidence, 1, memory_order_relaxed);
+    } else {
+        for (uint32_t i = 0; i < frames; i++) {
+            if (tapLeft[i * stride] != 0 || tapRight[i * stride] != 0 || left[i] != 0 || right[i] != 0) {
+                atomic_fetch_or_explicit(&mixer->readbackEvidence, 2, memory_order_relaxed);
+                break;
+            }
+        }
+    }
+}
+
+uint32_t whoprrr_mixer_readback_evidence(const WhoprrrMixer *mixer) {
+    return atomic_load_explicit(&mixer->readbackEvidence, memory_order_relaxed);
+}
+
+static float mix_call_sample(float media, float call) {
+    const float voice = isfinite(call) ? fminf(1, fmaxf(-1, call)) : 0;
+    const float music = isfinite(media) ? media : 0;
+    return fminf(1 - voice, fmaxf(-1 - voice, music)) + voice;
+}
+
+void whoprrr_mixer_add_call(float *left, float *right, const float *call, uint32_t frames) {
+    for (uint32_t i = 0; i < frames; i++) {
+        left[i] = mix_call_sample(left[i], call[i * 2]);
+        right[i] = mix_call_sample(right[i], call[i * 2 + 1]);
+    }
 }
 
 void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime) {

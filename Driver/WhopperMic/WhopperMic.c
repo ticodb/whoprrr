@@ -377,7 +377,13 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         }
         return noErr;
     case kSoundDiagnostics:
-        PUT(CFPropertyListRef, CopySoundDiagnostics(), 1);
+        *outSize = sizeof(CFArrayRef);
+        if (!wantData) return noErr;
+        if (inSize < *outSize) return kAudioHardwareBadPropertySizeError;
+        CFArrayRef diagnostics = CopySoundDiagnostics();
+        if (!diagnostics) return kAudioHardwareUnspecifiedError;
+        *(CFArrayRef*)out = diagnostics;
+        return noErr;
     case kSoundVolumeState:
         if (!wantData) { *outSize = sizeof(CFPropertyListRef); return noErr; }
         if (inSize < sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
@@ -449,7 +455,7 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         if (obj == kObjectID_Device) PUT_CF(kWhopperDeviceName);
         if (obj == kObjectID_Stream_Input) PUT_CF(kWhopperInputName);
 #ifdef WHOPRRR_SOUND
-        if (obj == kObjectID_Stream_Call) PUT_CF("Whoprrr Sound Call Return");
+        if (obj == kObjectID_Stream_Call) PUT_CF("Whoprrr Sound (calls)");
 #endif
         PUT_CF(kWhopperOutputName);
     case kAudioObjectPropertyOwnedObjects:
@@ -570,6 +576,9 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
     case kAudioStreamPropertyIsActive: PUT(UInt32, 1, 1);
     case kAudioStreamPropertyDirection: PUT(UInt32, obj == kObjectID_Stream_Output ? 0 : 1, 1);
     case kAudioStreamPropertyTerminalType:
+#ifdef WHOPRRR_SOUND
+        if (obj == kObjectID_Stream_Call) PUT(UInt32, kAudioStreamTerminalTypeDigitalAudioInterface, 1);
+#endif
         PUT(UInt32, obj == kObjectID_Stream_Output ? kAudioStreamTerminalTypeSpeaker : kAudioStreamTerminalTypeMicrophone, 1);
     case kAudioStreamPropertyStartingChannel:
 #ifdef WHOPRRR_SOUND
@@ -706,6 +715,7 @@ static OSStatus Q_StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 c
 }
 
 static OSStatus Q_GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client, Float64* outSampleTime, UInt64* outHostTime, UInt64* outSeed) {
+    // Core Audio stops IO before a configuration change can replace the anchor and seed.
     (void)client;
     if (d != gDriverRef || o != kObjectID_Device) return kAudioHardwareBadObjectError;
 #ifdef WHOPRRR_SOUND

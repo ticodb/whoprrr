@@ -188,6 +188,82 @@ final class MixerTests: XCTestCase {
         ])
     }
 
+    func testClassifiedNonAppAudioEscapesPendingMuteWithoutRaisingSavedApps() {
+        var mix = MixSettings()
+        mix.set("com.spotify.client", volume: 1, muted: true, name: "Spotify")
+        let spotify = MixRunningApp(pid: 10, id: "com.spotify.client", name: "Spotify")
+        let processes = [
+            MixProcess(objectID: 21, pid: 21, bundleID: nil, ancestors: [], isPlaying: true),
+            MixProcess(objectID: 22, pid: 22, bundleID: "com.apple.avconferenced", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 23, pid: 23, bundleID: "com.apple.VoiceOver", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 24, pid: 24, bundleID: "org.mozilla.plugincontainer", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 25, pid: 25, bundleID: "us.zoom.CptHost", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 26, pid: 26, bundleID: nil, ancestors: [10], isPlaying: true),
+            MixProcess(objectID: 27, pid: 27, bundleID: "com.spotify.client.helper", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 28, pid: 28, bundleID: "com.apple.WebKit.GPU", ancestors: [], isPlaying: true),
+        ]
+        let classifications = Dictionary(uniqueKeysWithValues: processes.map {
+            (SoundClientAddress(pid: $0.pid, bundleID: $0.bundleID), $0.soundOwner(in: [spotify], byPID: [10: spotify]))
+        })
+        let levels = mix.soundGains(for: [], classified: classifications)
+        XCTAssertEqual(levels["@pending"], 0)
+        XCTAssertEqual(levels[":pid:21"], 1)
+        XCTAssertEqual(levels[":pid:22:com.apple.avconferenced"], 1)
+        XCTAssertEqual(levels[":pid:23:com.apple.VoiceOver"], 1)
+        XCTAssertEqual(levels[":pid:24:org.mozilla.plugincontainer"], 1)
+        XCTAssertEqual(levels[":pid:25:us.zoom.CptHost"], 1)
+        XCTAssertEqual(levels[":pid:26"], 0)
+        XCTAssertEqual(levels[":pid:27:com.spotify.client.helper"], 0)
+        XCTAssertEqual(levels[":pid:28:com.apple.WebKit.GPU"], 0)
+
+        mix.set("us.zoom.xos", volume: 0.25, muted: false, name: "Zoom")
+        XCTAssertEqual(mix.soundGains(for: [], classified: classifications)[":pid:25:us.zoom.CptHost"], 0.25)
+    }
+
+    func testSoundReplaysTheWholeDriverStateOnASameDeviceRebuild() throws {
+        var state = SoundDriverState()
+        let table: [String: Float] = ["@pending": 0, "com.spotify.client": 0, ":pid:22": 1]
+        let calls: [Int32] = [22]
+        var gainWrites: [[String: Float]] = []
+        var callWrites: [[Int32]] = []
+        func apply(rebuilding: Bool, calls: [Int32]) throws {
+            try state.publish(gains: table, calls: calls, rebuilding: rebuilding,
+                              writeGains: { gainWrites.append($0) }, writeCalls: { callWrites.append($0) })
+        }
+
+        try apply(rebuilding: false, calls: calls)
+        try apply(rebuilding: false, calls: calls)
+        XCTAssertEqual(gainWrites, [table])
+        XCTAssertEqual(callWrites, [calls])
+        try apply(rebuilding: true, calls: calls)
+        XCTAssertEqual(gainWrites, [table, table])
+        XCTAssertEqual(callWrites, [calls, calls])
+
+        try apply(rebuilding: false, calls: [])
+        try apply(rebuilding: true, calls: [])
+        XCTAssertEqual(gainWrites, [table, table, table])
+        XCTAssertEqual(callWrites, [calls, calls, [], []])
+    }
+
+    func testTapReadbackNeedsMatchingNonSilentPostGainSamples() {
+        let attenuated: [Float] = [0, 0.125, -0.125]
+        let muted: [Float] = [0, 0, 0]
+        let preGain: [Float] = [0, 1, -1]
+        XCTAssertTrue(whoprrr_sound_readback_matches(attenuated, muted, 1, attenuated, muted, 3))
+        XCTAssertFalse(whoprrr_sound_readback_matches(preGain, muted, 1, attenuated, muted, 3))
+        XCTAssertFalse(whoprrr_sound_readback_matches(preGain, muted, 1, muted, muted, 3))
+        XCTAssertFalse(whoprrr_sound_readback_matches(muted, muted, 1, muted, muted, 3))
+    }
+
+    func testCallKeepsItsSignalAndTheSumStaysWithinOutputRange() {
+        var left: [Float] = [0, 1, -0.25]
+        var right: [Float] = [0, -1, 0.25]
+        let call: [Float] = [0.5, -0.5, 0.75, -0.75, 0.5, -0.5]
+        whoprrr_mixer_add_call(&left, &right, call, 3)
+        XCTAssertEqual(left, [0.5, 1, 0.25])
+        XCTAssertEqual(right, [-0.5, -1, -0.25])
+    }
+
     func testDormantAudioClientsStayHiddenAndHeardAppsSurvivePauses() throws {
         var history = MixPlaybackHistory()
         func app(_ id: String, playing: Bool = false) -> MixApp {

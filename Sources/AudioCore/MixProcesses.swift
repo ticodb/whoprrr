@@ -3,11 +3,20 @@ import CoreAudio
 import Darwin
 import os
 
-struct SoundClientAddress: Equatable, Sendable {
+struct SoundClientAddress: Hashable, Sendable {
     let pid: Int32
-    let bundleID: String
+    let bundleID: String?
 
-    var gainKey: String { ":pid:\(pid):\(bundleID)" }
+    var gainKey: String {
+        if let bundleID, !bundleID.isEmpty { return ":pid:\(pid):\(bundleID)" }
+        return ":pid:\(pid)"
+    }
+}
+
+enum SoundClientOwner: Equatable {
+    case app(String)
+    case unadjusted
+    case unresolved
 }
 
 public struct MixApp: Identifiable, Equatable, Sendable {
@@ -43,6 +52,17 @@ struct MixProcess {
     var isRecording: Bool = false
     var name: String? = nil
     var bundleURL: URL? = nil
+
+    func soundOwner(in apps: [MixRunningApp], byPID: [Int32: MixRunningApp]) -> SoundClientOwner {
+        if let owner = owner(in: apps, byPID: byPID) { return .app(owner.id) }
+        switch bundleID {
+        case "org.mozilla.plugincontainer": return .app("org.mozilla.firefox")
+        case "us.zoom.CptHost": return .app("us.zoom.xos")
+        default:
+            if bundleID?.hasPrefix("com.apple.WebKit.") == true { return .unresolved }
+            return .unadjusted
+        }
+    }
 
     var unownedApp: (id: String, name: String, url: URL?)? {
         guard let bundleID, !bundleID.isEmpty else { return nil }
@@ -317,6 +337,8 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
         let owners = Dictionary(apps.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         let ownPID = getpid()
         var identities: [AudioObjectID: MixProcessIdentity] = [:]
+        var soundClients: [SoundClientAddress: SoundClientOwner] = [:]
+        var faceTimeDaemons = Set<AudioObjectID>()
         var outputIdle = true
         let processes = ids.compactMap { id -> MixProcess? in
             guard let pid = Self.processPID(id) else {
@@ -335,6 +357,11 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
             let process = MixProcess(objectID: id, pid: pid, bundleID: bundleID ?? app?.bundleIdentifier,
                                      ancestors: parents, isPlaying: runningOutput == 1, isRecording: recording,
                                      name: app?.localizedName, bundleURL: app?.bundleURL)
+            soundClients[SoundClientAddress(pid: pid, bundleID: bundleID)] = process.soundOwner(in: apps, byPID: owners)
+            if process.bundleID == "com.apple.avconferenced"
+                || (process.bundleID == nil && Self.executableName(pid) == "avconferenced") {
+                faceTimeDaemons.insert(id)
+            }
             if let info {
                 let owner = process.owner(in: apps, byPID: owners)
                 // A helper's fallback row can exist before its real owner is known.
@@ -351,10 +378,15 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
         }
         let now = DispatchTime.now()
         idleSince = outputIdle ? (idleSince ?? now) : nil
-        let snapshot = MixProcessSnapshot(ids: ids, identities: identities,
+        var snapshot = MixProcessSnapshot(ids: ids, identities: identities,
                                           idle: idleSince.map { now >= $0 + .seconds(1) } ?? false)
+        snapshot.soundClients = soundClients
         let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: ownPID))
         let exempt = calls.update(processes, now: now)
+        if processes.contains(where: { exempt.contains($0.objectID) && $0.bundleID == "com.apple.FaceTime" })
+            || !exempt.isDisjoint(with: faceTimeDaemons) {
+            snapshot.soundCallProcesses = faceTimeDaemons
+        }
         if let onBluetoothMicUse, let warning = bluetoothMicUse(in: processes, apps: current, runningApps: apps) {
             MixerTrace.logger.notice("Bluetooth speaker microphone in use app=\(warning.appName, privacy: .public) speaker=\(warning.speakerName, privacy: .public)")
             onBluetoothMicUse(warning)

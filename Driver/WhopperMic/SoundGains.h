@@ -201,9 +201,14 @@ static int RegisterSoundClient(size_t slot, UInt32 id, pid_t pid, CFStringRef bu
 }
 
 static void AddSoundClient(const AudioServerPlugInClientInfo* client) {
-    CFStringRef bundle = client->mBundleID ? CFRetain(client->mBundleID) : NULL;
-    CFStringRef key = client->mProcessID > 0 && bundle
-        ? CFStringCreateWithFormat(NULL, NULL, CFSTR(":pid:%d:%@"), client->mProcessID, bundle) : NULL;
+    CFStringRef bundle = client->mBundleID && CFStringGetLength(client->mBundleID) > 0
+        ? CFRetain(client->mBundleID) : NULL;
+    CFStringRef key = NULL;
+    if (client->mProcessID > 0) {
+        key = bundle
+            ? CFStringCreateWithFormat(NULL, NULL, CFSTR(":pid:%d:%@"), client->mProcessID, bundle)
+            : CFStringCreateWithFormat(NULL, NULL, CFSTR(":pid:%d"), client->mProcessID);
+    }
     SoundOverflowClient* overflow = malloc(sizeof(*overflow));
     size_t freeSlot = kSoundClientCount;
     Boolean duplicate = false;

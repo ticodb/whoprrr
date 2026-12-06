@@ -40,14 +40,26 @@ final class SoundRecovery {
         guard service.status == .enabled else { throw SoundSession.Problem.loginGuard }
         let deadline = DispatchTime.now() + .seconds(2)
         repeat {
-            if let agent = Self.read(Agent.self, from: agentURL), agent.pid > 1 {
-                var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
-                if proc_pidpath(agent.pid, &path, UInt32(path.count)) > 0,
-                   String(cString: path) == executablePath { return }
-            }
+            if isRunning { return }
             Thread.sleep(forTimeInterval: 0.05)
         } while DispatchTime.now() < deadline
         throw SoundSession.Problem.watchdog
+    }
+
+    var isRunning: Bool {
+        guard service.status == .enabled, let agent = Self.read(Agent.self, from: agentURL), agent.pid > 1 else {
+            return false
+        }
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        return proc_pidpath(agent.pid, &path, UInt32(path.count)) > 0 && String(cString: path) == executablePath
+    }
+
+    func unregister() {
+        guard service.status == .enabled || service.status == .requiresApproval else { return }
+        do { try service.unregister() }
+        catch {
+            MixerTrace.logger.error("sound route guard removal failed: \(String(describing: error), privacy: .public)")
+        }
     }
 
     func heartbeat(output: String, renderedAt: UInt64) throws {
