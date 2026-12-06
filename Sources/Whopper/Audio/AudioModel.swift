@@ -148,7 +148,7 @@ final class AudioModel: ObservableObject {
 
     func startDevices() {
         guard cancelObserve == nil else { return }
-        eqEngine.recoverSoundAtStartup(keepRecovery: settings.useSoundByDefault)
+        eqEngine.recoverSoundAtStartup()
         refreshDevices()
         cancelObserve = system.observe { [weak self] in Task { @MainActor in self?.refreshDevices() } }
     }
@@ -386,10 +386,9 @@ final class AudioModel: ObservableObject {
         let watchdog = soundRequested ? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/WhoprrrSoundGuard") : nil
         let measuresProcessedPeak = testingEQ
         let mainReadback = soundReadback(for: s)
-        let keepSoundRecovery = settings.useSoundByDefault
         engineControl.async {
             engine.apply(s, mix: enabledMix, soundWatchdog: watchdog, measuresProcessedPeak: measuresProcessedPeak,
-                         soundMainReadback: mainReadback, keepSoundRecovery: keepSoundRecovery)
+                         soundMainReadback: mainReadback)
         }
     }
 
@@ -467,7 +466,7 @@ final class AudioModel: ObservableObject {
         soundRequested = false
         lastSoundTransition = nil
         settings.useSoundByDefault = enabled
-        if !enabled && !eqRunning { eqEngine.recoverSoundAtStartup(keepRecovery: false) }
+        if !enabled && !eqRunning { eqEngine.recoverSoundAtStartup() }
         if enabled, otherWhoprrrIsRunning {
             lastSoundTransition = "Close the other copy of Whoprrr, then try again."
         }

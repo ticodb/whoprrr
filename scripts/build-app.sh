@@ -167,6 +167,7 @@ if [[ "$SOUND" == true ]]; then
   mkdir -p "$APP/Contents/Helpers"
   cp "$(dirname "$BIN")/audioprobe" "$APP/Contents/Helpers/WhoprrrSoundGuard"
   remove_build_rpaths "$APP/Contents/Helpers/WhoprrrSoundGuard"
+  # Keep the old plist available to SMAppService.unregister() during migration.
   mkdir -p "$APP/Contents/Library/LaunchAgents"
   GUARD_LABEL="$BUNDLE_ID.sound-guard"
   cat > "$APP/Contents/Library/LaunchAgents/$GUARD_LABEL.plist" <<PLIST
@@ -178,8 +179,6 @@ if [[ "$SOUND" == true ]]; then
   <key>ProgramArguments</key><array>
     <string>WhoprrrSoundGuard</string><string>sound-guard-agent</string><string>$GUARD_LABEL</string>
   </array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Background</string>
 </dict></plist>
 PLIST

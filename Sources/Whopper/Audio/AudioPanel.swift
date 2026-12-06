@@ -256,6 +256,7 @@ struct PlaybackReadout: View {
             Text("Physical output: \(audio.playbackOutputName)").font(Brand.callout)
             if case .failed(let reason) = audio.soundState {
                 Text(reason).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if audio.settings.eq.enabled && AppInfo.mixerEnabled {
                 Text(audio.appLevelsAreActive ? "App levels are active for captured audio." : "App levels are saved. They’ll apply when audio processing resumes.")

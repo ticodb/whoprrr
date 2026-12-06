@@ -65,11 +65,6 @@ public enum SoundOutput {
         return false
     }
 
-    /// Runs in the independent helper before enabling Sound. EOF also arrives if the app is killed.
-    public static func watchParent(previousUID: String) {
-        _ = FileHandle.standardInput.readDataToEndOfFile()
-        recover(previousUID: previousUID)
-    }
 }
 
 /// Driver input is standard. QA can compare it with a verification tap.
@@ -198,8 +193,8 @@ final class SoundSession {
             case .missingOutput: "Choose a physical stereo output before starting Whoprrr Sound."
             case .gainTable(let status): "Could not set the app levels in Whoprrr Sound (OSStatus \(status))."
             case .volumeControl: "Could not connect Whoprrr Sound to this output’s macOS volume controls."
-            case .watchdog: "Could not start the helper that restores your output."
-            case .loginGuard: "Allow Whoprrr to run in the background in System Settings, then try again."
+            case .watchdog: "Playback recovery is unavailable. Whoprrr Sound can’t run safely."
+            case .loginGuard: "Allow Whoprrr under System Settings → General → Login Items & Extensions, then retry Whoprrr Sound."
             case .changedOutput: "Your output changed in macOS. Whoprrr Sound stopped."
             case .switchFailed: "macOS didn’t switch playback to Whoprrr Sound."
             case .stoppedRendering: "Whoprrr Sound stopped receiving audio callbacks."
@@ -217,13 +212,11 @@ final class SoundSession {
     private(set) var volumeBridge: SoundVolumeBridge
     private var sound: AudioDeviceInfo
     private let previous: AudioDeviceInfo
-    private let recovery: SoundRecovery?
+    private let recovery: SoundRecovery
     private let preferredReadback: SoundReadback?
     private var hasCallLane = false
     private var rendererPaused = false
-    var isMainRoute: Bool { recovery != nil }
-    private let guardProcess = Process()
-    private let guardPipe = Pipe()
+    var isMainRoute: Bool { preferredReadback != nil }
     private var closed = false
     private var switchedOutput = false
     private var driverState = SoundDriverState()
@@ -248,15 +241,13 @@ final class SoundSession {
         self.previous = previous
         self.settings = settings
         self.preferredReadback = preferredReadback
-        recovery = preferredReadback == nil ? nil : SoundRecovery()
+        guard let recovery = SoundRecovery(bundledHelper: watchdog) else { throw Problem.watchdog }
+        self.recovery = recovery
         self.volumeBridge = SoundVolumeBridge(deviceID: sound.objectID)
 
         let rate = try Self.outputRate(output)
-        if preferredReadback != nil {
-            guard let recovery else { throw Problem.loginGuard }
-            try recovery.start()
-            try Self.lockRate(rate, on: sound)
-        }
+        try recovery.prepare()
+        if preferredReadback != nil { try Self.lockRate(rate, on: sound) }
         let scanned = SoundAttribution.scan()
         let initialGains = mix.soundGains(for: apps, prescanned: scanned, classified: processes?.soundClients ?? [:])
         var initialState = SoundDriverState()
@@ -279,9 +270,10 @@ final class SoundSession {
         do {
             if hasCallLane { MixerTrace.logger.notice("sound route call lane active=true processes=\(callPIDs.count)") }
             publishTiming(for: chain, output: output)
-            if let watchdog, recovery == nil { try launchGuard(watchdog) }
             guard volumeBridge.attach(to: output) else { throw Problem.volumeControl }
             try trackRecoveryRenderer()
+            try recovery.start()
+            try checkHeartbeat()
             try takeDefault(expected: previous.uid)
             MixerTrace.logger.notice("Sound started output=\(output.name, privacy: .private) hardware_input_channels=\(output.inputChannels)")
         } catch {
@@ -365,19 +357,6 @@ final class SoundSession {
             Thread.sleep(forTimeInterval: 0.010)
         }
         guard renderer.renderedAt != 0, !renderer.layoutFailed else { throw TapChain.BuildError.noRender }
-    }
-
-    private func launchGuard(_ executable: URL) throws {
-        let writeFD = guardPipe.fileHandleForWriting.fileDescriptor
-        guard fcntl(writeFD, F_SETFD, FD_CLOEXEC) != -1 else { throw Problem.watchdog }
-        guardProcess.executableURL = executable
-        guardProcess.arguments = ["sound-guard", previous.uid]
-        guardProcess.standardInput = guardPipe
-        guardProcess.standardOutput = FileHandle.nullDevice
-        guardProcess.standardError = FileHandle.nullDevice
-        do { try guardProcess.run() }
-        catch { throw Problem.watchdog }
-        guard guardProcess.isRunning else { throw Problem.watchdog }
     }
 
     private func publishTiming(for renderer: TapChain, output: AudioDeviceInfo) {
@@ -472,19 +451,16 @@ final class SoundSession {
     }
 
     func checkHeartbeat() throws {
-        guard let recovery else { return }
         let tick = DispatchTime.now()
         if tick >= nextGuardCheck {
-            guard recovery.isRunning else { throw Problem.watchdog }
+            try recovery.checkAgent()
             nextGuardCheck = tick + .seconds(2)
         }
         try recovery.checkLease()
     }
 
     private func trackRecoveryRenderer() throws {
-        guard let recovery else { return }
-        try recovery.trackRenderer(output: output.uid) { [chain] in chain.renderedAt }
-        try checkHeartbeat()
+        try recovery.trackRenderer(output: isMainRoute ? output.uid : previous.uid) { [chain] in chain.renderedAt }
     }
 
     var canReclaimDefault: Bool {
@@ -531,7 +507,7 @@ final class SoundSession {
             lastRendererRestart = now
             onReconnect()
             let rack = chain.rack
-            recovery?.refreshLease()
+            recovery.refreshLease()
             chain.suspend()
             chain.stop(reason: "reconnect Whoprrr Sound")
             if device.objectID != sound.objectID {
@@ -550,6 +526,7 @@ final class SoundSession {
             hasCallLane = wantsCalls
             guard volumeBridge.attach(to: target) else { throw Problem.volumeControl }
             try trackRecoveryRenderer()
+            try checkHeartbeat()
             publishTiming(for: chain, output: target)
         } else {
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: false)
@@ -560,7 +537,7 @@ final class SoundSession {
     }
 
     func checkHealth(checkDevices: Bool = false) throws {
-        guard guardProcess.isRunning else { throw Problem.watchdog }
+        try checkHeartbeat()
         if checkDevices {
             if let current = SoundOutput.currentUID(), current != SoundOutput.uid { throw Problem.changedOutput }
             if let rate = HAL.get(output.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)),
@@ -594,6 +571,7 @@ final class SoundSession {
             onReconnect()
             MixerTrace.logger.notice("Sound renderer reconnecting")
             let rack = chain.rack
+            recovery.refreshLease()
             chain.stop(reason: "reconnect Whoprrr Sound")
             let rate = try Self.outputRate(currentOutput)
             if device.objectID != sound.objectID {
@@ -609,6 +587,8 @@ final class SoundSession {
             guard volumeBridge.attach(to: currentOutput) else { throw Problem.volumeControl }
             chain = replacement
             output = currentOutput
+            try trackRecoveryRenderer()
+            try checkHeartbeat()
             publishTiming(for: replacement, output: currentOutput)
             MixerTrace.logger.notice("Sound renderer reconnected")
             return true
@@ -632,12 +612,7 @@ final class SoundSession {
                                 reason: reason, protecting: protecting)
             MixerTrace.logger.notice("Sound session ended")
         }
-        recovery?.didHandBack()
-        // Once the default has left Sound, an old helper must not act on a later session.
-        if let current = SoundOutput.currentUID(), current != SoundOutput.uid, guardProcess.isRunning {
-            guardProcess.terminate()
-        }
-        try? guardPipe.fileHandleForWriting.close()
+        recovery.didHandBack()
         if let device = HAL.device(uid: SoundOutput.uid) {
             try? Self.writeCallPIDs([], on: device)
             try? Self.writeGains([:], on: device)

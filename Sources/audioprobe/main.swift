@@ -15,12 +15,12 @@ func flag(_ n: String, _ d: Double) -> Double {
 }
 
 switch args.first {
-case "sound-guard":
-    guard let previous = args.dropFirst().first else { exit(1) }
-    SoundOutput.watchParent(previousUID: previous)
+case "sound-recovery-agent":
+    guard let bundleID = args.dropFirst().first else { exit(1) }
+    SoundOutput.watchRenderer(bundleID: bundleID)
 case "sound-guard-agent":
-    guard let label = args.dropFirst().first else { exit(1) }
-    SoundOutput.watchRenderer(label: label)
+    // An old registration may still point into this bundle until the app migrates it.
+    break
 case "sound-diagnostics":
     let duration = flag("--seconds", 20)
     guard duration.isFinite, duration > 0 else { exit(1) }

@@ -285,8 +285,6 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var listeningForSoundRestart = false
     private var bluetoothDirectChanged = false
     private var soundHandBack: SoundHandBack?
-    private var keepSoundRecovery = false
-    private var checkedSoundRecovery = false
     private var soundPowerObservers: [NSObjectProtocol] = []
     private var soundMainFallbackUID: String?
     private struct SoundAttempt {
@@ -373,11 +371,9 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     public func apply(_ s: OutputEQSettings, mix: MixSettings = MixSettings(), soundWatchdog: URL? = nil,
-                      measuresProcessedPeak: Bool = false, soundMainReadback: SoundReadback? = nil,
-                      keepSoundRecovery: Bool = false) {
+                      measuresProcessedPeak: Bool = false, soundMainReadback: SoundReadback? = nil) {
         lock.lock()
-        let modeChanged = self.soundMainReadback != soundMainReadback || self.keepSoundRecovery != keepSoundRecovery
-        self.keepSoundRecovery = keepSoundRecovery
+        let modeChanged = self.soundMainReadback != soundMainReadback
         settings = s
         self.mix = mix
         self.soundWatchdog = soundWatchdog
@@ -390,7 +386,6 @@ public final class OutputEQEngine: @unchecked Sendable {
             if modeChanged {
                 self.resetSoundRetry()
                 self.blockedSoundOutputUID = nil
-                self.checkedSoundRecovery = false
             }
             if !settings.enabled {
                 self.reconcile()
@@ -477,12 +472,13 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     /// Also called at app startup when the audio feature is off.
-    public func recoverSoundAtStartup(keepRecovery: Bool) {
+    public func recoverSoundAtStartup() {
         work.async { [weak self] in
             guard let self else { return }
             self.recoverUnownedSound(preferredUID: nil)
-            if !keepRecovery, self.sound == nil, self.system.defaultOutputUID() != SoundOutput.uid {
-                SoundRecovery()?.unregister()
+            if self.sound == nil, let current = self.system.defaultOutputUID(),
+               current != SoundOutput.uid, !SoundOutput.otherCopyIsRunning {
+                SoundRecovery.retireBundledAgent()
             }
         }
     }
@@ -495,16 +491,6 @@ public final class OutputEQEngine: @unchecked Sendable {
             guard settings.enabled, settings.permissionVerified else { return true }
             return confirmSoundRestore(on: output, mix: mix, reason: "stale Sound default")
         }
-    }
-
-    private func unregisterUnusedSoundRecovery() {
-        lock.lock()
-        let keep = keepSoundRecovery
-        lock.unlock()
-        guard !keep, !checkedSoundRecovery, sound == nil, system.defaultOutputUID() != SoundOutput.uid
-        else { return }
-        checkedSoundRecovery = true
-        SoundRecovery()?.unregister()
     }
 
     private func soundWoke() {
@@ -766,7 +752,6 @@ public final class OutputEQEngine: @unchecked Sendable {
         handsFreeDevice = nil
         stopSound(reason: reason)
         recoverUnownedSound(preferredUID: configuration().settings.targetUID)
-        unregisterUnusedSoundRecovery()
         resetMainSound()
         soundPhysical.releaseHolds()
         teardown(reason: reason, trace: currentTrace)
@@ -849,7 +834,6 @@ public final class OutputEQEngine: @unchecked Sendable {
             } catch { failSound(error) }
         }
         if soundHandBack == nil, requestedSound() == nil, sound?.isMainRoute == false { stopSound() }
-        unregisterUnusedSoundRecovery()
         onCallBypass?(callBypass.names)
         let livePlan = tapPlan(for: mix)
         let adjusted = livePlan.adjusted(by: mix)
@@ -1395,7 +1379,6 @@ public final class OutputEQEngine: @unchecked Sendable {
         if restartDuringHandBack || (soundRetry.isPending && soundRetry.attempt(at: .now()) != nil) {
             scheduleReconcile()
         }
-        unregisterUnusedSoundRecovery()
     }
 
     private func giveSoundBack(to target: AudioDeviceInfo, reason: String, failure: String? = nil) {
