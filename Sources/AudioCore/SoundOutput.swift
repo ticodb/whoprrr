@@ -121,6 +121,8 @@ final class SoundSession {
     private var closed = false
     private var switchedOutput = false
     private var gains: [String: Float]?
+    private var prescanned: [String: [SoundClientAddress]] = [:]
+    private var nextScan = DispatchTime(uptimeNanoseconds: 0)
     private var lastRendererRestart: DispatchTime?
     private static let gainSelector: AudioObjectPropertySelector = 0x7773676e // 'wsgn'
 
@@ -136,7 +138,7 @@ final class SoundSession {
         self.volumeBridge = SoundVolumeBridge(deviceID: sound.objectID)
         chain = try Self.makeRenderer(sound: sound, output: output, settings: settings, rack: rack)
         do {
-            try updateGains(mix.soundGains(for: apps))
+            try updateGains(gainTable(mix, apps: apps))
             try Self.startRenderer(chain)
             publishTiming(for: chain, output: output)
             try launchGuard(watchdog)
@@ -223,8 +225,17 @@ final class SoundSession {
         gains = next
     }
 
-    func update(_ next: OutputEQSettings, gains: [String: Float]) throws {
-        try updateGains(gains)
+    private func gainTable(_ mix: MixSettings, apps: [MixApp]) -> [String: Float] {
+        let now = DispatchTime.now()
+        if now >= nextScan {
+            prescanned = SoundAttribution.scan()
+            nextScan = now + .milliseconds(300)
+        }
+        return mix.soundGains(for: apps, prescanned: prescanned)
+    }
+
+    func update(_ next: OutputEQSettings, mix: MixSettings, apps: [MixApp]) throws {
+        try updateGains(gainTable(mix, apps: apps))
         if next.profile(for: output.uid) != settings.profile(for: output.uid) {
             chain.processor.update(next.profile(for: output.uid))
         }

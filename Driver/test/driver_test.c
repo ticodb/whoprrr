@@ -211,6 +211,14 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID o
     I->RemoveDeviceClient(drv, device, &helper);
     I->RemoveDeviceClient(drv, device, &unrelated);
 
+    CHECK(setGainForKey(device, CFSTR("@prefix:com.chrome."), 0.08f) == noErr, "accepts a browser helper prefix");
+    AudioServerPlugInClientInfo chrome = { .mClientID = 23, .mBundleID = CFSTR("com.chrome.helper") };
+    I->AddDeviceClient(drv, device, &chrome);
+    Float32 browser[] = {1, -1};
+    I->DoIOOperation(drv, device, output, chrome.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, browser, NULL);
+    CHECK(browser[0] == 0.08f && browser[1] == -0.08f, "a prefix applies before the browser helper's first output");
+    I->RemoveDeviceClient(drv, device, &chrome);
+
     for (UInt32 id = 100; id < 229; id++) {
         AudioServerPlugInClientInfo client = { .mClientID = id, .mBundleID = CFSTR("test.whoprrr.player") };
         I->AddDeviceClient(drv, device, &client);

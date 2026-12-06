@@ -843,7 +843,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             guard sound.settings.targetUID == settings.targetUID else { throw SoundSession.Problem.changedOutput }
             try refreshSoundRenderer(sound, checkDevices: true)
             observeRate(on: sound.output.objectID)
-            try sound.update(settings, gains: mix.soundGains(for: liveApps))
+            try sound.update(settings, mix: mix, apps: liveApps)
             return
         }
         onSoundState?(.starting)
@@ -866,6 +866,8 @@ public final class OutputEQEngine: @unchecked Sendable {
         timer.setEventHandler { [weak self] in
             guard let self, let sound = self.sound else { return }
             do {
+                let (settings, mix, _) = self.configuration()
+                try sound.update(settings, mix: mix, apps: self.liveApps)
                 try self.refreshSoundRenderer(sound)
                 self.observeRate(on: sound.output.objectID)
                 sound.volumeBridge.synchronize(output: sound.output)

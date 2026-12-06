@@ -22,6 +22,7 @@ public struct MixApp: Identifiable, Equatable, Sendable {
     public let hasPlayedAudio: Bool
     public let processIDs: [UInt32]
     var soundClients: [SoundClientAddress] = []
+    var soundOwnerKnown = false
 
     public init(id: String, name: String, bundleURL: URL? = nil, isPlaying: Bool, processIDs: [UInt32] = [], hasPlayedAudio: Bool = false) {
         self.id = id
@@ -72,7 +73,9 @@ func groupMixProcesses(_ processes: [MixProcess], apps: [MixRunningApp], ownPID:
     let owners = Dictionary(apps.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
     var groups: [String: MixApp] = [:]
     for app in apps.sorted(by: { $0.pid < $1.pid }) where app.pid != ownPID && groups[app.id] == nil {
-        groups[app.id] = MixApp(id: app.id, name: app.name, bundleURL: app.url, isPlaying: false)
+        var group = MixApp(id: app.id, name: app.name, bundleURL: app.url, isPlaying: false)
+        group.soundOwnerKnown = true
+        groups[app.id] = group
     }
     for process in processes.sorted(by: { $0.objectID < $1.objectID }) where process.pid != ownPID {
         let owner = process.owner(in: apps, byPID: owners)
@@ -85,6 +88,7 @@ func groupMixProcesses(_ processes: [MixProcess], apps: [MixRunningApp], ownPID:
                            isPlaying: process.isPlaying || existing?.isPlaying == true,
                            processIDs: (existing?.processIDs ?? []) + [process.objectID])
         group.soundClients = existing?.soundClients ?? []
+        group.soundOwnerKnown = existing?.soundOwnerKnown == true || owner != nil
         if let owner, let bundleID = process.bundleID,
            bundleID.hasPrefix("com.apple.WebKit.") || bundleID.hasPrefix(owner.id + ".") {
             group.soundClients.append(SoundClientAddress(pid: process.pid, bundleID: bundleID))
@@ -106,6 +110,7 @@ struct MixPlaybackHistory {
             var copy = MixApp(id: app.id, name: app.name, bundleURL: app.bundleURL, isPlaying: app.isPlaying,
                               processIDs: app.processIDs, hasPlayedAudio: heard.contains(app.id))
             copy.soundClients = app.soundClients
+            copy.soundOwnerKnown = app.soundOwnerKnown
             return copy
         }
     }
@@ -267,15 +272,6 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
     private var poller: DispatchSourceTimer?
     private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
 
-    // Launch services can reparent an XPC helper to launchd. Use its responsible PID when
-    // this Darwin symbol is present, then fall back to ordinary parents and the helper's ID.
-    private typealias ResponsiblePID = @convention(c) (pid_t) -> pid_t
-    private let responsiblePID: ResponsiblePID? = {
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid")
-        else { return nil }
-        return unsafeBitCast(symbol, to: ResponsiblePID.self)
-    }()
-
     init(queue: DispatchQueue, changed: @escaping ([MixApp], CallBypass, MixProcessSnapshot?) -> Void) {
         self.queue = queue
         self.changed = changed
@@ -329,7 +325,7 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
             }
             guard pid != ownPID else { return nil }
             let info = Self.processInfo(pid)
-            let parents = ancestors(of: pid, parent: info.map { pid_t($0.pbi_ppid) })
+            let parents = SoundProcessAncestry.ancestors(of: pid, parent: info.map { pid_t($0.pbi_ppid) })
             guard !parents.contains(ownPID) else { return nil }
             let bundleID = HAL.string(id, kAudioProcessPropertyBundleID)
             let runningOutput = HAL.get(id, kAudioProcessPropertyIsRunningOutput, UInt32(0))
@@ -474,29 +470,5 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
         return info
-    }
-
-    private func ancestors(of pid: pid_t, parent: pid_t?) -> [pid_t] {
-        var seen: Set<pid_t> = [pid]
-        var result: [pid_t] = []
-        // A parent that owns the app is better evidence than a responsible app (which
-        // may simply be the terminal or launcher that started it).
-        func follow(_ start: pid_t) {
-            var next = start
-            while next > 1, seen.insert(next).inserted {
-                result.append(next)
-                next = self.parent(of: next)
-            }
-        }
-        follow(parent ?? self.parent(of: pid))
-        follow(responsiblePID?(pid) ?? 0)
-        return result
-    }
-
-    private func parent(of pid: pid_t) -> pid_t {
-        var info = proc_bsdshortinfo()
-        let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size else { return 0 }
-        return pid_t(info.pbsi_ppid)
     }
 }

@@ -33,6 +33,27 @@ static Float32 PendingSoundGain(void) {
     return SoundGainFromBits(atomic_load_explicit(&gPendingGainBits, memory_order_relaxed));
 }
 
+typedef struct {
+    CFStringRef bundle;
+    CFNumberRef gain;
+    CFIndex length;
+} SoundPrefixMatch;
+
+static void MatchSoundPrefix(const void* key, const void* value, void* context) {
+    SoundPrefixMatch* match = context;
+    const CFIndex markerLength = 8; // "@prefix:"
+    CFIndex length = CFStringGetLength(key) - markerLength;
+    if (length <= match->length || length >= CFStringGetLength(match->bundle) ||
+        !CFStringHasPrefix(key, CFSTR("@prefix:")) ||
+        CFStringGetCharacterAtIndex(key, markerLength + length - 1) != '.') return;
+    for (CFIndex i = 0; i < length; i++) {
+        if (CFStringGetCharacterAtIndex(key, markerLength + i) != CFStringGetCharacterAtIndex(match->bundle, i))
+            return;
+    }
+    match->gain = value;
+    match->length = length;
+}
+
 // Called under the control lock. Return the attribution transition for logging after unlocking.
 static int PublishClientGain(size_t slot, Float32 pending, Boolean newClient) {
     CFNumberRef value = NULL;
@@ -41,6 +62,11 @@ static int PublishClientGain(size_t slot, Float32 pending, Boolean newClient) {
         CFStringRef bundle = gClients[slot].bundleID;
         if (client) value = CFDictionaryGetValue(gGainTable, client);
         if (!value && bundle) value = CFDictionaryGetValue(gGainTable, bundle);
+        if (!value && bundle && !CFStringHasPrefix(bundle, CFSTR("com.apple.WebKit."))) {
+            SoundPrefixMatch match = { .bundle = bundle };
+            CFDictionaryApplyFunction(gGainTable, MatchSoundPrefix, &match);
+            value = match.gain;
+        }
     }
     Float32 gain = pending;
     if (value) CFNumberGetValue(value, kCFNumberFloat32Type, &gain);

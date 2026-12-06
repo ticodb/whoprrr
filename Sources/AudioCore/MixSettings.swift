@@ -36,14 +36,35 @@ public struct MixSettings: Codable, Equatable, Sendable {
 
     public mutating func reset(_ bundleID: String) { apps.removeValue(forKey: bundleID) }
 
-    func soundGains(for liveApps: [MixApp]) -> [String: Float] {
-        var gains = apps.mapValues(\.gain)
-        gains["@pending"] = apps.values.map(\.gain).min() ?? 1
-        for app in liveApps {
-            guard let adjustment = apps[app.id] else { continue }
-            for client in app.soundClients {
-                gains[client.gainKey] = adjustment.gain
-            }
+    func soundGains(for liveApps: [MixApp], prescanned: [String: [SoundClientAddress]] = [:]) -> [String: Float] {
+        var gains: [String: Float] = ["@pending": apps.values.map(\.gain).min() ?? 1]
+        func insert(_ key: String, _ value: Float) {
+            guard gains.count < 512 || gains[key] != nil else { return }
+            gains[key] = value
+        }
+        // Send reductions before any unity entries. Omitted entries stay at the pending ceiling.
+        let known = Set(apps.keys).union(liveApps.filter(\.soundOwnerKnown).map(\.id))
+        let adjusted = apps.keys.sorted()
+        let unadjusted = known.subtracting(apps.keys).sorted()
+        // A partial prefix map can match a broader owner when a specific reduction was omitted.
+        guard adjusted.count < 256 else { return gains }
+        var helperOwners: [String: String] = [:]
+        for id in prescanned.keys.sorted() {
+            for client in prescanned[id] ?? [] { helperOwners[client.gainKey] = id }
+        }
+        // HAL owner information supersedes the scan. Unknown helpers keep pending gain.
+        for app in liveApps where app.soundOwnerKnown {
+            for client in app.soundClients { helperOwners[client.gainKey] = app.id }
+        }
+        for id in adjusted { insert(id, apps[id]?.gain ?? 1) }
+        for id in adjusted { insert("@prefix:" + id + ".", apps[id]?.gain ?? 1) }
+        for key in helperOwners.keys.sorted() {
+            if let id = helperOwners[key], let adjustment = apps[id] { insert(key, adjustment.gain) }
+        }
+        for id in unadjusted { insert(id, 1) }
+        for id in unadjusted { insert("@prefix:" + id + ".", 1) }
+        for key in helperOwners.keys.sorted() where helperOwners[key].map({ apps[$0] == nil }) == true {
+            insert(key, 1)
         }
         return gains
     }
