@@ -50,7 +50,8 @@ final class SoundPhysicalRoutes {
     }
 
     func arm(devices: [AudioDeviceInfo], target: AudioDeviceInfo, moving: Bool, mix: MixSettings,
-             apps: [MixApp], processes: Set<AudioObjectID>, excluding calls: Set<AudioObjectID>) -> Set<String> {
+             apps: [MixApp], processes: Set<AudioObjectID>, excluding calls: Set<AudioObjectID>,
+             keeping previousUID: String?) -> Set<String> {
         guard #available(macOS 14.2, *) else { return [] }
         let now = DispatchTime.now()
         let present = Set(devices.map(\.objectID))
@@ -62,6 +63,36 @@ final class SoundPhysicalRoutes {
         let routed = Set(processes.flatMap {
             HAL.objectIDs($0, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)
         })
+        let candidates = devices.filter { device in
+            Self.canPrearm(device) && (device.uid == target.uid || device.uid == previousUID || routed.contains(device.objectID)
+                || arrivals[device.objectID] != nil)
+        }
+        if moving { coveredAt[target.uid] = nil }
+        let keep = Set(candidates.map(\.uid))
+        holds = holds.filter { keep.contains($0.key) }
+        let (ids, bundles) = holdClients(mix: mix, apps: apps, excluding: calls)
+        var ready = Set<String>()
+        for device in candidates {
+            if device.uid != target.uid, device.uid != previousUID,
+               let covered = coveredAt[device.uid], now >= covered + .seconds(3) {
+                holds[device.uid] = nil
+                ready.insert(device.uid)
+            } else if armHold(on: device, ids: ids, bundles: bundles) != .unconfirmed {
+                ready.insert(device.uid)
+            }
+        }
+        return ready
+    }
+
+    func armForHandBack(to device: AudioDeviceInfo, mix: MixSettings, apps: [MixApp],
+                        excluding calls: Set<AudioObjectID>) -> SoundHandBack.Hold {
+        coveredAt[device.uid] = nil
+        let (ids, bundles) = holdClients(mix: mix, apps: apps, excluding: calls)
+        return armHold(on: device, ids: ids, bundles: bundles)
+    }
+
+    private func holdClients(mix: MixSettings, apps: [MixApp],
+                             excluding calls: Set<AudioObjectID>) -> (Set<AudioObjectID>, Set<String>) {
         let reduced = apps.filter { mix.apps[$0.id] != nil }
         let ids = Set(reduced.flatMap(\.processIDs)).subtracting(calls)
         var bundles = Set<String>()
@@ -70,47 +101,35 @@ final class SoundPhysicalRoutes {
             // when attributed above, keep the hold scoped to the adjusted app.
             bundles = Set(mix.apps.keys.filter { !$0.hasPrefix("com.apple.WebKit.") })
         }
-        let candidates = devices.filter { device in
-            Self.canPrearm(device) && (device.uid == target.uid || routed.contains(device.objectID)
-                || arrivals[device.objectID] != nil)
-        }
-        if moving { coveredAt[target.uid] = nil }
-        let keep = Set(candidates.map(\.uid))
-        holds = holds.filter { keep.contains($0.key) }
-        if ids.isEmpty && bundles.isEmpty {
-            holds.removeAll()
-            return keep
-        }
-        var ready = Set<String>()
-        for device in candidates {
-            if let covered = coveredAt[device.uid], now >= covered + .seconds(3) {
-                holds[device.uid] = nil
-                ready.insert(device.uid)
-                continue
-            }
-            if let old = holds[device.uid], old.deviceID == device.objectID,
-               old.ids == ids, old.bundleIDs == bundles {
-                ready.insert(device.uid)
-                continue
-            }
-            do {
-                let tap = try MuteHold(processes: ids.sorted(), deviceUID: device.uid,
-                                       timeout: .milliseconds(200), bundleIDs: bundles.sorted())
-                guard tap.confirmed else { throw TapChain.BuildError.noRender }
-                holds[device.uid] = Hold(deviceID: device.objectID, ids: ids, bundleIDs: bundles, tap: tap)
-                MixerTrace.logger.notice("sound route hold ready output=\(device.name, privacy: .public) clients=\(ids.count)")
-                ready.insert(device.uid)
-            } catch {
-                MixerTrace.logger.error("sound route hold failed output=\(device.name, privacy: .public) error=\(String(describing: error), privacy: .public)")
-            }
-        }
-        return ready
+        return (ids, bundles)
     }
 
-    func releaseCovered(on covered: Set<String>) {
+    private func armHold(on device: AudioDeviceInfo, ids: Set<AudioObjectID>,
+                         bundles: Set<String>) -> SoundHandBack.Hold {
+        if ids.isEmpty && bundles.isEmpty {
+            holds[device.uid] = nil
+            return .notNeeded
+        }
+        if let old = holds[device.uid], old.deviceID == device.objectID,
+           old.ids == ids, old.bundleIDs == bundles { return .confirmed }
+        guard #available(macOS 14.2, *) else { return .unconfirmed }
+        do {
+            let tap = try MuteHold(processes: ids.sorted(), deviceUID: device.uid,
+                                   timeout: .milliseconds(200), bundleIDs: bundles.sorted())
+            guard tap.confirmed else { throw TapChain.BuildError.noRender }
+            holds[device.uid] = Hold(deviceID: device.objectID, ids: ids, bundleIDs: bundles, tap: tap)
+            MixerTrace.logger.notice("sound route hold ready output=\(device.name, privacy: .public) clients=\(ids.count)")
+            return .confirmed
+        } catch {
+            MixerTrace.logger.error("sound route hold failed output=\(device.name, privacy: .public) error=\(String(describing: error), privacy: .public)")
+            return .unconfirmed
+        }
+    }
+
+    func releaseCovered(on covered: Set<String>, keeping protectedUID: String? = nil) {
         let now = DispatchTime.now()
-        coveredAt = coveredAt.filter { covered.contains($0.key) }
-        for uid in holds.keys where covered.contains(uid) && coveredAt[uid] == nil { coveredAt[uid] = now }
+        coveredAt = coveredAt.filter { covered.contains($0.key) && $0.key != protectedUID }
+        for uid in holds.keys where uid != protectedUID && covered.contains(uid) && coveredAt[uid] == nil { coveredAt[uid] = now }
         holds = holds.filter { uid, _ in
             coveredAt[uid].map { now < $0 + .seconds(3) } ?? true
         }
@@ -257,6 +276,11 @@ final class SoundPhysicalRoutes {
     }
 
     var hasHolds: Bool { !holds.isEmpty }
+
+    func keepHandBackHold(on uid: String) {
+        holds = holds.filter { $0.key == uid }
+        coveredAt.removeAll()
+    }
 
     func releaseHolds() {
         holds.removeAll()

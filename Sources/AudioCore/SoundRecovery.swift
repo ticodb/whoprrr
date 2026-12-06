@@ -19,6 +19,11 @@ final class SoundRecovery {
     private let label: String
     private let executablePath: String
     private let session = UUID()
+    // The timer samples the IO timestamp directly while the control queue rebuilds.
+    private let leaseQueue = DispatchQueue(label: "gg.tico.whopper.sound.lease")
+    private var leaseTimer: DispatchSourceTimer?
+    private var writeLease: (() throws -> Void)?
+    private var leaseError: Error?
     private var service: SMAppService { .agent(plistName: label + ".plist") }
     private var leaseURL: URL { Self.location(label).appendingPathExtension("lease") }
     private var agentURL: URL { Self.location(label).appendingPathExtension("agent") }
@@ -62,13 +67,51 @@ final class SoundRecovery {
         }
     }
 
-    func heartbeat(output: String, renderedAt: UInt64) throws {
-        guard Self.recent(renderedAt, at: Self.now) else { throw SoundSession.Problem.stoppedRendering }
-        let lease = Lease(pid: getpid(), session: session, output: output, renderedAt: renderedAt)
-        try Self.write(lease, to: leaseURL)
+    func trackRenderer(output: String, renderedAt: @escaping () -> UInt64) throws {
+        let url = leaseURL
+        let session = session
+        try leaseQueue.sync {
+            let write = {
+                let timestamp = renderedAt()
+                guard Self.recent(timestamp, at: Self.now) else { throw SoundSession.Problem.stoppedRendering }
+                let lease = Lease(pid: getpid(), session: session, output: output, renderedAt: timestamp)
+                try Self.write(lease, to: url)
+            }
+            try write()
+            writeLease = write
+            leaseError = nil
+            if leaseTimer == nil {
+                let timer = DispatchSource.makeTimerSource(queue: leaseQueue)
+                timer.schedule(deadline: .now() + .milliseconds(500), repeating: .milliseconds(500))
+                timer.setEventHandler { [weak self] in
+                    guard let self else { return }
+                    do {
+                        try self.writeLease?()
+                        self.leaseError = nil
+                    } catch { self.leaseError = error }
+                }
+                timer.resume()
+                leaseTimer = timer
+            }
+        }
+    }
+
+    func checkLease() throws {
+        try leaseQueue.sync {
+            if let leaseError { throw leaseError }
+        }
+    }
+
+    func refreshLease() {
+        leaseQueue.sync { try? writeLease?() }
     }
 
     func didHandBack() {
+        leaseQueue.sync {
+            leaseTimer?.cancel()
+            leaseTimer = nil
+            writeLease = nil
+        }
         guard let lease = Self.read(Lease.self, from: leaseURL), lease.session == session,
               let current = SoundOutput.currentUID(), current != SoundOutput.uid else { return }
         try? FileManager.default.removeItem(at: leaseURL)

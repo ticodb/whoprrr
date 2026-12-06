@@ -456,7 +456,7 @@ final class AudioModel: ObservableObject {
               !otherWhoprrrIsRunning else { return nil }
         if AppInfo.isQA, let saved = UserDefaults.standard.string(forKey: "WhoprrrSoundReadback"),
            let source = SoundReadback(rawValue: saved) { return source }
-        return .tap
+        return .driverInput
     }
 
     func setSoundByDefault(_ enabled: Bool) {
