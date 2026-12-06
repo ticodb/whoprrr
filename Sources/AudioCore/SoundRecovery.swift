@@ -36,13 +36,18 @@ final class SoundRecovery {
     }
 
     func start() throws {
-        if service.status == .notRegistered {
+        // An ad hoc app that never registered reports notFound, not notRegistered.
+        if service.status == .notRegistered || service.status == .notFound {
             do { try service.register() }
             catch {
                 MixerTrace.logger.error("sound route guard registration failed: \(String(describing: error), privacy: .public)")
             }
         }
-        guard service.status == .enabled else { throw SoundSession.Problem.loginGuard }
+        if service.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        guard service.status == .enabled else {
+            MixerTrace.logger.error("sound route guard status=\(String(describing: self.service.status), privacy: .public)")
+            throw SoundSession.Problem.loginGuard
+        }
         let deadline = DispatchTime.now() + .seconds(2)
         repeat {
             if isRunning { return }
