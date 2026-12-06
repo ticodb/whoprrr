@@ -388,6 +388,14 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
     }
 
+    public func retryMainSound() {
+        work.async { [weak self] in
+            guard let self else { return }
+            self.blockedSoundAttempt = nil
+            self.scheduleReconcile()
+        }
+    }
+
     /// Rebuild capture after System Audio Recording is granted.
     public func restartCapture() {
         work.async { [weak self] in

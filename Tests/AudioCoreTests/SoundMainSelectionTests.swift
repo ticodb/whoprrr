@@ -2,6 +2,15 @@ import XCTest
 @testable import AudioCore
 
 final class SoundMainSelectionTests: XCTestCase {
+    func testSoundIsOffForAnExistingProfileAndPersistsWhenEnabled() throws {
+        let existing = try JSONDecoder().decode(AudioSettings.self, from: Data("{}".utf8))
+        XCTAssertFalse(existing.useSoundByDefault)
+        var enabled = existing
+        enabled.useSoundByDefault = true
+        let saved = try JSONEncoder().encode(enabled)
+        XCTAssertTrue(try JSONDecoder().decode(AudioSettings.self, from: saved).useSoundByDefault)
+    }
+
     func testMacOSSelectionSurvivesRetakeAndPickerCanOverrideIt() {
         var selection = SoundMainSelection()
         XCTAssertEqual(selection.select(picker: "usb", current: "speakers", renderer: nil), "usb")

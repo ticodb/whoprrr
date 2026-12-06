@@ -58,6 +58,14 @@ struct AudioPanel: View {
     private var soundSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             PlaybackReadout(showPrivacy: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Use Whoprrr Sound by default", isOn: Binding(
+                    get: { m.settings.useSoundByDefault }, set: m.setSoundByDefault
+                ))
+                Text("Send Mac audio through Whoprrr Sound when the equalizer is on.")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack { playbackActions }
                 VStack(alignment: .leading, spacing: 7) { playbackActions }
@@ -108,7 +116,7 @@ struct AudioPanel: View {
             } else if !m.settings.eq.enabled {
                 Button("Open Equalizer") { nav.audioSection = .equalizer }.buttonStyle(.brandQuiet)
             } else {
-                Button(m.lastSoundTransition == nil ? "Try Whoprrr Sound" : "Retry Whoprrr Sound") { m.startSound() }
+                Button(m.settings.useSoundByDefault || m.lastSoundTransition != nil ? "Retry Whoprrr Sound" : "Try Whoprrr Sound") { m.startSound() }
                     .buttonStyle(.brandQuiet).disabled(!m.canStartSound)
             }
         }

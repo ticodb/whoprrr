@@ -380,8 +380,10 @@ final class AudioModel: ObservableObject {
         let enabledMix = AppInfo.mixerEnabled ? mix : MixSettings()
         let watchdog = soundRequested ? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/WhoprrrSoundGuard") : nil
         let measuresProcessedPeak = testingEQ
+        let mainReadback = soundReadback(for: s)
         engineControl.async {
-            engine.apply(s, mix: enabledMix, soundWatchdog: watchdog, measuresProcessedPeak: measuresProcessedPeak)
+            engine.apply(s, mix: enabledMix, soundWatchdog: watchdog, measuresProcessedPeak: measuresProcessedPeak,
+                         soundMainReadback: mainReadback)
         }
     }
 
@@ -445,6 +447,30 @@ final class AudioModel: ObservableObject {
         }
     }
 
+    private var otherWhoprrrIsRunning: Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            app.processIdentifier != ProcessInfo.processInfo.processIdentifier && !app.isTerminated
+                && (app.bundleIdentifier == "gg.tico.whopper" || app.bundleIdentifier?.hasPrefix("gg.tico.whopper.qa.") == true)
+        }
+    }
+
+    private func soundReadback(for eq: OutputEQSettings) -> SoundReadback? {
+        guard AppInfo.soundEnabled, settings.useSoundByDefault, eq.enabled, !testingEQ, soundDriver == .ready,
+              !otherWhoprrrIsRunning else { return nil }
+        if AppInfo.isQA, let saved = UserDefaults.standard.string(forKey: "WhoprrrSoundReadback"),
+           let source = SoundReadback(rawValue: saved) { return source }
+        return .tap
+    }
+
+    func setSoundByDefault(_ enabled: Bool) {
+        soundRequested = false
+        lastSoundTransition = nil
+        settings.useSoundByDefault = enabled
+        if enabled, otherWhoprrrIsRunning {
+            lastSoundTransition = "Close the other copy of Whoprrr, then try again."
+        }
+    }
+
     var canStartSound: Bool { audioActive && settings.eq.enabled && !testingEQ && soundDriver == .ready }
 
     private static func readSoundDriver() -> SoundDriverState {
@@ -461,12 +487,13 @@ final class AudioModel: ObservableObject {
 
     func startSound() {
         guard AppInfo.soundEnabled, canStartSound, !soundRequested else { return }
-        let otherWhoprrr = NSWorkspace.shared.runningApplications.contains { app in
-            app.processIdentifier != ProcessInfo.processInfo.processIdentifier && !app.isTerminated
-                && (app.bundleIdentifier == "gg.tico.whopper" || app.bundleIdentifier?.hasPrefix("gg.tico.whopper.qa.") == true)
+        guard !otherWhoprrrIsRunning else {
+            soundState = .failed("Close the other copy of Whoprrr, then try again.")
+            return
         }
-        guard !otherWhoprrr else {
-            soundState = .failed("Close the other copy of Whoprrr, then try again. Both copies can compete for the same output.")
+        if settings.useSoundByDefault {
+            applyEQ(settings.eq, mix: settings.mix)
+            eqEngine.retryMainSound()
             return
         }
         lastSoundTransition = nil
@@ -479,17 +506,23 @@ final class AudioModel: ObservableObject {
         lastSoundTransition = "You returned to standard playback."
         if case .starting = soundState { soundState = .off }
         soundRequested = false
-        applySettings()
+        if settings.useSoundByDefault { settings.useSoundByDefault = false }
+        else { applySettings() }
     }
 
     func changeSoundDriver(install: Bool) {
         guard AppInfo.soundEnabled, !soundRequested else { return }
+        switch soundState {
+        case .starting, .running, .reconnecting: return
+        case .off, .failed: break
+        }
         let message = install
             ? DriverInstaller.install(from: Bundle.main.resourceURL?.appendingPathComponent(SoundOutput.driverBundle),
                                       to: SoundOutput.driverPath)
             : DriverInstaller.uninstall(at: SoundOutput.driverPath)
         soundDriverMessage = message
         soundDriver = Self.readSoundDriver()
+        if audioActive && settings.useSoundByDefault { applySettings() }
     }
 
     private func applyMic(_ s: MicSettings, preview: Bool = false) {

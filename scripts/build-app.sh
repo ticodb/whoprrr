@@ -24,7 +24,11 @@ if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then
   BUNDLE_ID=gg.tico.whopper.qa.beta
   LABEL="1.0 beta QA"
   QA=true
-  if [[ "${WHOPRRR_CALL_QA:-0}" == 1 ]]; then
+  if [[ "${WHOPRRR_SOUND_QA:-0}" == 1 ]]; then
+    APP_NAME="Whoprrr Sound QA"
+    BUNDLE_ID=gg.tico.whopper.qa.sound
+    LABEL="Sound QA"
+  elif [[ "${WHOPRRR_CALL_QA:-0}" == 1 ]]; then
     APP_NAME="Whoprrr Call QA"
     BUNDLE_ID=gg.tico.whopper.qa.call
     LABEL="Call QA"
@@ -154,11 +158,11 @@ fi
 
 # Virtual microphone driver, embedded so the app can install it on request.
 ./Driver/build-driver.sh >/dev/null
-cp -R Driver/build/WhopperMic.driver "$APP/Contents/Resources/"
+cp -R "${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperMic.driver" "$APP/Contents/Resources/"
 
 if [[ "$SOUND" == true ]]; then
   ./Driver/build-driver.sh sound >/dev/null
-  cp -R Driver/build/WhopperSound.driver "$APP/Contents/Resources/"
+  cp -R "${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperSound.driver" "$APP/Contents/Resources/"
   swift build -c "$CONFIG" --product audioprobe
   mkdir -p "$APP/Contents/Helpers"
   cp "$(dirname "$BIN")/audioprobe" "$APP/Contents/Helpers/WhoprrrSoundGuard"

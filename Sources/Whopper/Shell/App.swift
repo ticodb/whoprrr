@@ -631,6 +631,7 @@ struct WhopperApp: App {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             let profile: String
             switch Bundle.main.bundleIdentifier {
+            case "gg.tico.whopper.qa.sound": profile = "Whoprrr Sound QA"
             case "gg.tico.whopper.qa.call": profile = "Whopper Call QA"
             case "gg.tico.whopper.qa.notify2": profile = "Whopper Notify QA 2"
             case "gg.tico.whopper.qa.rebuild": profile = "Whopper Rebuild QA"
