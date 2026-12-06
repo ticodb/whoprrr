@@ -241,9 +241,12 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var meter: DispatchSourceTimer?
     private let work = DispatchQueue(label: "gg.tico.whopper.eq")
     private var mix = MixSettings()
-    private var processMonitor: MixProcessMonitor?
+    typealias ProcessMonitorFactory = (DispatchQueue, @escaping ([MixApp], CallBypass, MixProcessSnapshot?) -> Void) -> any MixProcessMonitoring
+    private let makeProcessMonitor: ProcessMonitorFactory
+    private var processMonitor: (any MixProcessMonitoring)?
     private var watchesBluetoothMic = false
-    private var liveApps: [MixApp] = []
+    private var observedApps: [MixApp]?
+    private var liveApps: [MixApp] { observedApps ?? [] }
     private var processChanges = MixerProcessChanges()
     private var appliedProcessIdentities: [AudioObjectID: MixProcessIdentity] = [:]
     private var staleProcessIDs = Set<AudioObjectID>()
@@ -290,7 +293,14 @@ public final class OutputEQEngine: @unchecked Sendable {
     public var onCallBypass: (@Sendable ([String]) -> Void)?
     public var onMixFailures: (@Sendable (Set<String>) -> Void)?
 
-    public init(system: AudioSystem) { self.system = system }
+    public convenience init(system: AudioSystem) {
+        self.init(system: system, makeProcessMonitor: MixProcessMonitor.init)
+    }
+
+    init(system: AudioSystem, makeProcessMonitor: @escaping ProcessMonitorFactory) {
+        self.system = system
+        self.makeProcessMonitor = makeProcessMonitor
+    }
 
     public func apply(_ s: OutputEQSettings, mix: MixSettings = MixSettings(), soundWatchdog: URL? = nil,
                       measuresProcessedPeak: Bool = false) {
@@ -387,10 +397,10 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func observeProcessesIfNeeded() {
         guard processMonitor == nil, #available(macOS 14.2, *) else { return }
-        let monitor = MixProcessMonitor(queue: work) { [weak self] apps, bypass, snapshot in
+        let monitor = makeProcessMonitor(work) { [weak self] apps, bypass, snapshot in
             guard let self else { return }
-            if self.liveApps != apps {
-                self.liveApps = apps
+            if self.observedApps != apps {
+                self.observedApps = apps
                 self.onMixApps?(apps)
             }
             self.processChanges.observe(snapshot)
@@ -416,7 +426,7 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func stopObservingProcesses() {
         processMonitor?.stop(); processMonitor = nil
-        liveApps = []; onMixApps?([])
+        observedApps = nil; onMixApps?([])
         processChanges = MixerProcessChanges()
         callBypass = CallBypass(processIDs: [], names: [])
     }

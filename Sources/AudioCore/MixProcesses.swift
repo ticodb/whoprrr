@@ -242,8 +242,14 @@ struct BluetoothMicWarnings {
     }
 }
 
+protocol MixProcessMonitoring: AnyObject {
+    var onBluetoothMicUse: ((BluetoothMicUse) -> Void)? { get set }
+    func refresh()
+    func stop()
+}
+
 /// Owns the HAL listeners on the engine's work queue. No tap or device is opened here.
-final class MixProcessMonitor: @unchecked Sendable {
+final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
     private let queue: DispatchQueue
     private let changed: ([MixApp], CallBypass, MixProcessSnapshot?) -> Void
     private var observedIDs: [AudioObjectPropertySelector: Set<AudioObjectID>] = [:]
