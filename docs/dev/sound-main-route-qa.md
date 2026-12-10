@@ -2,6 +2,58 @@
 
 Run these sessions with the owner present. Use the ad hoc `~/Applications/Whoprrr Sound QA.app`. Its bundle ID is `gg.tico.whopper.qa.sound`. The app reads `~/Library/Application Support/Whoprrr Sound QA/audio.json`. Leave beta 27 at `/Applications/Whoprrr.app` and quit it before starting QA.
 
+## Stage 1 proofs for Sound playback without the microphone indicator
+
+The PM runs these proofs. Give the owner a heads-up before playing the tone and get administrator approval for the probe install and Core Audio restart. From the repo root, build both proof tools.
+
+```sh
+zsh Driver/build-driver.sh probe
+swift build -c release --product audioprobe
+```
+
+### Proof 0 — Direct physical output
+
+Keep the listening volume low. Use `list` to find the exact output UIDs of a duplex USB interface or headset and the Xiaomi speaker. Run the tone once per device and look for an audioprobe microphone attribution in Control Center while each tone is playing.
+
+```sh
+.build/release/audioprobe list
+.build/release/audioprobe output-only '<duplex-output-uid>' --seconds 20 --level -50
+.build/release/audioprobe output-only '<xiaomi-output-uid>' --seconds 20 --level -50
+/usr/bin/log show --last 5m --info --predicate 'process == "ControlCenter" AND process != "log" AND eventMessage CONTAINS[c] "active attributions"'
+```
+
+Pass when both tones play with rendered cycles and zero cycles with input buffers, and neither has a microphone attribution. The duplex run must report at least one input stream and an all-off stream-usage result of OSStatus 0. An output with zero input streams skips the stream-usage write. Note any microphone attribution already present before the tone so it can be distinguished from an attribution added by the proof.
+
+### Proof 1 — Shared memory from the HAL plug-in
+
+Return to standard playback on a physical output before installing the probe. This block starts the read-only reader before restarting Core Audio so it can attach within the 30-second window. Audio will briefly drop. Run the block as the normal user so only the install and restart commands run with administrator privileges.
+
+```sh
+(
+  set -e
+  probe="/Library/Audio/Plug-Ins/HAL/WhoprrrProbe.driver"
+  sudo -v
+  sudo -n test ! -e "$probe"
+  sudo -n ditto Driver/build/WhoprrrProbe.driver "$probe"
+  sudo -n chown -R root:wheel "$probe"
+  sudo -n chmod -R go-w "$probe"
+  .build/release/audioprobe shm-probe --seconds 40 &
+  reader=$!
+  sudo -n killall coreaudiod
+  .build/release/audioprobe list
+  wait "$reader"
+)
+/usr/bin/log show --last 5m --predicate 'subsystem == "gg.tico.whopper.probe" AND process != "log"'
+```
+
+Pass when the driver steps report errno 0, the normal user can map the object read-only, and a read-write open is denied. After the driver's unlink succeeds, a fresh read-only open must get `ENOENT` and the counter in the existing mapping must keep advancing. If setup fails before a header can be published, use the driver log to find the failing step. If Proof 1 fails, record the output and logs for the Mach-service fallback proof. Repeat Proof 1 on the oldest available supported macOS before shipping the transport.
+
+Remove the probe at the next driver install, before that install's Core Audio restart.
+
+```sh
+sudo rm -r /Library/Audio/Plug-Ins/HAL/WhoprrrProbe.driver
+```
+
 ## 0. Prepare and install Sound v4
 
 1. Select a physical stereo output in macOS Sound settings. Note the current input and alert output. Quit beta 27 and any QA copies. Keep the physical listening volume low. The owner runs this block with administrator access. It saves the installed Sound v3 and installs the QA app's embedded Sound v4. Leave Whoprrr Mic v2 in place.
