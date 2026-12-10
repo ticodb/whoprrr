@@ -430,7 +430,7 @@ final class AudioModel: ObservableObject {
 
     var playbackOutputName: String {
         switch soundState {
-        case .running(let name, _), .reconnecting(let name, _): return name
+        case .running(let name, _), .reconnecting(let name, _), .waitingToReturn(let name, _): return name
         default: return defaultOutputUID.map(name(for:)) ?? "No output selected"
         }
     }
@@ -439,7 +439,7 @@ final class AudioModel: ObservableObject {
         switch soundState {
         case .starting: return "Starting Whoprrr Sound"
         case .reconnecting: return "Reconnecting Whoprrr Sound"
-        case .running: return "Whoprrr Sound"
+        case .running, .waitingToReturn: return "Whoprrr Sound"
         case .failed, .off: return "Standard playback"
         }
     }
@@ -538,7 +538,7 @@ final class AudioModel: ObservableObject {
     func changeSoundDriver(install: Bool) {
         guard AppInfo.soundEnabled, !soundRequested else { return }
         switch soundState {
-        case .starting, .running, .reconnecting: return
+        case .starting, .running, .reconnecting, .waitingToReturn: return
         case .off, .failed: break
         }
         let message = install
@@ -636,7 +636,10 @@ final class AudioModel: ObservableObject {
     }
 
     var eqDeviceUID: String? {
-        if case .running(_, let uid) = soundState { return uid }
+        switch soundState {
+        case .running(_, let uid), .waitingToReturn(_, let uid): return uid
+        default: break
+        }
         return settings.eq.targetUID ?? defaultOutputUID
     }
     var eqPerDevice: Bool { eqDeviceUID.map { settings.eq.profiles[$0] != nil } ?? false }

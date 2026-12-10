@@ -87,17 +87,21 @@ final class MuteHold: MixerMuteHold {
     let deviceUID: String
     private var aggregateID = AudioObjectID(0)
     private var procID: AudioDeviceIOProcID?
+    private let firstCycle = DispatchSemaphore(value: 0)
+    private var started = false
     /// False when no IO cycle arrived in time, so the mute may not be in force yet.
     private(set) var confirmed = false
 
     @available(macOS 14.2, *)
     init(processes: [AudioObjectID], deviceUID: String,
          timeout: DispatchTimeInterval = .milliseconds(500), bundleIDs: [String] = [],
-         canOpen: () -> Bool = { true }) throws {
+         processWide: Bool = false, canOpen: () -> Bool = { true }) throws {
         guard canOpen() else { throw TapChain.BuildError.outputFormat }
         self.processes = Set(processes)
         self.deviceUID = deviceUID
-        let description = CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
+        let description = processWide
+            ? CATapDescription(stereoMixdownOfProcesses: processes)
+            : CATapDescription(processes: processes, deviceUID: deviceUID, stream: 0)
         if #available(macOS 26.0, *), !bundleIDs.isEmpty {
             // The macOS 15 CI SDK lacks these public macOS 26 properties.
             guard description.responds(to: NSSelectorFromString("setBundleIDs:")),
@@ -107,14 +111,20 @@ final class MuteHold: MixerMuteHold {
             description.setValue(bundleIDs, forKey: "bundleIDs")
             description.setValue(true, forKey: "processRestoreEnabled")
         }
-        tap = try ProcessTap(description, name: "Whoprrr mixer transition", behavior: .muted)
-        do { try start(timeout: timeout, canOpen: canOpen) }
-        catch { close(); throw error }
+        // Preparing a process-wide tap must leave Sound playback audible until IO starts.
+        let behavior: CATapMuteBehavior = processWide ? .mutedWhenTapped : .muted
+        tap = try ProcessTap(description, name: "Whoprrr mixer transition", behavior: behavior)
+        do {
+            try prepare(processWide: processWide)
+            if !processWide {
+                guard canOpen() else { throw TapChain.BuildError.outputFormat }
+                try arm(timeout: timeout)
+            }
+        } catch { close(); throw error }
     }
 
-    private func start(timeout: DispatchTimeInterval, canOpen: () -> Bool) throws {
-        guard canOpen() else { throw TapChain.BuildError.outputFormat }
-        let aggregate: [String: Any] = [
+    private func prepare(processWide: Bool) throws {
+        var aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Whoprrr hold",
             kAudioAggregateDeviceUIDKey: "gg.tico.whopper.eq.hold.\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -122,22 +132,45 @@ final class MuteHold: MixerMuteHold {
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: deviceUID]],
             kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tap.uid, kAudioSubTapDriftCompensationKey: true]],
         ]
+        if processWide { aggregate[kAudioAggregateDeviceTapAutoStartKey] = true }
         var status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID)
         guard status == noErr, aggregateID != 0 else { throw TapChain.BuildError.aggregate(status) }
-        let firstCycle = DispatchSemaphore(value: 0)
+        let clock = HAL.device(uid: deviceUID)
+        let hardwareInputs = clock.map { HAL.inputStreamCount($0.objectID) } ?? 0
+        var tapBuffer: Int?
+        if processWide {
+            guard let clock, let clockBuffers = HAL.inputBufferChannels(clock.objectID),
+                  let aggregateBuffers = HAL.inputBufferChannels(aggregateID),
+                  HAL.aggregateTapUIDs(aggregateID) == [tap.uid],
+                  aggregateBuffers.count > clockBuffers.count, aggregateBuffers.starts(with: clockBuffers)
+            else { throw TapChain.BuildError.mixLayout }
+            tapBuffer = clockBuffers.count
+        }
         var signalled = false // IO thread only
-        status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, nil) { _, _, _, output, _ in
+        status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, nil) { [firstCycle, tapBuffer] _, input, _, output, _ in
             for buffer in UnsafeMutableAudioBufferListPointer(output) {
                 if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
             }
-            if !signalled { signalled = true; firstCycle.signal() }
+            guard !signalled else { return }
+            if let tapBuffer {
+                let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+                guard tapBuffer < inputs.count, inputs[tapBuffer].mData != nil, inputs[tapBuffer].mDataByteSize > 0
+                else { return }
+            }
+            signalled = true
+            firstCycle.signal()
         }
         guard status == noErr, let procID else { throw TapChain.BuildError.start(status) }
-        let physicalInputStreams = HAL.device(uid: deviceUID).map { HAL.inputStreamCount($0.objectID) } ?? 0
-        try HAL.disableHardwareInputs(on: aggregateID, procID: procID, count: physicalInputStreams)
-        guard canOpen() else { throw TapChain.BuildError.outputFormat }
-        status = AudioDeviceStart(aggregateID, procID)
-        guard status == noErr else { throw TapChain.BuildError.start(status) }
+        try HAL.disableHardwareInputs(on: aggregateID, procID: procID, count: hardwareInputs)
+    }
+
+    func arm(timeout: DispatchTimeInterval = .milliseconds(200)) throws {
+        guard !confirmed, let procID else { return }
+        if !started {
+            let status = AudioDeviceStart(aggregateID, procID)
+            guard status == noErr else { throw TapChain.BuildError.start(status) }
+            started = true
+        }
         confirmed = firstCycle.wait(timeout: .now() + timeout) == .success
     }
 
@@ -154,7 +187,7 @@ final class MuteHold: MixerMuteHold {
     private func close() {
         // The aggregate goes first; the tap, and with it the mute, is released after this body.
         if let procID {
-            AudioDeviceStop(aggregateID, procID)
+            if started { AudioDeviceStop(aggregateID, procID) }
             AudioDeviceDestroyIOProcID(aggregateID, procID)
             self.procID = nil
         }

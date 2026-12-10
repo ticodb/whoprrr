@@ -92,7 +92,7 @@ struct AudioPanel: View {
                         Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
                     }
                     switch m.soundState {
-                    case .running, .reconnecting, .starting:
+                    case .running, .reconnecting, .starting, .waitingToReturn:
                         Text("Return to standard playback to change the driver.").font(Brand.caption).foregroundStyle(.secondary)
                     case .off, .failed:
                         HStack {
@@ -115,6 +115,8 @@ struct AudioPanel: View {
         switch m.soundState {
         case .starting, .running, .reconnecting:
             Button("Return to standard playback") { m.stopSound() }.buttonStyle(.brandQuiet)
+        case .waitingToReturn:
+            EmptyView()
         case .off, .failed:
             if m.soundDriver != .ready {
                 Button("Open driver settings") { soundDetails = true }.buttonStyle(.brandQuiet)
@@ -257,6 +259,10 @@ struct PlaybackReadout: View {
             if case .failed(let reason) = audio.soundState {
                 Text(reason).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if case .waitingToReturn = audio.soundState {
+                Text("Whoprrr Sound is waiting to switch so your apps stay at their saved levels.")
+                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if audio.settings.eq.enabled && AppInfo.mixerEnabled {
                 Text(audio.appLevelsAreActive ? "App levels are active for captured audio." : "App levels are saved. They’ll apply when audio processing resumes.")

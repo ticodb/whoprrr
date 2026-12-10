@@ -3,36 +3,50 @@ import Foundation
 struct SoundHandBack {
     enum Hold: String {
         case notNeeded = "not-needed"
-        case confirmed
-        case unconfirmed
-        case unavailable
+        case transition
+        case pending
+        case failed
     }
 
     enum Action: Equatable {
-        case waitForHold
         case prime
-        case switchOutput(hold: Hold, timedOut: Bool)
+        case waitForHold
+        case switchOutput(hold: Hold)
     }
 
     let device: AudioDeviceInfo
     let reason: String
-    let deadline: DispatchTime?
+    let deadline: DispatchTime
     let failure: String?
+    let needsPriming: Bool
 
     init(device: AudioDeviceInfo, reason: String, failure: String? = nil, needsPriming: Bool = true,
-         now: DispatchTime = .now()) {
+         now: DispatchTime = .now(), deadline: DispatchTime? = nil) {
         self.device = device
         self.reason = reason
         self.failure = failure
-        deadline = needsPriming && !SoundPhysicalRoutes.canPrearm(device) ? now + .seconds(2) : nil
+        self.needsPriming = needsPriming
+        self.deadline = deadline ?? now + .seconds(2)
     }
 
-    func action(now: DispatchTime, standardReady: Bool, arm: () -> Hold) -> Action {
-        if SoundPhysicalRoutes.canPrearm(device) {
-            let hold = arm()
-            return hold == .unconfirmed ? .waitForHold : .switchOutput(hold: hold, timedOut: false)
-        }
-        if let deadline, now >= deadline { return .switchOutput(hold: .unavailable, timedOut: true) }
-        return standardReady || deadline == nil ? .switchOutput(hold: .unavailable, timedOut: false) : .prime
+    func action(now: DispatchTime, standardReady: Bool, rendererHealthy: Bool,
+                arm: () -> Hold) -> Action {
+        if needsPriming, !standardReady, rendererHealthy || now < deadline { return .prime }
+        let hold = arm()
+        if hold != .pending { return .switchOutput(hold: hold) }
+        if rendererHealthy || now < deadline { return .waitForHold }
+        return .switchOutput(hold: .failed)
+    }
+
+    /// macOS can change the default before our listener runs. Arm before
+    /// attempting a reclaim or allowing the standard mixer to take over.
+    static func protectExternalChange(to current: String?, soundUID: String, arm: () -> Hold) -> Hold? {
+        guard let current, current != soundUID else { return nil }
+        return arm()
+    }
+
+    static func standardCovers(held: Set<UInt32>, routed: Set<UInt32>, outputMatches: Bool,
+                               rendering: Bool) -> Bool {
+        rendering && outputMatches && held.isSubset(of: routed)
     }
 }

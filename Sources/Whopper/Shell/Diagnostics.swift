@@ -19,7 +19,7 @@ enum DiagnosticsReport {
         let audioState: String
         switch (a.soundState, a.eqState) {
         case (.reconnecting, _): audioState = "Sound reconnecting"
-        case (.running, _): audioState = "Whoprrr Sound"
+        case (.running, _), (.waitingToReturn, _): audioState = "Whoprrr Sound"
         case (_, .off): audioState = "off"
         case (_, .running(_, let muted)): audioState = muted ? "capturing" : "waiting for signal"
         case (_, .handsFree): audioState = "Bluetooth call mode"

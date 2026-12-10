@@ -39,20 +39,22 @@ public enum SoundOutput {
             && device.transport != .virtual && device.transport != .aggregate
     }
 
-    static func recover(previousUID: String, reason: String = "session ended",
-                        protecting: (AudioDeviceInfo) -> Bool = { _ in true }) {
-        guard currentUID() == uid else { return }
+    @discardableResult
+    static func recover(previousUID: String, reason: String = "session ended", log: Bool = true,
+                        protecting: (AudioDeviceInfo) -> Bool = { _ in true }) -> AudioDeviceInfo? {
+        guard currentUID() == uid else { return nil }
         let outputs = HAL.allDevices().filter(physical)
         let candidates = outputs.filter { $0.uid == previousUID }
             + outputs.filter { $0.uid != previousUID && $0.transport == .builtIn }
             + outputs.filter { $0.uid != previousUID && $0.transport != .builtIn }
         for output in candidates {
-            guard currentUID() == uid else { return }
-            if protecting(output), handBack(to: output, reason: reason) { return }
+            guard currentUID() == uid else { return nil }
+            if protecting(output), handBack(to: output, reason: reason, log: log) { return output }
         }
+        return nil
     }
 
-    static func handBack(to output: AudioDeviceInfo, reason: String) -> Bool {
+    static func handBack(to output: AudioDeviceInfo, reason: String, log: Bool = true) -> Bool {
         let before = currentUID()
         if before == output.uid { return true }
         guard before == uid, HAL.set(HAL.system, defaultOutput, output.objectID) == noErr else { return false }
@@ -60,7 +62,7 @@ public enum SoundOutput {
         repeat {
             let current = currentUID()
             if current == output.uid {
-                MixerTrace.logger.notice("sound route hand-back output=\(output.name, privacy: .public) reason=\(reason, privacy: .public)")
+                if log { MixerTrace.logger.notice("sound route hand-back output=\(output.name, privacy: .public) reason=\(reason, privacy: .public)") }
                 return true
             }
             guard current == uid || current == nil else { return false }
@@ -243,6 +245,7 @@ final class SoundSession {
     private(set) var volumeBridge: SoundVolumeBridge
     private var sound: AudioDeviceInfo
     private let previous: AudioDeviceInfo
+    var handBackOutput: AudioDeviceInfo { isMainRoute ? output : previous }
     private let recovery: SoundRecovery
     private let preferredReadback: SoundReadback?
     private var hasCallLane = false
@@ -536,12 +539,13 @@ final class SoundSession {
         try recovery.trackRenderer(output: isMainRoute ? output.uid : previous.uid) { [chain] in chain.renderedAt }
     }
 
-    var canReclaimDefault: Bool {
+    var rendererHealthy: Bool {
         let now = DispatchTime.now().uptimeNanoseconds
-        guard !rendererPaused, !chain.layoutFailed,
-              now - min(now, chain.renderedAt) < 1_500_000_000 else { return false }
-        return (try? checkHeartbeat()) != nil
+        return !rendererPaused && !chain.layoutFailed
+            && now - min(now, chain.renderedAt) < 1_500_000_000
     }
+
+    var canReclaimDefault: Bool { rendererHealthy && (try? checkHeartbeat()) != nil }
 
     /// Reclaim the default before waiting for the destination to settle.
     func reclaimDefault(from currentUID: String) throws {
@@ -678,8 +682,7 @@ final class SoundSession {
         chain.activate()
     }
 
-    func stop(handBackTo uid: String? = nil, reason: String = "session ended",
-              protecting: (AudioDeviceInfo) -> Bool = { _ in true }) {
+    func stop() {
         guard !closed else { return }
         closed = true
         if switchedOutput {
@@ -687,11 +690,7 @@ final class SoundSession {
             volumeBridge.synchronize(output: output)
         }
         volumeBridge.detach()
-        if switchedOutput {
-            SoundOutput.recover(previousUID: uid ?? (isMainRoute ? output.uid : previous.uid),
-                                reason: reason, protecting: protecting)
-            MixerTrace.logger.notice("Sound session ended")
-        }
+        if switchedOutput { MixerTrace.logger.notice("Sound session ended") }
         recovery.didHandBack()
         if let device = HAL.device(uid: SoundOutput.uid) {
             try? Self.writeCallPIDs([], on: device)

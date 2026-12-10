@@ -25,6 +25,9 @@ final class SoundPhysicalRoutes {
     }
 
     private var holds: [String: Hold] = [:]
+    private var preparedTransition: Hold?
+    private var activeTransition: Hold?
+    private var transitionError: String?
     private var routes: [RouteKey: Route] = [:]
     private var directAfter = DispatchTime.now()
     private var bluetoothAfter = DispatchTime.now()
@@ -77,18 +80,65 @@ final class SoundPhysicalRoutes {
                let covered = coveredAt[device.uid], now >= covered + .seconds(3) {
                 holds[device.uid] = nil
             } else {
-                do { _ = try armHold(on: device, ids: ids, bundles: bundles) }
+                do { try armHold(on: device, ids: ids, bundles: bundles) }
                 catch { if device.uid == target.uid { targetError = error } }
             }
         }
         if let targetError { throw SoundSession.Problem.protection(targetError) }
     }
 
-    func armForHandBack(to device: AudioDeviceInfo, mix: MixSettings, apps: [MixApp],
-                        excluding calls: Set<AudioObjectID>) -> SoundHandBack.Hold {
-        coveredAt[device.uid] = nil
-        let (ids, bundles) = holdClients(mix: mix, apps: apps, excluding: calls)
-        return (try? armHold(on: device, ids: ids, bundles: bundles)) ?? .unconfirmed
+    var transitionProcesses: Set<AudioObjectID> { activeTransition?.ids ?? [] }
+
+    /// Prepare the tap and IO proc while Sound is playing. When replacing an
+    /// active hold, leave it running until the new membership is confirmed.
+    func transitionHold(mix: MixSettings, apps: [MixApp], unresolved: Set<AudioObjectID>,
+                        excluding calls: Set<AudioObjectID>, arm: Bool) -> SoundHandBack.Hold {
+        let (reduced, savedBundles) = holdClients(mix: mix, apps: apps, excluding: calls)
+        let ids = reduced.union(unresolved)
+        let bundles = savedBundles.subtracting(apps.filter { !calls.isDisjoint(with: $0.processIDs) }.map(\.id))
+        guard !ids.isEmpty || !bundles.isEmpty else {
+            releaseTransitionHold()
+            return .notNeeded
+        }
+        guard #available(macOS 14.2, *) else { return .pending }
+        do {
+            guard let clock = HAL.device(uid: SoundOutput.uid)
+                ?? HAL.allDevices().first(where: { $0.transport == .builtIn && SoundOutput.physical($0) })
+            else { throw TapChain.BuildError.deviceUnavailable }
+            if let activeTransition, activeTransition.deviceID == clock.objectID,
+               activeTransition.ids == ids, activeTransition.bundleIDs == bundles { return .transition }
+            if preparedTransition?.deviceID != clock.objectID || preparedTransition?.ids != ids
+                || preparedTransition?.bundleIDs != bundles {
+                let tap = try MuteHold(processes: ids.sorted(), deviceUID: clock.uid,
+                                       bundleIDs: bundles.sorted(), processWide: true)
+                preparedTransition = Hold(deviceID: clock.objectID, ids: ids, bundleIDs: bundles, tap: tap)
+            }
+            guard arm, let preparedTransition else { return .pending }
+            do { try preparedTransition.tap.arm() }
+            catch {
+                self.preparedTransition = nil
+                throw error
+            }
+            guard preparedTransition.tap.confirmed else { throw TapChain.BuildError.noRender }
+            activeTransition = preparedTransition
+            self.preparedTransition = nil
+            transitionError = nil
+            MixerTrace.logger.notice("sound route transition hold ready clock=\(clock.name, privacy: .public) clients=\(ids.count)")
+            return .transition
+        } catch {
+            let message = String(describing: error)
+            if message != transitionError {
+                MixerTrace.logger.error("sound route transition hold could not arm: \(message, privacy: .public)")
+                transitionError = message
+            }
+            return .pending
+        }
+    }
+
+    func releaseTransitionHold() {
+        activeTransition = nil
+        preparedTransition = nil
+        transitionError = nil
     }
 
     private func holdClients(mix: MixSettings, apps: [MixApp],
@@ -105,13 +155,13 @@ final class SoundPhysicalRoutes {
     }
 
     private func armHold(on device: AudioDeviceInfo, ids: Set<AudioObjectID>,
-                         bundles: Set<String>) throws -> SoundHandBack.Hold {
+                         bundles: Set<String>) throws {
         if ids.isEmpty && bundles.isEmpty {
             holds[device.uid] = nil
-            return .notNeeded
+            return
         }
         if let old = holds[device.uid], old.deviceID == device.objectID,
-           old.ids == ids, old.bundleIDs == bundles { return .confirmed }
+           old.ids == ids, old.bundleIDs == bundles { return }
         guard #available(macOS 14.2, *) else { throw TapChain.BuildError.unsupportedOS }
         do {
             let tap = try MuteHold(processes: ids.sorted(), deviceUID: device.uid,
@@ -119,7 +169,6 @@ final class SoundPhysicalRoutes {
             guard tap.confirmed else { throw TapChain.BuildError.noRender }
             holds[device.uid] = Hold(deviceID: device.objectID, ids: ids, bundleIDs: bundles, tap: tap)
             MixerTrace.logger.notice("sound route hold ready output=\(device.name, privacy: .public) clients=\(ids.count)")
-            return .confirmed
         } catch {
             MixerTrace.logger.error("sound route hold failed output=\(device.name, privacy: .public) error=\(String(describing: error), privacy: .public)")
             throw error
