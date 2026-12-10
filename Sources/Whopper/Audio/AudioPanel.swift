@@ -262,7 +262,7 @@ struct PlaybackReadout: View {
                 Text(audio.appLevelsAreActive ? "App levels are active for captured audio." : "App levels are saved. They’ll apply when audio processing resumes.")
                     .font(Brand.caption).foregroundStyle(.secondary)
             }
-            if showPrivacy, case .running(_, _, .driverInput) = audio.soundState {
+            if showPrivacy, audio.soundUsesBackup {
                 Text("macOS shows the microphone light while Sound uses its backup path. Whoprrr isn't recording.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

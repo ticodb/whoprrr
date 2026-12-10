@@ -272,7 +272,12 @@ final class TapChain {
                                           available, UInt32(outputFrames), effectRenderFailures)
         }
         if (!didRender || usesSound), outputChannels == 3, !layoutFailed, !suspended,
-           !usesSound || soundRing != nil || didRender || frames > 0 {
+           !usesSound || didRender || frames > 0 {
+            didRender = true
+            whoprrr_mixer_note_render(mixer, whoprrr_mixer_uptime_ns())
+        }
+        // The physical callback can open while Sound is still idle.
+        if soundRing != nil, !didRender, outputChannels == 3, !layoutFailed, !suspended {
             didRender = true
             whoprrr_mixer_note_render(mixer, whoprrr_mixer_uptime_ns())
         }
@@ -360,9 +365,7 @@ final class TapChain {
 /// real output device. Follows the default output and switches per-device profiles when it changes.
 public final class OutputEQEngine: @unchecked Sendable {
     public enum SoundState: Equatable, Sendable {
-        case off, starting, reconnecting(output: String, uid: String)
-        case running(output: String, uid: String, readback: SoundReadback = .sharedRing)
-        case failed(String)
+        case off, starting, reconnecting(output: String, uid: String), running(output: String, uid: String), failed(String)
     }
 
     public enum State: Equatable, Sendable {
@@ -381,6 +384,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var sound: SoundSession?
     private var soundWatchdog: URL?
     private var soundMainReadback: SoundReadback?
+    private var lastRendererReadback: SoundReadback?
     private lazy var soundPhysical = SoundPhysicalRoutes(queue: work)
     private var soundSelection = SoundMainSelection()
     private var soundBluetoothProfile = BluetoothMixerProfile()
@@ -569,6 +573,18 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func requestedSound() -> URL? {
         lock.lock(); defer { lock.unlock() }
         return soundWatchdog
+    }
+
+    /// The last renderer reported through the running Sound state.
+    public var soundRendererReadback: SoundReadback? {
+        lock.lock(); defer { lock.unlock() }
+        return lastRendererReadback
+    }
+
+    private func recordSoundReadback(_ session: SoundSession) {
+        let readback = session.readback
+        lock.lock(); defer { lock.unlock() }
+        lastRendererReadback = readback
     }
 
     private func requestedMainSound() -> SoundReadback? {
@@ -1360,7 +1376,8 @@ public final class OutputEQEngine: @unchecked Sendable {
                 }
                 if rebuilt {
                     observeSoundVolume(sound, renew: restarted)
-                    onSoundState?(.running(output: target.name, uid: target.uid, readback: sound.readback))
+                    recordSoundReadback(sound)
+                    onSoundState?(.running(output: target.name, uid: target.uid))
                     onState?(.running(device: target.name, muted: true))
                 }
             } else {
@@ -1543,7 +1560,8 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeRate(on: session.output.objectID)
         reportFailures([])
         onState?(.running(device: session.output.name, muted: true))
-        onSoundState?(.running(output: session.output.name, uid: session.output.uid, readback: session.readback))
+        recordSoundReadback(session)
+        onSoundState?(.running(output: session.output.name, uid: session.output.uid))
         let timer = DispatchSource.makeTimerSource(queue: work)
         timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(30))
         var checksDirectRoutes = false
@@ -1585,7 +1603,8 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
         if recovered {
             observeSoundVolume(sound, renew: restarted)
-            onSoundState?(.running(output: sound.output.name, uid: sound.output.uid, readback: sound.readback))
+            recordSoundReadback(sound)
+            onSoundState?(.running(output: sound.output.name, uid: sound.output.uid))
         }
     }
 

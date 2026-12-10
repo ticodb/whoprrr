@@ -430,7 +430,7 @@ final class AudioModel: ObservableObject {
 
     var playbackOutputName: String {
         switch soundState {
-        case .running(let name, _, _), .reconnecting(let name, _): return name
+        case .running(let name, _), .reconnecting(let name, _): return name
         default: return defaultOutputUID.map(name(for:)) ?? "No output selected"
         }
     }
@@ -465,6 +465,11 @@ final class AudioModel: ObservableObject {
         case .driverMissing: return "Driver not loaded"
         case .off: return "Microphone idle"
         }
+    }
+
+    var soundUsesBackup: Bool {
+        if case .running = soundState { return eqEngine.soundRendererReadback == .driverInput }
+        return false
     }
 
     private var otherWhoprrrIsRunning: Bool { SoundOutput.otherCopyIsRunning }
@@ -635,7 +640,7 @@ final class AudioModel: ObservableObject {
     }
 
     var eqDeviceUID: String? {
-        if case .running(_, let uid, _) = soundState { return uid }
+        if case .running(_, let uid) = soundState { return uid }
         return settings.eq.targetUID ?? defaultOutputUID
     }
     var eqPerDevice: Bool { eqDeviceUID.map { settings.eq.profiles[$0] != nil } ?? false }
