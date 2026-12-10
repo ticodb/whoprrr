@@ -43,9 +43,10 @@ public enum SoundOutput {
                         protecting: (AudioDeviceInfo) -> Bool = { _ in true }) {
         guard currentUID() == uid else { return }
         let outputs = HAL.allDevices().filter(physical)
-        let candidates = outputs.filter { $0.uid == previousUID }
-            + outputs.filter { $0.uid != previousUID && $0.transport == .builtIn }
-            + outputs.filter { $0.uid != previousUID && $0.transport != .builtIn }
+        let preferred = previousUID.isEmpty ? SoundRecovery.previousOutputUID() : previousUID
+        let candidates = outputs.filter { $0.uid == preferred }
+            + outputs.filter { $0.uid != preferred && $0.transport == .builtIn }
+            + outputs.filter { $0.uid != preferred && $0.transport != .builtIn }
         for output in candidates {
             guard currentUID() == uid else { return }
             if protecting(output), handBack(to: output, reason: reason) { return }
@@ -278,7 +279,7 @@ struct SoundDriverIOCounters: Equatable {
 /// Owns one explicitly started Sound session. All lifecycle calls run on the EQ control queue.
 final class SoundSession {
     enum Problem: LocalizedError {
-        case missingDriver, missingOutput, handsFreeOutput, gainTable(OSStatus), volumeControl, watchdog, loginGuard,
+        case missingDriver, missingOutput, defaultOutputUnavailable, handsFreeOutput, gainTable(OSStatus), volumeControl, watchdog, loginGuard,
              changedOutput, switchFailed, stoppedRendering, rateChange, callLane, protection(Error), processesUnavailable
 
         var errorDescription: String? {
@@ -286,6 +287,7 @@ final class SoundSession {
             case .missingDriver: "Whoprrr Sound isn’t available. Install the driver and try again."
             case .handsFreeOutput: "Your Bluetooth device is in call mode. Audio plays directly until stereo returns."
             case .missingOutput: "Choose a physical stereo output before starting Whoprrr Sound."
+            case .defaultOutputUnavailable: "macOS hasn’t made the playback output available yet."
             case .gainTable(let status): "Could not set the app levels in Whoprrr Sound (OSStatus \(status))."
             case .volumeControl: "Could not connect Whoprrr Sound to this output’s macOS volume controls."
             case .watchdog: "Playback recovery is unavailable. Whoprrr Sound can’t run safely."
@@ -330,11 +332,24 @@ final class SoundSession {
     private var lastRendererRestart: DispatchTime?
     private static let gainSelector: AudioObjectPropertySelector = 0x7773676e // 'wsgn'
 
+    static func previousOutput(current: AudioDeviceInfo, target: AudioDeviceInfo?,
+                               canAdoptSound: Bool) throws -> AudioDeviceInfo {
+        if SoundOutput.physical(current) { return current }
+        // The default can still be Sound after a restart or an interrupted
+        // session. Its physical renderer target is also the hand-back output.
+        if current.uid == SoundOutput.uid, canAdoptSound, let target, SoundOutput.physical(target) {
+            return target
+        }
+        throw Problem.missingOutput
+    }
+
     init(settings: OutputEQSettings, mix: MixSettings, apps: [MixApp] = [], rack: PluginRack,
          watchdog: URL?, preferredReadback: SoundReadback? = nil, target: AudioDeviceInfo? = nil,
          callPIDs: [pid_t] = [], processes: MixProcessSnapshot? = nil, primed: Bool = false) throws {
+        guard let current = SoundOutput.current() else { throw Problem.defaultOutputUnavailable }
+        let adopting = current.uid == SoundOutput.uid && preferredReadback != nil && !SoundOutput.otherCopyIsRunning
+        let previous = try Self.previousOutput(current: current, target: target, canAdoptSound: adopting)
         guard let sound = HAL.device(uid: SoundOutput.uid) else { throw Problem.missingDriver }
-        guard let previous = SoundOutput.current(), SoundOutput.physical(previous) else { throw Problem.missingOutput }
         let selected = settings.targetUID ?? previous.uid
         guard let output = target ?? HAL.device(uid: selected), SoundOutput.physical(output) else { throw Problem.missingOutput }
         self.sound = sound
@@ -385,7 +400,7 @@ final class SoundSession {
             try trackRecoveryRenderer()
             try recovery.start()
             try checkHeartbeat()
-            try takeDefault(expected: previous.uid)
+            try takeDefault(expected: current.uid, restoredUID: adopting ? previous.uid : nil)
             MixerTrace.logger.notice("Sound started output=\(output.name, privacy: .private) hardware_input_channels=\(output.inputChannels)")
         } catch {
             stop()
@@ -421,15 +436,23 @@ final class SoundSession {
         throw Problem.rateChange
     }
 
-    private func takeDefault(expected: String, device: AudioDeviceInfo? = nil) throws {
-        guard SoundOutput.currentUID() == expected else { throw Problem.changedOutput }
+    private func takeDefault(expected: String, device: AudioDeviceInfo? = nil, restoredUID: String? = nil) throws {
+        guard let before = SoundOutput.currentUID() else { throw Problem.defaultOutputUnavailable }
+        guard before == expected || before == restoredUID else {
+            throw Problem.changedOutput
+        }
+        if before == SoundOutput.uid {
+            switchedOutput = true
+            MixerTrace.logger.notice("sound route takeover output=\(self.output.name, privacy: .public) inherited_default=true")
+            return
+        }
         guard HAL.set(HAL.system, SoundOutput.defaultOutput, (device ?? sound).objectID) == noErr else { throw Problem.switchFailed }
         switchedOutput = true
         let deadline = DispatchTime.now() + .milliseconds(350)
         while true {
             let current = SoundOutput.currentUID()
             if current == SoundOutput.uid { break }
-            guard current == expected || current == nil else { throw Problem.changedOutput }
+            guard current == before || current == nil else { throw Problem.changedOutput }
             guard DispatchTime.now() < deadline else { throw Problem.switchFailed }
             Thread.sleep(forTimeInterval: 0.010)
         }

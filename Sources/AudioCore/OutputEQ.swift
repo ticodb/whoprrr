@@ -87,7 +87,10 @@ final class TapChain {
             case .unsupportedOS: "Needs macOS 14.2 or newer"
             case .deviceUnavailable, .tap(kAudioHardwareBadObjectError):
                 "The output became unavailable while Whoprrr was opening it."
-            case .tap(let s): "Could not tap system audio (OSStatus \(s)). Allow System Audio Recording for Whoprrr in System Settings."
+            case .tap(noErr): "Core Audio did not make the system audio tap available in time."
+            case .tap(kAudioDevicePermissionsError):
+                "Allow System Audio Recording for Whoprrr in System Settings."
+            case .tap(let s): "Could not open the system audio tap (OSStatus \(s))."
             case .aggregate(let s): "Could not create the routing device (OSStatus \(s))"
             case .start(let s): "Could not start audio (OSStatus \(s))"
             case .outputFormat: "Could not capture this output without rerouting other devices"
@@ -1257,6 +1260,18 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeSoundRestart(true)
         let currentID = HAL.defaultDevice(SoundOutput.defaultOutput)
         let current = currentID.flatMap { HAL.string($0, kAudioDevicePropertyDeviceUID) }
+        if sound == nil {
+            // Neither a Sound takeover nor a standard capture can safely start
+            // until Core Audio can identify the default.
+            guard current != nil else {
+                if let attempt = soundRetry.attempt(at: .now()) {
+                    logSoundRetryAttempt(attempt)
+                    recordSoundFailure(SoundSession.Problem.defaultOutputUnavailable, target: nil)
+                }
+                return true
+            }
+            if soundRetry.waitingForDefault { resetSoundRetry() }
+        }
         if let current, current != SoundOutput.uid {
             let transport = currentID.flatMap { HAL.get($0, kAudioDevicePropertyTransportType, UInt32(0)) }.map(AudioTransport.init)
             if current.hasPrefix("gg.tico.whopper.") || current == WhopperMic.uid || transport == .virtual || transport == .aggregate {
@@ -1266,7 +1281,8 @@ public final class OutputEQEngine: @unchecked Sendable {
             }
         }
         let selected = current.flatMap {
-            soundSelection.select(picker: settings.targetUID, current: $0, renderer: sound?.output.uid)
+            let renderer = sound?.output.uid ?? ($0 == SoundOutput.uid ? SoundRecovery.previousOutputUID() : nil)
+            return soundSelection.select(picker: settings.targetUID, current: $0, renderer: renderer)
         } ?? settings.targetUID ?? soundAttempt?.uid
         if let sound, let current, current != SoundOutput.uid, !soundRendererNeedsRestart {
             guard sound.canReclaimDefault else {

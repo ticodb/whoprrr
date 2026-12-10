@@ -13,6 +13,7 @@ struct SoundRouteRetry {
     private var retryNumber = 0
     private var blocked = false
     private var serviceRestarted = false
+    private(set) var waitingForDefault = false
 
     var isPending: Bool { deadline != nil }
 
@@ -28,6 +29,7 @@ struct SoundRouteRetry {
 
     mutating func recordFailure(_ error: Error, at now: DispatchTime) -> Decision {
         deadline = nil
+        if case .defaultOutputUnavailable = error as? SoundSession.Problem { waitingForDefault = true }
         guard Self.isTransient(error, serviceRestarted: serviceRestarted) else {
             blocked = true
             return .blocked
@@ -47,13 +49,14 @@ struct SoundRouteRetry {
             switch problem {
             case .protection(let cause): return isTransient(cause, serviceRestarted: serviceRestarted)
             case .gainTable(let status): return isDeviceUnavailable(status)
-            case .missingOutput, .processesUnavailable: return true
+            case .missingOutput, .defaultOutputUnavailable, .processesUnavailable: return true
             case .missingDriver, .volumeControl, .switchFailed, .stoppedRendering, .rateChange, .callLane:
                 return serviceRestarted
             case .handsFreeOutput, .watchdog, .loginGuard, .changedOutput: return false
             }
         }
         switch error as? TapChain.BuildError {
+        case .tap(noErr): return true
         case .tap(let status), .aggregate(let status), .start(let status):
             return isDeviceUnavailable(status)
         case .deviceUnavailable, .noRender: return true

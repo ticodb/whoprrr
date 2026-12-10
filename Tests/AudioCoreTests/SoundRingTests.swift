@@ -282,6 +282,24 @@ final class SoundRingTests: XCTestCase {
         XCTAssertTrue(replacement.isUsable())
     }
 
+    func testMissingAttachReplyIsReadOnceAndDetached() {
+        var reads = 0
+        var writes: [String] = []
+        let transport = SoundRing.Transport(
+            hasProperty: { true },
+            set: { values in
+                writes.append(values["op"] as! String)
+                return noErr
+            },
+            get: { reads += 1; return nil },
+            map: { _ in XCTFail("Missing reply must not be mapped"); return nil },
+            unmap: { _ in XCTFail("Nothing was mapped") }
+        )
+        XCTAssertThrowsError(try SoundRing(transport: transport))
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(writes, ["attach", "detach"])
+    }
+
     func testOnlyQAUsesReadbackOverrides() {
         for override in ["tap", "driverInput", "old"] {
             XCTAssertEqual(SoundReadback.preferred(isQA: false, override: override), .sharedRing)
