@@ -96,7 +96,7 @@ struct AudioPanel: View {
                         Text("Return to standard playback to change the driver.").font(Brand.caption).foregroundStyle(.secondary)
                     case .off, .failed:
                         HStack {
-                            if m.soundDriver != .ready {
+                            if m.soundDriver != .ready || m.soundDriverUpdateAvailable {
                                 Button(m.soundDriver == .missing ? "Install driver" : "Update driver") {
                                     changeSoundDriver(install: true)
                                 }.buttonStyle(.brandQuiet)
@@ -138,7 +138,7 @@ struct AudioPanel: View {
     }
 
     private func changeSoundDriver(install: Bool) {
-        let action = install ? (m.soundDriver == .needsUpdate ? "Update" : "Install") : "Remove"
+        let action = install ? (m.soundDriver == .missing ? "Install" : "Update") : "Remove"
         Shared.confirm("\(action) the Whoprrr Sound driver?",
                        message: install
                         ? "macOS asks for administrator approval. Playback briefly stops while macOS loads the driver."

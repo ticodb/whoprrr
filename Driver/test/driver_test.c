@@ -131,6 +131,48 @@ static void testNativeControls(AudioObjectID device, AudioObjectID output) {
     CHECK(status == noErr && size == 0, "removes controls when the physical device has none");
 }
 
+static Boolean readSoundIOCounters(AudioObjectID device, SInt64 counters[3]) {
+    CFArrayRef diagnostics = NULL;
+    OSStatus status = get(device, 'wsdg', kAudioObjectPropertyScopeGlobal, 0, NULL, &diagnostics, sizeof diagnostics, NULL);
+    if (status != noErr || !diagnostics) return false;
+    Boolean found = false;
+    for (CFIndex i = 0; i < CFArrayGetCount(diagnostics); i++) {
+        CFArrayRef row = CFArrayGetValueAtIndex(diagnostics, i);
+        SInt64 tag = 0;
+        if (CFArrayGetCount(row) != 4 ||
+            !CFNumberGetValue(CFArrayGetValueAtIndex(row, 0), kCFNumberSInt64Type, &tag) || tag != -1) continue;
+        found = true;
+        for (size_t j = 0; j < 3; j++) {
+            found &= CFNumberGetValue(CFArrayGetValueAtIndex(row, (CFIndex)j + 1), kCFNumberSInt64Type, &counters[j]);
+        }
+        break;
+    }
+    CFRelease(diagnostics);
+    return found;
+}
+
+static void testSoundReadbackCounters(AudioObjectID device, AudioObjectID input, AudioObjectID output) {
+    SInt64 before[3] = {0}, after[3] = {0};
+    CHECK(readSoundIOCounters(device, before), "Sound publishes IO counters alongside client timing rows");
+    AudioServerPlugInIOCycleInfo cycle = {0};
+    cycle.mOutputTime.mSampleTime = 200000 + 16384;
+    Float32 written[] = {0.4f, -0.4f, 0, 0};
+    Float32 capture[4] = {0};
+    I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 2, &cycle, written, NULL);
+    cycle.mInputTime.mSampleTime = 200000;
+    I->DoIOOperation(drv, device, input, 1, kAudioServerPlugInIOOperationReadInput, 1, &cycle, capture, NULL);
+    CHECK(capture[0] == 0 && capture[1] == 0, "an overwritten readback frame is silent");
+    cycle.mInputTime.mSampleTime = cycle.mOutputTime.mSampleTime;
+    I->DoIOOperation(drv, device, input, 1, kAudioServerPlugInIOOperationReadInput, 2, &cycle, capture, NULL);
+    CHECK(memcmp(written, capture, sizeof(written)) == 0, "reading stale data never consumes the newer frame");
+    cycle.mInputTime.mSampleTime += 2;
+    I->DoIOOperation(drv, device, input, 1, kAudioServerPlugInIOOperationReadInput, 1, &cycle, capture, NULL);
+    CHECK(capture[0] == 0 && capture[1] == 0, "a read ahead of the writer is silent");
+    CHECK(readSoundIOCounters(device, after) && after[0] - before[0] == 1 && after[1] - before[1] == 1,
+          "underflow and overflow each count one missing frame and ignore valid silent samples");
+    CHECK(after[2] == before[2], "render and readback do not enter the lifecycle lock");
+}
+
 static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID callInput, AudioObjectID output) {
     AudioServerPlugInCustomPropertyInfo custom[6];
     OSStatus status = get(device, kAudioObjectPropertyCustomPropertyInfoList, kAudioObjectPropertyScopeGlobal,
@@ -176,7 +218,7 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID c
     I->DoIOOperation(drv, device, output, other.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
     CFArrayRef diagnostics = NULL;
     status = get(device, 'wsdg', kAudioObjectPropertyScopeGlobal, 0, NULL, &diagnostics, sizeof diagnostics, NULL);
-    CHECK(status == noErr && diagnostics && CFArrayGetCount(diagnostics) == 2, "diagnostics report both registered clients");
+    CHECK(status == noErr && diagnostics && CFArrayGetCount(diagnostics) == 3, "diagnostics report both registered clients and the IO counter row");
     if (diagnostics) {
         CFArrayRef row = CFArrayGetValueAtIndex(diagnostics, 0);
         SInt64 registered = 0, firstOutput = 0, resolved = 0;
@@ -210,6 +252,19 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID c
     for (size_t i = 0; i < 1024; i++) audible[i] = 1;
     I->DoIOOperation(drv, device, output, cli.mClientID, kAudioServerPlugInIOOperationProcessOutput, 512, &cycle, audible, NULL);
     CHECK(audible[0] > 0 && audible[0] < 0.01 && audible[1022] == 1, "the bundleless client ramps up to unity after classification");
+    setGainForKey(device, CFSTR(":pid:345"), 0.25);
+    audible[0] = audible[1] = 1;
+    I->DoIOOperation(drv, device, output, cli.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, audible, NULL);
+    CHECK(audible[0] == 0.25f && audible[1] == 0.25f, "a running client's lower ceiling is enforced on the first sample");
+    setGainForKey(device, CFSTR(":pid:345"), 0.75);
+    audible[0] = audible[1] = 1;
+    I->DoIOOperation(drv, device, output, cli.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, audible, NULL);
+    Float32 rising = audible[0];
+    setGainForKey(device, CFSTR(":pid:345"), 0.85);
+    audible[0] = audible[1] = 1;
+    I->DoIOOperation(drv, device, output, cli.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, audible, NULL);
+    CHECK(rising > 0.25f && rising < 0.26f && audible[0] > rising && audible[0] - rising < 0.01f,
+          "successive increases continue the ramp from the previous sample");
     I->RemoveDeviceClient(drv, device, &cli);
 
     CHECK(setGainForKey(device, CFSTR(":pid:200:com.apple.WebKit.GPU"), 0.25) == noErr,
@@ -482,7 +537,10 @@ int main(int argc, char** argv) {
     I->DoIOOperation(drv, dev, in[0], 1, kAudioServerPlugInIOOperationReadInput, N, &info, inBuf, NULL);
     CHECK(memcmp(outBuf, inBuf, sizeof outBuf) == 0, "loopback survives the ring wrap-around");
 
-    if (sound) testSound(dev, in[0], in[1], out[0]);
+    if (sound) {
+        testSound(dev, in[0], in[1], out[0]);
+        testSoundReadbackCounters(dev, in[0], out[0]);
+    }
     if (bench) benchmarkLoopback(dev, in[0], out[0], sound);
 
     // Sample rate change.

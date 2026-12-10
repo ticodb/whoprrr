@@ -166,6 +166,7 @@ private struct AudioUnitControls: View {
     @EnvironmentObject private var model: AudioModel
     @State private var controls: PluginControls?
     @State private var edits: [UInt64: Float] = [:]
+    @State private var edited = false
     let slot: PluginSlot
     let target: PluginTarget
 
@@ -183,6 +184,7 @@ private struct AudioUnitControls: View {
                 if !controls.presets.isEmpty {
                     Picker("Factory preset", selection: Binding(get: { controls.selectedFactoryPreset }, set: { number in
                         guard let number else { return }
+                        edited = true
                         model.setPluginPreset(number, slot: slot.id, in: target)
                     })) {
                         Text("Custom").tag(nil as Int?).disabled(true)
@@ -217,7 +219,9 @@ private struct AudioUnitControls: View {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
-        .onDisappear { model.syncPluginStates() }
+        .onDisappear {
+            if edited { model.syncPluginStates() }
+        }
     }
 
     @ViewBuilder private func parameterRow(_ p: PluginParameter) -> some View {
@@ -257,6 +261,7 @@ private struct AudioUnitControls: View {
     }
 
     private func set(_ parameter: PluginParameter, _ value: Float) {
+        edited = true
         model.setPluginParameter(parameter.id, value: value, slot: slot.id, in: target)
     }
 }

@@ -62,6 +62,9 @@ final class TapChain {
     private var aggregateID: AudioObjectID { routing.aggregateID }
     var bufferFrameSize: UInt32? { HAL.get(aggregateID, kAudioDevicePropertyBufferFrameSize, UInt32(0)) }
     private var procID: AudioDeviceIOProcID?
+    private var listensForOverload = false
+    private var nominalCallbackNS: UInt64 = 0
+    private var nanosecondsPerFrame: Double { 1_000_000_000 / sampleRate }
     let processor: EQProcessor
     let dynamics: StereoDynamics
     let rack: PluginRack
@@ -128,6 +131,8 @@ final class TapChain {
         whoprrr_mixer_set_output_meter(mixer, measuresOutputPeak)
         if limitsSharedAudio { whoprrr_mixer_set_shared_ceiling(mixer, mix.unidentifiedGainCeiling) }
         scratchL = .allocate(capacity: capacity); scratchR = .allocate(capacity: capacity)
+        scratchL.initialize(repeating: 0, count: capacity)
+        scratchR.initialize(repeating: 0, count: capacity)
     }
 
     func start(canOpen: () -> Bool = { true }) throws {
@@ -141,12 +146,20 @@ final class TapChain {
         try HAL.disableHardwareInputs(on: aggID, procID: pidProc, count: routing.hardwareInputStreams,
                                       extra: routing.disabledExtraInputs)
         guard canOpen() else { throw BuildError.outputFormat }
+        nominalCallbackNS = UInt64(Double(bufferFrameSize ?? 0) * nanosecondsPerFrame)
+        let overloadStatus = whoprrr_mixer_listen_for_overload(mixer, aggID)
+        listensForOverload = overloadStatus == noErr
+        if !listensForOverload {
+            MixerTrace.logger.error("audio processor overload listener failed aggregate=\(aggID) status=\(overloadStatus)")
+        }
         st = AudioDeviceStart(aggID, pidProc)
         guard st == noErr else { throw BuildError.start(st) }
     }
 
     /// Real-time callback: tap stream in, EQ, device stream out.
     private func io(_ inData: UnsafePointer<AudioBufferList>, _ outData: UnsafeMutablePointer<AudioBufferList>) {
+        let started = usesSound ? whoprrr_mixer_uptime_ns() : 0
+        let diagnosticsActive = usesSound && didRender
         let outs = UnsafeMutableAudioBufferListPointer(outData)
         let frames = Int(whoprrr_mixer_sum(mixer, inData, scratchL, scratchR, UInt32(capacity)))
         let primed = isPrimed
@@ -160,10 +173,11 @@ final class TapChain {
         // The unmuted tap still needs to prove System Audio Recording permission.
         let hasInput = (!muted || measuresOutputPeak) && whoprrr_mixer_measure(mixer, scratchL, scratchR, UInt32(frames))
 
+        var effectRenderFailures: UInt32 = 0
         if renders, !primed, frames > 0 {
             if !bypassesEffects {
                 processor.process(left: scratchL, right: scratchR, frames: frames)
-                rack.process(left: scratchL, right: scratchR, frames: frames)
+                effectRenderFailures = rack.render(left: scratchL, right: scratchR, frames: frames)
                 dynamics.process(left: scratchL, right: scratchR, frames: frames)
             }
             whoprrr_mixer_finish(mixer, scratchL, scratchR, UInt32(frames))
@@ -190,6 +204,7 @@ final class TapChain {
         // Before permission is verified, observe the tap while macOS plays the original.
         let audible = renders && !primed && muted && !suspended && !layoutFailed
         var outputChannels = 0
+        var outputFrames = 0
         for (bi, b) in outs.enumerated() {
             guard let d = b.mData else { continue }
             let p = d.assumingMemoryBound(to: Float.self), ch = Int(b.mNumberChannels)
@@ -199,16 +214,24 @@ final class TapChain {
             let m = audible ? min(n, frames) : 0
             if ch >= 2, bi == 0 {
                 outputChannels = 3
+                outputFrames = n
                 for i in 0..<m { p[i * ch] = scratchL[i]; p[i * ch + 1] = scratchR[i] }
             } else if ch == 1, bi < 2 {
+                outputFrames = outputChannels == 0 ? n : min(outputFrames, n)
                 outputChannels |= 1 << bi
                 if m > 0 { p.update(from: bi == 0 ? scratchL : scratchR, count: m) }
             }
         }
+        if diagnosticsActive && !primed && !suspended {
+            let available = whoprrr_mixer_input_frames(mixer, inData)
+            let expectedNS = outputFrames > 0 ? UInt64(Double(outputFrames) * nanosecondsPerFrame) : nominalCallbackNS
+            whoprrr_mixer_record_callback(mixer, started, whoprrr_mixer_uptime_ns(), expectedNS,
+                                          available, UInt32(outputFrames), effectRenderFailures)
+        }
         if (!didRender || usesSound), outputChannels == 3, !layoutFailed, !suspended,
            !usesSound || didRender || frames > 0 {
             didRender = true
-            whoprrr_mixer_note_render(mixer, DispatchTime.now().uptimeNanoseconds)
+            whoprrr_mixer_note_render(mixer, whoprrr_mixer_uptime_ns())
         }
     }
 
@@ -236,12 +259,34 @@ final class TapChain {
     func fadeOut() { whoprrr_mixer_fade_out(mixer) }
     var fadedOut: Bool { whoprrr_mixer_is_faded_out(mixer) }
 
+    func logOverloads() {
+        let overloads = whoprrr_mixer_take_overloads(mixer)
+        guard overloads.count > 0 else { return }
+        let route = usesSound ? "sound" : "standard"
+        MixerTrace.logger.error("audio processor overload route=\(route, privacy: .public) aggregate=\(self.aggregateID) count=\(overloads.count) last_uptime_ns=\(overloads.lastUptimeNS)")
+    }
+
+    func logRenderDiagnostics() {
+        guard usesSound else { return }
+        let report = whoprrr_mixer_take_render_diagnostics(mixer)
+        guard report.underflowFrames > 0 || report.overflowFrames > 0 || report.zeroFilledFrames > 0
+                || report.lateCallbacks > 0 || report.overBudgetCallbacks > 0 || report.effectRenderFailures > 0
+        else { return }
+        MixerTrace.logger.notice("sound route glitch aggregate=\(self.aggregateID) renderer_underflow_frames=\(report.underflowFrames) renderer_overflow_frames=\(report.overflowFrames) zero_filled_frames=\(report.zeroFilledFrames) late_callbacks=\(report.lateCallbacks) over_budget_callbacks=\(report.overBudgetCallbacks) max_callback_ns=\(report.maxCallbackNS) effect_render_failures=\(report.effectRenderFailures)")
+    }
+
     func stop(reason: String, currentTrace: MixerTrace? = nil, currentGap: UInt64? = nil) {
         if let p = procID {
             AudioDeviceStop(aggregateID, p)
             AudioDeviceDestroyIOProcID(aggregateID, p)
             procID = nil
         }
+        if listensForOverload {
+            whoprrr_mixer_remove_overload_listener(mixer, aggregateID)
+            listensForOverload = false
+        }
+        logOverloads()
+        logRenderDiagnostics()
         routing.close(reason: reason, trace: currentTrace ?? trace, gapStart: currentGap)
     }
 
@@ -1447,6 +1492,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             do {
                 let (settings, mix, _) = self.configuration()
                 if self.soundServiceRestarted { self.scheduleReconcile(after: .nanoseconds(0), urgent: true); return }
+                sound.pollDiagnostics()
                 try sound.update(settings, mix: mix, apps: self.liveApps, processes: self.processChanges.observed)
                 if sound.isMainRoute {
                     try sound.checkHeartbeat()
@@ -1518,6 +1564,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         var saidIdle = false
         t.setEventHandler { [weak self] in
             guard let self, let c = self.chain else { return }
+            c.logOverloads()
             if c.layoutFailed { self.reconcile(); return }
             if self.sound == nil, self.soundPhysical.hasHolds, c.muted, !c.isPrimed,
                c.renderedAt != 0, !c.suspended, c.failedApps.isEmpty {

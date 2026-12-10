@@ -1,4 +1,6 @@
 #include "MixerDSP.h"
+#include <CoreAudio/AudioHardware.h>
+#include <time.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -57,6 +59,10 @@ struct WhoprrrMixer {
     WhoprrrReadbackLevels readbackWindow;
     uint32_t readbackFrames;
     atomic_ullong firstRender;
+    uint64_t previousCallbackStart, previousExpectedNS; // IOProc only
+    atomic_ullong underflowFrames, overflowFrames, zeroFilledFrames;
+    atomic_ullong lateCallbacks, overBudgetCallbacks, maxCallbackNS, effectRenderFailures;
+    atomic_ullong overloads, lastOverloadNS;
     WhoprrrGainRamp master;
     WhoprrrGainRamp sharedCeiling;
     MixerChannel channels[];
@@ -81,6 +87,15 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->readbackEvidence, 0);
     atomic_init(&mixer->readbackLevels, UINT64_MAX);
     atomic_init(&mixer->firstRender, 0);
+    atomic_init(&mixer->underflowFrames, 0);
+    atomic_init(&mixer->overflowFrames, 0);
+    atomic_init(&mixer->zeroFilledFrames, 0);
+    atomic_init(&mixer->lateCallbacks, 0);
+    atomic_init(&mixer->overBudgetCallbacks, 0);
+    atomic_init(&mixer->maxCallbackNS, 0);
+    atomic_init(&mixer->effectRenderFailures, 0);
+    atomic_init(&mixer->overloads, 0);
+    atomic_init(&mixer->lastOverloadNS, 0);
     float start = fadeIn ? 0 : 1;
     mixer->master = (WhoprrrGainRamp){.gain = start, .target = start};
     mixer->sharedCeiling = (WhoprrrGainRamp){.gain = 1, .target = 1};
@@ -230,6 +245,95 @@ static uint32_t buffer_frames(const AudioBuffer *left, const AudioBuffer *right,
     uint32_t bytes = left->mDataByteSize < right->mDataByteSize ? left->mDataByteSize : right->mDataByteSize;
     uint32_t frames = bytes / (stride * sizeof(float));
     return frames < capacity ? frames : capacity;
+}
+
+uint64_t whoprrr_mixer_uptime_ns(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+}
+
+uint32_t whoprrr_mixer_input_frames(const WhoprrrMixer *mixer, const AudioBufferList *input) {
+    if (!mixer->count || input->mNumberBuffers != mixer->inputBuffers) return 0;
+    WhoprrrTapStream stream = mixer->channels[0].stream;
+    const AudioBuffer *left = &input->mBuffers[stream.firstBuffer];
+    const AudioBuffer *right = stream.planar ? left + 1 : left;
+    uint32_t stride = stream.planar ? 1 : 2;
+    if (left->mNumberChannels != stride || right->mNumberChannels != stride || !left->mData || !right->mData) return 0;
+    return buffer_frames(left, right, stride, UINT32_MAX);
+}
+
+void whoprrr_mixer_record_callback(WhoprrrMixer *mixer, uint64_t started, uint64_t finished,
+                                  uint64_t expectedNS, uint32_t inputFrames, uint32_t outputFrames,
+                                  uint32_t effectRenderFailures) {
+    uint64_t previous = mixer->previousCallbackStart;
+    uint64_t period = mixer->previousExpectedNS;
+    mixer->previousCallbackStart = started;
+    mixer->previousExpectedNS = expectedNS;
+    // Allow normal wakeup jitter while catching a missing callback period.
+    uint64_t tolerance = period / 2 > 1000000 ? period / 2 : 1000000;
+    if (previous && period && started - previous > period + tolerance) {
+        atomic_fetch_add_explicit(&mixer->lateCallbacks, 1, memory_order_relaxed);
+    }
+    uint64_t elapsed = finished - started;
+    if (expectedNS && elapsed > expectedNS) {
+        atomic_fetch_add_explicit(&mixer->overBudgetCallbacks, 1, memory_order_relaxed);
+    }
+    unsigned long long peak = atomic_load_explicit(&mixer->maxCallbackNS, memory_order_relaxed);
+    while (elapsed > peak &&
+           !atomic_compare_exchange_strong_explicit(&mixer->maxCallbackNS, &peak, elapsed,
+                                                     memory_order_relaxed, memory_order_relaxed)) {}
+    if (inputFrames < outputFrames) {
+        // HAL delivers PCM buffers here. Missing buffer frames can be measured, but
+        // zeros already written by the driver are indistinguishable from real silence.
+        uint32_t missing = outputFrames - inputFrames;
+        atomic_fetch_add_explicit(&mixer->underflowFrames, missing, memory_order_relaxed);
+        atomic_fetch_add_explicit(&mixer->zeroFilledFrames, missing, memory_order_relaxed);
+    } else if (inputFrames > outputFrames && outputFrames) {
+        atomic_fetch_add_explicit(&mixer->overflowFrames, inputFrames - outputFrames, memory_order_relaxed);
+    }
+    if (effectRenderFailures) {
+        atomic_fetch_add_explicit(&mixer->effectRenderFailures, effectRenderFailures, memory_order_relaxed);
+    }
+}
+
+WhoprrrRenderDiagnostics whoprrr_mixer_take_render_diagnostics(WhoprrrMixer *mixer) {
+    return (WhoprrrRenderDiagnostics){
+        .underflowFrames = atomic_exchange_explicit(&mixer->underflowFrames, 0, memory_order_relaxed),
+        .overflowFrames = atomic_exchange_explicit(&mixer->overflowFrames, 0, memory_order_relaxed),
+        .zeroFilledFrames = atomic_exchange_explicit(&mixer->zeroFilledFrames, 0, memory_order_relaxed),
+        .lateCallbacks = atomic_exchange_explicit(&mixer->lateCallbacks, 0, memory_order_relaxed),
+        .overBudgetCallbacks = atomic_exchange_explicit(&mixer->overBudgetCallbacks, 0, memory_order_relaxed),
+        .maxCallbackNS = atomic_exchange_explicit(&mixer->maxCallbackNS, 0, memory_order_relaxed),
+        .effectRenderFailures = atomic_exchange_explicit(&mixer->effectRenderFailures, 0, memory_order_relaxed),
+    };
+}
+
+static const AudioObjectPropertyAddress overloadAddress = {
+    kAudioDeviceProcessorOverload, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain,
+};
+
+static OSStatus note_overload(AudioObjectID device, UInt32 count, const AudioObjectPropertyAddress *addresses,
+                              void *context) {
+    (void)device;
+    WhoprrrMixer *mixer = context;
+    for (UInt32 i = 0; i < count; i++) {
+        if (addresses[i].mSelector != kAudioDeviceProcessorOverload) continue;
+        atomic_store_explicit(&mixer->lastOverloadNS, whoprrr_mixer_uptime_ns(), memory_order_relaxed);
+        atomic_fetch_add_explicit(&mixer->overloads, 1, memory_order_release);
+    }
+    return noErr;
+}
+
+int32_t whoprrr_mixer_listen_for_overload(WhoprrrMixer *mixer, uint32_t device) {
+    return AudioObjectAddPropertyListener(device, &overloadAddress, note_overload, mixer);
+}
+
+void whoprrr_mixer_remove_overload_listener(WhoprrrMixer *mixer, uint32_t device) {
+    AudioObjectRemovePropertyListener(device, &overloadAddress, note_overload, mixer);
+}
+
+WhoprrrOverloadDiagnostics whoprrr_mixer_take_overloads(WhoprrrMixer *mixer) {
+    uint64_t count = atomic_exchange_explicit(&mixer->overloads, 0, memory_order_acquire);
+    return (WhoprrrOverloadDiagnostics){ count, atomic_load_explicit(&mixer->lastOverloadNS, memory_order_relaxed) };
 }
 
 static void skip_frames(WhoprrrGainRamp *ramp, uint32_t frames) {
