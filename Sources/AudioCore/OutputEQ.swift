@@ -840,6 +840,10 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
         pendingReconcile?.cancel(); pendingReconcile = nil
         observeRate(on: nil)
+        if protectingHandBack {
+            _ = updateTransitionHold(mix: mix, arm: true)
+            protectingHandBack = !mix.apps.isEmpty
+        }
         if !watchesBluetoothMic && !protectingHandBack { stopObservingProcesses() }
         onCallBypass?([])
         handsFreeDevice = nil
@@ -907,8 +911,13 @@ public final class OutputEQEngine: @unchecked Sendable {
             return
         }
         observeProcessesIfNeeded()
-        if sound != nil {
-            _ = protectExternalSoundChange(current: SoundOutput.currentUID(), mix: mix)
+        if let sound {
+            let current = SoundOutput.currentUID()
+            _ = protectExternalSoundChange(current: current, mix: mix)
+            if current == SoundOutput.uid, !sound.rendererHealthy, !protectingHandBack {
+                protectingHandBack = !mix.apps.isEmpty
+                _ = updateTransitionHold(mix: mix, arm: true)
+            }
         }
         recoverUnownedSound(preferredUID: s.targetUID)
         if bluetoothDirectChanged {
@@ -1654,6 +1663,11 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func refreshSoundRenderer(_ sound: SoundSession, checkDevices: Bool = false) throws {
         let restarted = soundRendererNeedsRestart
+        if !sound.rendererHealthy, SoundOutput.currentUID() == SoundOutput.uid, !protectingHandBack {
+            let mix = configuration().mix
+            protectingHandBack = !mix.apps.isEmpty
+            _ = updateTransitionHold(mix: mix, arm: true)
+        }
         let recovered = try sound.ensureHealthy(checkDevices: checkDevices, serviceRestarted: restarted,
                                                 mix: configuration().mix, apps: liveApps, processes: processChanges.observed) {
             onSoundState?(.reconnecting(output: sound.output.name, uid: sound.output.uid))

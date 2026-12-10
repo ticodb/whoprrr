@@ -32,6 +32,12 @@ final class SoundHandBackTests: XCTestCase {
 
     func testDeadRendererTriesTheHoldBeforeFallingBackWithoutIt() {
         let handBack = SoundHandBack(device: device(.airplay), reason: "renderer unavailable", now: start)
+        var armed = false
+        XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: false) {
+            armed = true
+            return .transition
+        }, .prime)
+        XCTAssertTrue(armed)
         XCTAssertEqual(handBack.action(now: start, standardReady: true, rendererHealthy: false) { .pending },
                        .waitForHold)
         XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: false, rendererHealthy: false) { .pending },

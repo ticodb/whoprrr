@@ -31,8 +31,12 @@ struct SoundHandBack {
 
     func action(now: DispatchTime, standardReady: Bool, rendererHealthy: Bool,
                 arm: () -> Hold) -> Action {
-        if needsPriming, !standardReady, rendererHealthy || now < deadline { return .prime }
+        let needsMixer = needsPriming && !standardReady
+        if needsMixer && rendererHealthy { return .prime }
+        // After a stall the recovery agent can move the default as soon as the
+        // renderer lease expires. Arm while the standard mixer is still priming.
         let hold = arm()
+        if needsMixer && now < deadline { return .prime }
         if hold != .pending { return .switchOutput(hold: hold) }
         if rendererHealthy || now < deadline { return .waitForHold }
         return .switchOutput(hold: .failed)
