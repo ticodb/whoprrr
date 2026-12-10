@@ -150,7 +150,9 @@ final class AudioModel: ObservableObject {
 
     func startDevices() {
         guard cancelObserve == nil else { return }
-        eqEngine.recoverSoundAtStartup()
+        let expectingMainSound = audioActive && !eqPausedForPermission && settings.eq.permissionVerified
+            && soundReadback(for: settings.eq) != nil
+        eqEngine.recoverSoundAtStartup(expectingMainSound: expectingMainSound)
         refreshDevices()
         cancelObserve = system.observe { [weak self] in Task { @MainActor in self?.refreshDevices() } }
     }

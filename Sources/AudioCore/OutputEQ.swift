@@ -595,10 +595,13 @@ public final class OutputEQEngine: @unchecked Sendable {
         return soundMainReadback
     }
 
-    /// Also called at app startup when the audio feature is off.
-    public func recoverSoundAtStartup() {
+    /// Leave an inherited Sound default in place when startup will open its renderer.
+    public func recoverSoundAtStartup(expectingMainSound: Bool = false) {
+        guard !expectingMainSound else { return }
         work.async { [weak self] in
             guard let self else { return }
+            let settings = self.configuration().settings
+            guard !settings.enabled || !settings.permissionVerified || self.requestedMainSound() == nil else { return }
             self.recoverUnownedSound(preferredUID: nil)
             if self.sound == nil, let current = self.system.defaultOutputUID(),
                current != SoundOutput.uid, !SoundOutput.otherCopyIsRunning {
@@ -924,7 +927,6 @@ public final class OutputEQEngine: @unchecked Sendable {
             observeSoundRestart(true)
         }
         observeProcessesIfNeeded()
-        recoverUnownedSound(preferredUID: s.targetUID)
         if bluetoothDirectChanged {
             bluetoothDirectChanged = false
             soundPhysical.pauseBluetoothRoutes()
@@ -949,6 +951,8 @@ public final class OutputEQEngine: @unchecked Sendable {
                 resetMainSound()
             }
         }
+        // Recover a stale default only when reconciliation continues to another route.
+        recoverUnownedSound(preferredUID: s.targetUID)
         if advanceSoundHandBack(settings: s, mix: mix) { return }
         if let watchdog = requestedSound(), sound?.isMainRoute == false {
             onCallBypass?([])
