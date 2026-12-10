@@ -161,8 +161,13 @@ fi
 cp -R "${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperMic.driver" "$APP/Contents/Resources/"
 
 if [[ "$SOUND" == true ]]; then
-  ./Driver/build-driver.sh sound >/dev/null
-  cp -R "${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperSound.driver" "$APP/Contents/Resources/"
+  SIGN_IDENTITY="$SIGN" ./Driver/build-driver.sh sound >/dev/null
+  SOUND_DRIVER="${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperSound.driver"
+  if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SOUND_DRIVER/Contents/Info.plist")" != gg.tico.whopper.sound ]]; then
+    echo "Refusing to bundle a non-production Sound driver." >&2
+    exit 1
+  fi
+  cp -R "$SOUND_DRIVER" "$APP/Contents/Resources/"
   swift build -c "$CONFIG" --product audioprobe
   mkdir -p "$APP/Contents/Helpers"
   cp "$(dirname "$BIN")/audioprobe" "$APP/Contents/Helpers/WhoprrrSoundGuard"
@@ -190,7 +195,7 @@ SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
 if [[ "$SIGN" == "-" || "$SIGN" == "$LOCAL_IDENTITY" ]]; then SPK_OPTS=(); else SPK_OPTS=(--options runtime --timestamp); fi
 if [[ "$SOUND" == true ]]; then
   codesign --force "${SPK_OPTS[@]}" --sign "$SIGN" "$APP/Contents/Resources/WhopperSound.driver" >/dev/null
-  codesign --force "${SPK_OPTS[@]}" --sign "$SIGN" "$APP/Contents/Helpers/WhoprrrSoundGuard" >/dev/null
+  codesign --force "${SPK_OPTS[@]}" --sign "$SIGN" --identifier "$GUARD_LABEL" "$APP/Contents/Helpers/WhoprrrSoundGuard" >/dev/null
 fi
 for part in "$SPK/XPCServices/Installer.xpc" "$SPK/XPCServices/Downloader.xpc"; do
   codesign --force "${SPK_OPTS[@]}" --preserve-metadata=entitlements --sign "$SIGN" "$part" >/dev/null

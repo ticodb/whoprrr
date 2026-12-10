@@ -6,6 +6,11 @@
 #include <math.h>
 #include <mach/mach_time.h>
 #include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdatomic.h>
+#include <sys/mman.h>
+#include "../../Sources/CMixerDSP/include/SoundRingLayout.h"
 
 static int failures = 0;
 #define CHECK(c, msg) do { if (c) printf("PASS %s\n", msg); else { printf("FAIL %s\n", msg); failures++; } } while (0)
@@ -174,11 +179,12 @@ static void testSoundReadbackCounters(AudioObjectID device, AudioObjectID input,
 }
 
 static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID callInput, AudioObjectID output) {
-    AudioServerPlugInCustomPropertyInfo custom[6];
+    AudioServerPlugInCustomPropertyInfo custom[7];
     OSStatus status = get(device, kAudioObjectPropertyCustomPropertyInfoList, kAudioObjectPropertyScopeGlobal,
                           0, NULL, &custom, sizeof custom, NULL);
     CHECK(status == noErr && custom[0].mSelector == 'wsgn' && custom[1].mSelector == 'wsvc' && custom[2].mSelector == 'wstm' &&
           custom[3].mSelector == 'wscb' && custom[4].mSelector == 'wsrt' && custom[5].mSelector == 'wsdg' &&
+          custom[6].mSelector == 'wsmx' && custom[6].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList &&
           custom[0].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList &&
           custom[1].mPropertyDataType == kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
           "registers gain, volume and timing for HAL property-list transport");
@@ -218,7 +224,7 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID c
     I->DoIOOperation(drv, device, output, other.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, second, NULL);
     CFArrayRef diagnostics = NULL;
     status = get(device, 'wsdg', kAudioObjectPropertyScopeGlobal, 0, NULL, &diagnostics, sizeof diagnostics, NULL);
-    CHECK(status == noErr && diagnostics && CFArrayGetCount(diagnostics) == 3, "diagnostics report both registered clients and the IO counter row");
+    CHECK(status == noErr && diagnostics && CFArrayGetCount(diagnostics) == 4, "diagnostics report both registered clients and both tagged counter rows");
     if (diagnostics) {
         CFArrayRef row = CFArrayGetValueAtIndex(diagnostics, 0);
         SInt64 registered = 0, firstOutput = 0, resolved = 0;
@@ -385,7 +391,153 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID c
     CHECK(first[0] == 0 && first[1] == 0, "input will not replay a buffer after the ring laps");
 }
 
-static void benchmarkLoopback(AudioObjectID device, AudioObjectID input, AudioObjectID output, Boolean sound) {
+static const AudioObjectPropertyAddress exportAddress = { 'wsmx', kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+
+static OSStatus exportRequest(AudioObjectID device, pid_t pid, CFStringRef op, CFStringRef nonce) {
+    const void* keys[] = { CFSTR("op"), CFSTR("nonce") };
+    const void* values[] = { op, nonce };
+    CFDictionaryRef request = CFDictionaryCreate(NULL, keys, values, 2,
+                                                 &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    OSStatus status = I->SetPropertyData(drv, device, pid, &exportAddress, 0, NULL, sizeof(request), &request);
+    CFRelease(request);
+    return status;
+}
+
+static bool exportName(AudioObjectID device, pid_t pid, char* name) {
+    UInt32 size = 0;
+    CFDictionaryRef reply = NULL;
+    if (I->GetPropertyData(drv, device, pid, &exportAddress, 0, NULL, sizeof(reply), &size, &reply) != noErr) {
+        return false;
+    }
+    CFStringRef value = CFDictionaryGetValue(reply, CFSTR("name"));
+    bool valid = value && CFStringGetCString(value, name, WhoprrrSoundRingNameLength + 1, kCFStringEncodingASCII);
+    CFRelease(reply);
+    return valid;
+}
+
+static const WhoprrrSoundRingRegion* mapExport(const char* name) {
+    int fd = shm_open(name, O_RDONLY, 0);
+    if (fd < 0) return NULL;
+    void* region = mmap(NULL, sizeof(WhoprrrSoundRingRegion), PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    return region == MAP_FAILED ? NULL : region;
+}
+
+static bool exportNameGone(const char* name) {
+    int fd = shm_open(name, O_RDONLY, 0);
+    if (fd < 0) return errno == ENOENT;
+    close(fd);
+    return false;
+}
+
+static Float32 exportSample(const _Atomic uint64_t* lane, int64_t time) {
+    uint64_t bits = atomic_load(&lane[time & (WhoprrrSoundRingFrames - 1)]);
+    Float32 samples[2];
+    memcpy(samples, &bits, sizeof(bits));
+    return samples[0];
+}
+
+static void testSoundExport(AudioObjectID device, AudioObjectID output) {
+    CFStringRef nonce = CFSTR("00000000-0000-0000-0000-000000000001");
+    CFStringRef next = CFSTR("00000000-0000-0000-0000-000000000002");
+    pid_t pid = getpid();
+    char name[WhoprrrSoundRingNameLength + 1] = "", nextName[sizeof(name)] = "";
+    Boolean settable = false;
+    CHECK(I->HasProperty(drv, device, pid, &exportAddress) &&
+          I->IsPropertySettable(drv, device, pid, &exportAddress, &settable) == noErr && settable,
+          "exports a settable wsmx property");
+    CHECK(exportRequest(device, 0, CFSTR("attach"), nonce) != noErr, "host pid cannot attach");
+    CHECK(exportRequest(device, getppid(), CFSTR("attach"), nonce) != noErr, "a caller without the allowed identity cannot attach");
+    CHECK(exportRequest(device, pid, CFSTR("attach"), nonce) == noErr, "approved fake-host caller can attach");
+    CHECK(exportRequest(device, pid, CFSTR("ack"), nonce) != noErr, "cannot acknowledge before receiving a name");
+    CHECK(!exportName(device, getppid(), name) && exportName(device, pid, name), "only the attaching process receives the name");
+    CHECK(!exportName(device, pid, nextName), "name is delivered only once");
+    const WhoprrrSoundRingRegion* region = mapExport(name);
+    CHECK(region && region->header.magic == WhoprrrSoundRingMagic &&
+          region->header.regionBytes == sizeof(*region), "the named region has the expected layout");
+    CHECK(exportRequest(device, pid, CFSTR("ack"), next) != noErr, "rejects acknowledgements for the wrong nonce");
+    CHECK(exportRequest(device, pid, CFSTR("ack"), nonce) == noErr && exportNameGone(name), "ack unlinks the name");
+    if (!region) return;
+
+    const WhoprrrSoundRingHeader* h = &region->header;
+    uint64_t epoch = atomic_load(&h->epoch);
+    CHECK(I->StartIO(drv, device, 1) == noErr && atomic_load(&h->epoch) > epoch && atomic_load(&h->ioRunning),
+          "first StartIO starts a fresh export epoch");
+    const Float32 levels[] = { 0.25f, 0 };
+    const void* gainKeys[] = { CFSTR("test.whoprrr.player"), CFSTR("@pending") };
+    const void* gainValues[] = { CFNumberCreate(NULL, kCFNumberFloat32Type, &levels[0]),
+                                 CFNumberCreate(NULL, kCFNumberFloat32Type, &levels[1]) };
+    CFDictionaryRef gains = CFDictionaryCreate(NULL, gainKeys, gainValues, 2,
+                                               &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CHECK(setProperty(device, 'wsgn', sizeof gains, &gains) == noErr, "publishes saved and pending gain before new clients render");
+    CFRelease(gains);
+    CFRelease(gainValues[0]);
+    CFRelease(gainValues[1]);
+    AudioServerPlugInClientInfo player = { .mClientID = 12, .mBundleID = CFSTR("test.whoprrr.player") };
+    AudioServerPlugInClientInfo pending = { .mClientID = 13, .mProcessID = 49719 };
+    I->AddDeviceClient(drv, device, &player);
+    I->AddDeviceClient(drv, device, &pending);
+    AudioServerPlugInIOCycleInfo cycle = {0};
+    cycle.mOutputTime.mSampleTime = 16000;
+    cycle.mOutputTime.mHostTime = 1234;
+    cycle.mCurrentTime.mHostTime = 1200;
+    Float32 mix[] = {1, -1, 1, -1};
+    I->DoIOOperation(drv, device, output, player.mClientID, kAudioServerPlugInIOOperationProcessOutput, 2, &cycle, mix, NULL);
+    I->DoIOOperation(drv, device, output, pending.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, mix + 2, NULL);
+    I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 2, &cycle, mix, NULL);
+    CHECK(exportSample(region->main, 16000) == 0.25f && exportSample(region->main, 16001) == 0 &&
+          atomic_load(&h->validStart) == 16000 && atomic_load(&h->writeEnd) == 16002,
+          "exports first samples of saved and pending clients at their post-gain levels");
+    CHECK(atomic_load(&h->anchorHostTime) == 1234 && atomic_load(&h->anchorSampleTime) == 16000 &&
+          atomic_load(&h->writerHeartbeat) == 1200 && atomic_load(&h->cycleFrames) == 2,
+          "publishes the cycle clock anchor and heartbeat");
+
+    pid_t callPID = 49720;
+    CFNumberRef callNumber = CFNumberCreate(NULL, kCFNumberIntType, &callPID);
+    const void* calls[] = { callNumber };
+    CFArrayRef callList = CFArrayCreate(NULL, calls, 1, &kCFTypeArrayCallBacks);
+    CHECK(setProperty(device, 'wscb', sizeof callList, &callList) == noErr, "publishes call lane membership");
+    CFRelease(callList);
+    CFRelease(callNumber);
+    AudioServerPlugInClientInfo call = { .mClientID = 14, .mProcessID = callPID, .mBundleID = CFSTR("test.whoprrr.player") };
+    I->AddDeviceClient(drv, device, &call);
+    cycle.mOutputTime.mSampleTime = 16004;
+    Float32 callSample[] = {0.5f, -0.5f};
+    I->DoIOOperation(drv, device, output, call.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, callSample, NULL);
+    I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 1, &cycle, callSample, NULL);
+    CHECK(exportSample(region->main, 16004) == 0 && exportSample(region->call, 16004) == 0.125f &&
+          atomic_load(&h->callActive), "call audio is exported separately at the same sample time");
+    CHECK(exportSample(region->main, 16002) == 0 && exportSample(region->call, 16003) == 0 &&
+          atomic_load(&h->gapFrames) == 2, "short holes in both lanes are zero-filled");
+
+    epoch = atomic_load(&h->epoch);
+    cycle.mOutputTime.mSampleTime = 20000;
+    I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 2, &cycle, mix, NULL);
+    CHECK(atomic_load(&h->epoch) > epoch && atomic_load(&h->validStart) == 20000 && atomic_load(&h->writeEnd) == 20002,
+          "a sample-time jump invalidates older audio");
+    epoch = atomic_load(&h->epoch);
+    CHECK(I->StopIO(drv, device, 1) == noErr && !atomic_load(&h->ioRunning), "last StopIO marks the writer idle");
+    CHECK(I->PerformDeviceConfigurationChange(drv, device, 44100, NULL) == noErr && atomic_load(&h->epoch) > epoch &&
+          atomic_load(&h->sampleRate) == 44100 && atomic_load(&h->writeEnd) == 0, "rate change clears exported bounds");
+
+    CHECK(exportRequest(device, pid, CFSTR("attach"), next) == noErr && atomic_load(&h->revoked) &&
+          exportName(device, pid, nextName) && exportNameGone(name), "a new attach revokes the old mapping");
+    const WhoprrrSoundRingRegion* expired = mapExport(nextName);
+    for (unsigned i = 0; expired && i < 60 && !atomic_load(&expired->header.revoked); i++) usleep(50000);
+    CHECK(expired && exportNameGone(nextName) && atomic_load(&expired->header.revoked), "ack timeout unlinks and revokes the pending region");
+    CHECK(exportRequest(device, pid, CFSTR("ack"), next) != noErr, "expired attachment cannot be acknowledged");
+    if (expired) munmap((void*)expired, sizeof(*expired));
+    munmap((void*)region, sizeof(*region));
+
+    I->RemoveDeviceClient(drv, device, &player);
+    I->RemoveDeviceClient(drv, device, &pending);
+    I->RemoveDeviceClient(drv, device, &call);
+    CFArrayRef empty = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+    setProperty(device, 'wscb', sizeof empty, &empty);
+    CFRelease(empty);
+}
+
+static void benchmarkLoopback(AudioObjectID device, AudioObjectID input, AudioObjectID output, Boolean sound, Boolean export) {
     enum { frames = 256, rounds = 200000 };
     Float32 playback[frames * 2], capture[frames * 2];
     for (size_t i = 0; i < frames * 2; i++) playback[i] = 0.25f;
@@ -395,6 +547,16 @@ static void benchmarkLoopback(AudioObjectID device, AudioObjectID input, AudioOb
     AudioServerPlugInIOCycleInfo cycle = {0};
     mach_timebase_info_data_t timebase;
     mach_timebase_info(&timebase);
+    const WhoprrrSoundRingRegion* region = NULL;
+    CFStringRef nonce = CFSTR("00000000-0000-0000-0000-000000000003");
+    if (export) {
+        char name[WhoprrrSoundRingNameLength + 1];
+        if (exportRequest(device, getpid(), CFSTR("attach"), nonce) == noErr && exportName(device, getpid(), name)) {
+            region = mapExport(name);
+        }
+        CHECK(region && exportRequest(device, getpid(), CFSTR("ack"), nonce) == noErr, "benchmark attaches to the export");
+        if (!region) return;
+    }
     // Warm the code and data before measuring. Copy the source for both variants.
     for (int run = -1; run < 5; run++) {
         UInt64 start = mach_absolute_time();
@@ -405,21 +567,28 @@ static void benchmarkLoopback(AudioObjectID device, AudioObjectID input, AudioOb
             if (sound) I->DoIOOperation(drv, device, output, app.mClientID, kAudioServerPlugInIOOperationProcessOutput,
                                         frames, &cycle, buffer, NULL);
             I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, frames, &cycle, buffer, NULL);
-            I->DoIOOperation(drv, device, input, 1, kAudioServerPlugInIOOperationReadInput, frames, &cycle, capture, NULL);
+            if (!export)
+                I->DoIOOperation(drv, device, input, 1, kAudioServerPlugInIOOperationReadInput, frames, &cycle, capture, NULL);
         }
         double micros = (double)(mach_absolute_time() - start) * timebase.numer / timebase.denom / 1000.0 / rounds;
-        if (run >= 0) printf("bench run %d: %.3f µs per 256 stereo frames\n", run + 1, micros);
+        if (run >= 0) printf("%s bench run %d: %.3f µs per 256 stereo frames\n", export ? "export" : "loopback", run + 1, micros);
+    }
+    if (region) {
+        capture[0] = exportSample(region->main, (rounds - 1) * frames);
+        munmap((void*)region, sizeof(*region));
+        exportRequest(device, getpid(), CFSTR("detach"), nonce);
     }
     CHECK(capture[0] == (sound ? 0.125f : 0.25f), "benchmark captured the expected signal");
     I->RemoveDeviceClient(drv, device, &app);
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) { printf("usage: driver_test <path to .driver> [--sound] [--bench]\n"); return 2; }
-    Boolean sound = false, bench = false;
+    if (argc < 2) { printf("usage: driver_test <path to .driver> [--sound] [--export] [--bench]\n"); return 2; }
+    Boolean sound = false, export = false, bench = false;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--sound") == 0) sound = true;
         if (strcmp(argv[i], "--bench") == 0) bench = true;
+        if (strcmp(argv[i], "--export") == 0) export = sound = true;
     }
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*)argv[1], strlen(argv[1]), true);
     CFPlugInRef plugin = CFPlugInCreate(NULL, url);
@@ -541,7 +710,7 @@ int main(int argc, char** argv) {
         testSound(dev, in[0], in[1], out[0]);
         testSoundReadbackCounters(dev, in[0], out[0]);
     }
-    if (bench) benchmarkLoopback(dev, in[0], out[0], sound);
+    if (bench && !export) benchmarkLoopback(dev, in[0], out[0], sound, false);
 
     // Sample rate change.
     Float64 want = 96000.0;
@@ -554,6 +723,8 @@ int main(int argc, char** argv) {
     CHECK(st != 0, "unsupported rate is rejected");
 
     CHECK(I->StopIO(drv, dev, 1) == 0, "StopIO");
+    if (export) testSoundExport(dev, out[0]);
+    if (bench && export) benchmarkLoopback(dev, in[0], out[0], sound, true);
     printf(failures ? "\nFAILED (%d)\n" : "\nALL PASS\n", failures);
     return failures ? 1 : 0;
 }

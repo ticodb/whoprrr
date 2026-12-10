@@ -387,5 +387,6 @@ static CFArrayRef CopySoundDiagnostics(void) {
     }
     CFArrayAppendValue(result, row);
     CFRelease(row);
+    AppendSoundExportDiagnostics(result);
     return result;
 }

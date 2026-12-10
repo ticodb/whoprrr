@@ -63,11 +63,13 @@ static void SendSoundCall(UInt32 id, UInt32 route, Float32* buffer, UInt32 frame
     memset(buffer, 0, (size_t)frames * kChannels * sizeof(Float32));
 }
 
-static void ReadSoundCalls(Float32* buffer, UInt32 frames, UInt64 sampleTime) {
+static bool ReadSoundCalls(Float32* buffer, UInt32 frames, UInt64 sampleTime) {
     memset(buffer, 0, (size_t)frames * kChannels * sizeof(Float32));
+    bool active = false;
     for (size_t slot = 0; slot < kSoundCallClients; slot++) {
         UInt64 owner = atomic_load_explicit(&gSoundCalls[slot].owner, memory_order_acquire);
         if (!owner) continue;
+        active = true;
         for (UInt32 i = 0; i < frames; i++) {
             UInt32 index = (UInt32)((sampleTime + i) & (kRingFrames - 1));
             UInt64 expected = CallTag(sampleTime + i, owner);
@@ -80,6 +82,7 @@ static void ReadSoundCalls(Float32* buffer, UInt32 frames, UInt64 sampleTime) {
             buffer[i * kChannels + 1] += samples[1];
         }
     }
+    return active;
 }
 
 static void ResetSoundCalls(void) {
