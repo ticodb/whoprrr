@@ -147,6 +147,10 @@ bool whoprrr_mixer_is_faded_out(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->faded, memory_order_relaxed);
 }
 
+void whoprrr_mixer_mark_layout_failed(WhoprrrMixer *mixer) {
+    atomic_store_explicit(&mixer->badLayout, true, memory_order_relaxed);
+}
+
 bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->badLayout, memory_order_relaxed);
 }

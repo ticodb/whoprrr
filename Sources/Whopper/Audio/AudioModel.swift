@@ -430,7 +430,7 @@ final class AudioModel: ObservableObject {
 
     var playbackOutputName: String {
         switch soundState {
-        case .running(let name, _), .reconnecting(let name, _): return name
+        case .running(let name, _, _), .reconnecting(let name, _): return name
         default: return defaultOutputUID.map(name(for:)) ?? "No output selected"
         }
     }
@@ -472,9 +472,8 @@ final class AudioModel: ObservableObject {
     private func soundReadback(for eq: OutputEQSettings) -> SoundReadback? {
         guard AppInfo.soundEnabled, settings.useSoundByDefault, eq.enabled, !testingEQ, soundDriver == .ready,
               !otherWhoprrrIsRunning else { return nil }
-        if AppInfo.isQA, let saved = UserDefaults.standard.string(forKey: "WhoprrrSoundReadback"),
-           let source = SoundReadback(rawValue: saved) { return source }
-        return .driverInput
+        return SoundReadback.preferred(isQA: AppInfo.isQA,
+                                       override: UserDefaults.standard.string(forKey: "WhoprrrSoundReadback"))
     }
 
     func setSoundByDefault(_ enabled: Bool) {
@@ -636,7 +635,7 @@ final class AudioModel: ObservableObject {
     }
 
     var eqDeviceUID: String? {
-        if case .running(_, let uid) = soundState { return uid }
+        if case .running(_, let uid, _) = soundState { return uid }
         return settings.eq.targetUID ?? defaultOutputUID
     }
     var eqPerDevice: Bool { eqDeviceUID.map { settings.eq.profiles[$0] != nil } ?? false }

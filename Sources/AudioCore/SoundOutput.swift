@@ -71,13 +71,75 @@ public enum SoundOutput {
 
 }
 
-/// Driver input is standard. QA can compare it with a verification tap.
+/// Sound prefers the shared mix. QA can opt into the aggregate paths.
 public enum SoundReadback: String, Sendable {
+    case sharedRing
     case tap
     case driverInput
+
+    public static func preferred(isQA: Bool, override: String?) -> Self {
+        if isQA, let override, let readback = Self(rawValue: override) { return readback }
+        return .sharedRing
+    }
 }
 
-final class SoundLoopback: EQRouting {
+protocol SoundRendererRouting: EQRouting {
+    var readback: SoundReadback { get }
+    var ring: SoundRing? { get }
+    var callReturnBuffer: Int? { get }
+    var verificationTap: WhoprrrTapStream? { get }
+}
+
+extension SoundRendererRouting {
+    var ring: SoundRing? { nil }
+    var callReturnBuffer: Int? { nil }
+    var verificationTap: WhoprrrTapStream? { nil }
+}
+
+final class SoundPhysicalOutput: SoundRendererRouting {
+    let aggregateID: AudioObjectID
+    let hardwareInputStreams = 0 // The direct IOProc disables every input at start.
+    let ring: SoundRing?
+    let readback = SoundReadback.sharedRing
+    let inputBufferCount: UInt32 = 0
+    let streams: [WhoprrrTapStream] = []
+    let appIDs: [String] = []
+    let failedApps: Set<String> = []
+    let kind = "Whoprrr Sound direct output"
+
+    init(output: AudioDeviceInfo, ring: SoundRing, rate: Double, sound: AudioObjectID) throws {
+        let id = output.objectID
+        let scope = kAudioObjectPropertyScopeOutput
+        let streams = HAL.objectIDs(id, kAudioDevicePropertyStreams, scope: scope)
+        guard let channels = HAL.bufferChannels(id, scope: scope),
+              (channels.first ?? 0) >= 2 || channels.starts(with: [1, 1]),
+              let frames = HAL.get(id, kAudioDevicePropertyBufferFrameSize, UInt32(0)), frames > 0,
+              !streams.isEmpty else { throw TapChain.BuildError.mixLayout }
+        let stereoStreams = (channels.first ?? 0) >= 2 ? 1 : 2
+        for stream in streams.prefix(stereoStreams) {
+            guard let format = HAL.get(stream, kAudioStreamPropertyVirtualFormat, AudioStreamBasicDescription()),
+                  format.mFormatID == kAudioFormatLinearPCM,
+                  format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+                  format.mFormatFlags & kAudioFormatFlagIsBigEndian == 0,
+                  format.mBitsPerChannel == 32, format.mSampleRate == rate else {
+                throw TapChain.BuildError.outputFormat
+            }
+            let packedChannels = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
+                ? format.mChannelsPerFrame : 1
+            guard packedChannels > 0, UInt64(format.mBytesPerFrame) == 4 * UInt64(packedChannels) else {
+                throw TapChain.BuildError.outputFormat
+            }
+        }
+        aggregateID = id
+        self.ring = ring
+        let driverFrames = HAL.get(sound, kAudioDevicePropertyBufferFrameSize, UInt32(0))
+        whoprrr_sound_ring_configure(ring.reader, rate, frames, driverFrames.flatMap { $0 > 0 ? $0 : nil } ?? 512)
+    }
+
+    func close(reason: String, trace: MixerTrace, gapStart: UInt64?) {}
+}
+
+final class SoundLoopback: SoundRendererRouting {
     private(set) var aggregateID: AudioObjectID = 0
     private(set) var streams: [WhoprrrTapStream] = []
     private(set) var inputBufferCount: UInt32 = 0
@@ -119,6 +181,8 @@ final class SoundLoopback: EQRouting {
             properties[kAudioAggregateDeviceTapAutoStartKey] = true
         case .driverInput:
             planar = false
+        case .sharedRing:
+            throw TapChain.BuildError.mixLayout
         }
         properties[kAudioAggregateDeviceSubDeviceListKey] = subdevices
 
@@ -248,6 +312,9 @@ final class SoundSession {
     private var hasCallLane = false
     private var rendererPaused = false
     var isMainRoute: Bool { preferredReadback != nil }
+    var readback: SoundReadback { chain.soundReadback ?? .driverInput }
+    private var rateLocked = false
+    private var publishedRingDelay: UInt32 = 0
     private var closed = false
     private var switchedOutput = false
     private var driverState = SoundDriverState()
@@ -281,18 +348,27 @@ final class SoundSession {
 
         let rate = try Self.outputRate(output)
         try recovery.prepare()
-        if preferredReadback != nil { try Self.lockRate(rate, on: sound) }
+        let readback = preferredReadback ?? .sharedRing
+        if preferredReadback != nil {
+            try Self.lockRate(rate, on: sound)
+            rateLocked = true
+        }
         let scanned = SoundAttribution.scan()
         let initialGains = mix.soundGains(for: apps, prescanned: scanned, classified: processes?.soundClients ?? [:])
         var initialState = SoundDriverState()
         do {
             try Self.applyDriverState(&initialState, sound: sound, gains: initialGains, calls: callPIDs, rebuilding: true)
+            let ring = Self.openRing(readback, on: sound)
+            if ring != nil && !rateLocked {
+                try Self.lockRate(rate, on: sound)
+                rateLocked = true
+            }
             chain = try Self.makeRenderer(sound: sound, output: output, rate: rate, settings: settings, rack: rack,
-                                          readback: preferredReadback ?? .driverInput, calls: !callPIDs.isEmpty, primed: primed)
+                                          readback: readback, ring: ring, calls: !callPIDs.isEmpty, primed: primed)
         } catch {
             try? Self.writeCallPIDs([], on: sound)
             try? Self.writeGains([:], on: sound)
-            if preferredReadback != nil { try? Self.lockRate(0, on: sound) }
+            if rateLocked { try? Self.lockRate(0, on: sound) }
             throw error
         }
         prescanned = scanned
@@ -360,14 +436,21 @@ final class SoundSession {
         MixerTrace.logger.notice("sound route takeover output=\(self.output.name, privacy: .public)")
     }
 
+    private static func openRing(_ readback: SoundReadback, on sound: AudioDeviceInfo) -> SoundRing? {
+        guard readback == .sharedRing else { return nil }
+        do { return try SoundRing.attach(to: sound.objectID) }
+        catch {
+            MixerTrace.logger.notice("sound route ring unavailable driver=\(sound.objectID) reason=\(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
     private static func makeRenderer(sound: AudioDeviceInfo, output: AudioDeviceInfo, rate: Double,
                                      settings: OutputEQSettings, rack: PluginRack, readback: SoundReadback,
-                                     calls: Bool, fadeIn: Bool = false, primed: Bool = false) throws -> TapChain {
+                                     ring: SoundRing?, calls: Bool, fadeIn: Bool = false, primed: Bool = false) throws -> TapChain {
         guard #available(macOS 14.2, *) else { throw TapChain.BuildError.unsupportedOS }
-        let preferred: SoundReadback = calls ? .driverInput : readback
         let trace = MixerTrace(device: output.name, rate: rate, mix: MixSettings())
-        func start(_ source: SoundReadback) throws -> TapChain {
-            let routing = try SoundLoopback(sound: sound, output: output, readback: source, callLane: calls)
+        func start(_ routing: any SoundRendererRouting) throws -> TapChain {
             let renderer = try TapChain(deviceUID: output.uid, sampleRate: rate, muted: true, renders: true,
                                         profile: settings.profile(for: output.uid), dynamics: settings.dynamics, rack: rack,
                                         fadeIn: fadeIn, trace: trace, reason: "start Whoprrr Sound", gapStart: nil, sound: routing,
@@ -375,14 +458,23 @@ final class SoundSession {
             if !primed { rack.apply(slots: settings.plugins, sampleRate: rate) }
             trace.log("build", reason: "start Whoprrr Sound", kind: routing.kind, gapStart: nil)
             try startRenderer(renderer)
-            MixerTrace.logger.notice("sound route renderer output=\(output.name, privacy: .public) readback=\(source.rawValue, privacy: .public) call_lane=\(calls) rate=\(rate)")
+            MixerTrace.logger.notice("sound route renderer output=\(output.name, privacy: .public) readback=\(routing.readback.rawValue, privacy: .public) call_lane=\(calls) rate=\(rate)")
             return renderer
         }
-        do { return try start(preferred) }
-        catch where preferred == .tap {
-            MixerTrace.logger.error("sound route tap readback failed: \(String(describing: error), privacy: .public)")
-            return try start(.driverInput)
+        if let ring {
+            do { return try start(SoundPhysicalOutput(output: output, ring: ring, rate: rate, sound: sound.objectID)) }
+            catch {
+                MixerTrace.logger.notice("sound route ring renderer failed reason=\(String(describing: error), privacy: .public)")
+                ring.detach()
+            }
         }
+        if readback == .tap && !calls {
+            do { return try start(SoundLoopback(sound: sound, output: output, readback: .tap, callLane: false)) }
+            catch {
+                MixerTrace.logger.error("sound route tap readback failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+        return try start(SoundLoopback(sound: sound, output: output, readback: .driverInput, callLane: calls))
     }
 
     private static func startRenderer(_ renderer: TapChain) throws {
@@ -404,12 +496,15 @@ final class SoundSession {
         let soundRate = HAL.get(sound.objectID, kAudioDevicePropertyNominalSampleRate, renderer.sampleRate)
             ?? renderer.sampleRate
         let ratio = soundRate.isFinite && soundRate > 0 ? soundRate / renderer.sampleRate : 1
-        let latencyFrames = UInt32(clamping: Int64(ceil((Double(deviceLatency) + Double(streamLatency) + Double(buffer)) * ratio)))
+        let ringDelay = renderer.soundRing.map { whoprrr_sound_ring_delay($0.reader) } ?? 0
+        publishedRingDelay = ringDelay
+        let hardwareLatency = (Double(deviceLatency) + Double(streamLatency) + Double(buffer)) * ratio
+        let latencyFrames = UInt32(clamping: Int64(ceil(hardwareLatency + Double(ringDelay))))
         let safetyFrames = UInt32(clamping: Int64(ceil(Double(safety) * ratio)))
         let timing = [latencyFrames, safetyFrames] as NSArray
         let status = HAL.set(sound.objectID, 0x7773746d, Unmanaged.passUnretained(timing)) // 'wstm'
         if status == noErr {
-            MixerTrace.logger.notice("sound route timing latency_frames=\(latencyFrames) safety_frames=\(safetyFrames)")
+            MixerTrace.logger.notice("sound route timing latency_frames=\(latencyFrames) safety_frames=\(safetyFrames) ring_delay_frames=\(ringDelay)")
         } else {
             MixerTrace.logger.error("sound route timing update failed status=\(status, privacy: .public)")
         }
@@ -490,6 +585,9 @@ final class SoundSession {
         guard now >= nextDiagnostics else { return }
         nextDiagnostics = now + .seconds(1)
         chain.logRenderDiagnostics()
+        if let ring = chain.soundRing, whoprrr_sound_ring_delay(ring.reader) != publishedRingDelay {
+            publishTiming(for: chain, output: output)
+        }
         logDriverDiagnostics()
     }
 
@@ -504,7 +602,9 @@ final class SoundSession {
         guard let driverCounters else { return }
         let changes = current.changes(since: driverCounters)
         guard changes.isNonzero else { return }
-        MixerTrace.logger.notice("sound route glitch driver=\(self.sound.objectID) driver_underflow_frames=\(changes.underflowFrames) driver_overflow_frames=\(changes.overflowFrames) io_lifecycle_mutex_contentions=\(changes.lifecycleContentions)")
+        let export = rows.first { $0.count == 6 && $0[0] == -2 }
+        let exportFields = export.map { " ring_writer_cycles=\($0[1]) ring_writer_gap_frames=\($0[2]) ring_writer_resets=\($0[3]) ring_epoch=\($0[4]) ring_io_running=\($0[5])" } ?? ""
+        MixerTrace.logger.notice("sound route glitch driver=\(self.sound.objectID) driver_underflow_frames=\(changes.underflowFrames) driver_overflow_frames=\(changes.overflowFrames) io_lifecycle_mutex_contentions=\(changes.lifecycleContentions)\(exportFields, privacy: .public)")
     }
 
     private func updateEffects(_ next: OutputEQSettings) {
@@ -570,9 +670,10 @@ final class SoundSession {
         let wantsCalls = !callPIDs.isEmpty
         let deviceChanged = device.objectID != sound.objectID || target.objectID != output.objectID || target.uid != output.uid
         let rateChanged = rate != chain.sampleRate
-        let layoutChanged = wantsCalls != hasCallLane
+        let layoutChanged = readback != .sharedRing && wantsCalls != hasCallLane
         let now = DispatchTime.now()
-        let stalled = chain.layoutFailed || now.uptimeNanoseconds - min(now.uptimeNanoseconds, chain.renderedAt) >= 1_500_000_000
+        let ringUsable = chain.soundRing?.isUsable(now: now) ?? true
+        let stalled = !ringUsable || chain.layoutFailed || now.uptimeNanoseconds - min(now.uptimeNanoseconds, chain.renderedAt) >= 1_500_000_000
         let rebuild = deviceChanged || rateChanged || layoutChanged || stalled || serviceRestarted || rendererPaused
         if rebuild {
             if stalled && !deviceChanged && !rateChanged && !layoutChanged && !serviceRestarted && !rendererPaused,
@@ -590,10 +691,11 @@ final class SoundSession {
             let driverChanged = sound.objectID != device.objectID
             sound = device
             if driverChanged || serviceRestarted { baselineDriverCounters() }
+            let ring = reopenRing(preferredReadback, keeping: !driverChanged && !serviceRestarted && ringUsable)
             try Self.lockRate(rate, on: sound)
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: true)
             chain = try Self.makeRenderer(sound: sound, output: target, rate: rate, settings: next, rack: rack,
-                                          readback: preferredReadback, calls: wantsCalls, fadeIn: true)
+                                          readback: preferredReadback, ring: ring, calls: wantsCalls, fadeIn: true)
             output = target
             rendererPaused = false
             lastReadbackEvidence = 0
@@ -605,10 +707,19 @@ final class SoundSession {
             publishTiming(for: chain, output: target)
         } else {
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: false)
+            hasCallLane = wantsCalls
             updateEffects(next)
             try checkHeartbeat()
         }
         return rebuild
+    }
+
+    private func reopenRing(_ readback: SoundReadback, keeping: Bool) -> SoundRing? {
+        if let ring = chain.soundRing {
+            if keeping { return ring }
+            ring.detach()
+        }
+        return Self.openRing(readback, on: sound)
     }
 
     func checkHealth(checkDevices: Bool = false) throws {
@@ -621,7 +732,8 @@ final class SoundSession {
             }
         }
         let now = DispatchTime.now().uptimeNanoseconds
-        guard !chain.layoutFailed, now - min(now, chain.renderedAt) < 1_500_000_000 else { throw Problem.stoppedRendering }
+        guard chain.soundRing?.isUsable() ?? true, !chain.layoutFailed,
+              now - min(now, chain.renderedAt) < 1_500_000_000 else { throw Problem.stoppedRendering }
     }
 
     /// Recover the renderer on the same physical output while clients stay on
@@ -656,10 +768,15 @@ final class SoundSession {
             let driverChanged = sound.objectID != device.objectID
             sound = device
             if driverChanged || serviceRestarted { baselineDriverCounters() }
+            let ring = reopenRing(.sharedRing, keeping: !driverChanged && !serviceRestarted && (chain.soundRing?.isUsable() ?? false))
+            if ring != nil || rateLocked {
+                try Self.lockRate(rate, on: sound)
+                rateLocked = true
+            }
             let gains = gainTable(mix, apps: apps, processes: processes)
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: [], rebuilding: true)
             let replacement = try Self.makeRenderer(sound: sound, output: currentOutput, rate: rate, settings: settings,
-                                                    rack: rack, readback: .driverInput, calls: false, fadeIn: true)
+                                                    rack: rack, readback: .sharedRing, ring: ring, calls: false, fadeIn: true)
             guard SoundOutput.currentUID() == SoundOutput.uid else { throw Problem.changedOutput }
             guard volumeBridge.attach(to: currentOutput) else { throw Problem.volumeControl }
             chain = replacement
@@ -696,9 +813,10 @@ final class SoundSession {
         if let device = HAL.device(uid: SoundOutput.uid) {
             try? Self.writeCallPIDs([], on: device)
             try? Self.writeGains([:], on: device)
-            if isMainRoute { try? Self.lockRate(0, on: device) }
+            if rateLocked { try? Self.lockRate(0, on: device) }
         }
         chain.stop(reason: "stop Whoprrr Sound")
+        chain.soundRing?.detach()
     }
 
     deinit { stop() }
