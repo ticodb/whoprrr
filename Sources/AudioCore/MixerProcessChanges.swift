@@ -6,6 +6,10 @@ struct MixProcessIdentity: Equatable {
     let startedAtMicroseconds: UInt64
     let owner: String?
     let ownerPID: Int32?
+
+    func isSameProcess(as other: Self) -> Bool {
+        pid == other.pid && startedAtSeconds == other.startedAtSeconds && startedAtMicroseconds == other.startedAtMicroseconds
+    }
 }
 
 struct MixProcessSnapshot: Equatable {
@@ -35,7 +39,7 @@ struct MixerProcessChanges {
         reassigned.formUnion(Self.reassignments(from: seen, to: snapshot))
         seen = seen.filter { snapshot.ids.contains($0.key) }
         seen.merge(snapshot.identities) { old, new in
-            new.owner == nil && old.owner != nil ? old : new
+            new.owner == nil && old.owner != nil && old.isSameProcess(as: new) ? old : new
         }
     }
 
@@ -59,6 +63,8 @@ struct MixerProcessChanges {
         return lastListed.ids.subtracting(bypassed).filter { id in
             guard lastListed.identities[id]?.owner == nil else { return false }
             let plannedOwner = adjusted.apps.first { $0.processes.contains(id) }?.id
+            if let current = lastListed.identities[id], let old = applied[id] ?? known[id],
+               !old.isSameProcess(as: current) { return false }
             if let oldOwner = known[id]?.owner, mix.apps[oldOwner]?.isAdjusted == true {
                 return plannedOwner != oldOwner
             }

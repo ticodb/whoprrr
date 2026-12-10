@@ -340,16 +340,25 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
         var soundClients: [SoundClientAddress: SoundClientOwner] = [:]
         var faceTimeDaemons = Set<AudioObjectID>()
         var outputIdle = true
+        var internalIDs = Set<AudioObjectID>()
         let processes = ids.compactMap { id -> MixProcess? in
-            guard let pid = Self.processPID(id) else {
+            let pid = Self.processPID(id)
+            let info = pid.flatMap(Self.processInfo)
+            let parents = pid.map { SoundProcessAncestry.ancestors(of: $0, parent: info.map { pid_t($0.pbi_ppid) }) } ?? []
+            let bundleID = HAL.string(id, kAudioProcessPropertyBundleID)
+            if Self.isInternalIO(pid: pid, ownPID: ownPID, parents: parents, bundleID: bundleID, outputUIDs: {
+                // Regular application clients cannot open a private hold.
+                guard pid.flatMap({ owners[$0] }) == nil else { return [] }
+                return HAL.objectIDs(id, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput)
+                    .compactMap { HAL.string($0, kAudioDevicePropertyDeviceUID) }
+            }) {
+                internalIDs.insert(id)
+                return nil
+            }
+            guard let pid else {
                 outputIdle = false
                 return nil
             }
-            guard pid != ownPID else { return nil }
-            let info = Self.processInfo(pid)
-            let parents = SoundProcessAncestry.ancestors(of: pid, parent: info.map { pid_t($0.pbi_ppid) })
-            guard !parents.contains(ownPID) else { return nil }
-            let bundleID = HAL.string(id, kAudioProcessPropertyBundleID)
             let runningOutput = HAL.get(id, kAudioProcessPropertyIsRunningOutput, UInt32(0))
             outputIdle = outputIdle && runningOutput == 0
             let recording = HAL.get(id, kAudioProcessPropertyIsRunningInput, UInt32(0)) == 1
@@ -378,7 +387,7 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
         }
         let now = DispatchTime.now()
         idleSince = outputIdle ? (idleSince ?? now) : nil
-        var snapshot = MixProcessSnapshot(ids: ids, identities: identities,
+        var snapshot = MixProcessSnapshot(ids: ids.subtracting(internalIDs), identities: identities,
                                           idle: idleSince.map { now >= $0 + .seconds(1) } ?? false)
         snapshot.soundClients = soundClients
         let current = playback.update(groupMixProcesses(processes, apps: apps, ownPID: ownPID))
@@ -402,6 +411,12 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
             lastSnapshot = snapshot
             changed(current, bypass, snapshot)
         }
+    }
+
+    static func isInternalIO(pid: pid_t?, ownPID: pid_t, parents: [pid_t], bundleID: String?,
+                             outputUIDs: () -> [String]) -> Bool {
+        pid == ownPID || parents.contains(ownPID) || BluetoothMicWarnings.isWhoprrr(bundleID)
+            || outputUIDs().contains { $0.hasPrefix(MuteHold.aggregateUIDPrefix) }
     }
 
     private func bluetoothMicUse(in processes: [MixProcess], apps: [MixApp], runningApps: [MixRunningApp]) -> BluetoothMicUse? {

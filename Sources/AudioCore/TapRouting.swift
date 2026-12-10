@@ -81,7 +81,9 @@ final class ProcessTap {
 /// Core Audio applies a tap's mute only once a client has read the tap: a `.muted` tap on its own leaves the app
 /// playing at its own volume. So a hold carries a private aggregate whose IO proc reads the tap, writes silence and
 /// keeps nothing, and is not handed out until that proc has run (or the wait gives up).
-final class MuteHold: MixerMuteHold {
+final class MuteHold: MixerMuteHold, SoundTransitionMute {
+    static let aggregateUIDPrefix = "gg.tico.whopper.eq.hold."
+
     private let tap: ProcessTap
     private(set) var processes: Set<AudioObjectID>
     let deviceUID: String
@@ -126,7 +128,7 @@ final class MuteHold: MixerMuteHold {
     private func prepare(processWide: Bool) throws {
         var aggregate: [String: Any] = [
             kAudioAggregateDeviceNameKey: "Whoprrr hold",
-            kAudioAggregateDeviceUIDKey: "gg.tico.whopper.eq.hold.\(UUID().uuidString)",
+            kAudioAggregateDeviceUIDKey: Self.aggregateUIDPrefix + UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceMainSubDeviceKey: deviceUID,
             kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: deviceUID]],
@@ -176,11 +178,15 @@ final class MuteHold: MixerMuteHold {
 
     /// A false result tells the owner to release this hold so the exempt client can play.
     func retain(_ desired: Set<AudioObjectID>) -> Bool {
-        guard #available(macOS 14.2, *) else { return false }
         let remaining = processes.intersection(desired)
-        if remaining == processes { return true }
-        guard !remaining.isEmpty, tap.setProcesses(remaining.sorted()) else { return false }
-        processes = remaining
+        return !remaining.isEmpty && updateProcesses(remaining)
+    }
+
+    func updateProcesses(_ desired: Set<AudioObjectID>) -> Bool {
+        guard #available(macOS 14.2, *) else { return false }
+        if desired == processes { return true }
+        guard tap.setProcesses(desired.sorted()) else { return false }
+        processes = desired
         return true
     }
 

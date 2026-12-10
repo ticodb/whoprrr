@@ -560,9 +560,12 @@ public final class OutputEQEngine: @unchecked Sendable {
         let reason = "stale Sound default"
         let hold = updateTransitionHold(mix: mix, arm: true)
         protectingHandBack = !mix.apps.isEmpty
+        guard hold != .pending else {
+            scheduleReconcile(after: .milliseconds(100))
+            return
+        }
         if let output = SoundOutput.recover(previousUID: preferredUID ?? "", reason: reason, log: false) {
-            logSoundHandBack(output: output.name, hold: hold == .pending ? .failed : hold,
-                             reason: reason, outcome: "default confirmed")
+            logSoundHandBack(output: output.name, hold: hold, reason: reason, outcome: "default confirmed")
         }
     }
 
@@ -911,6 +914,10 @@ public final class OutputEQEngine: @unchecked Sendable {
             return
         }
         observeProcessesIfNeeded()
+        if bluetoothDirectChanged {
+            bluetoothDirectChanged = false
+            soundPhysical.pauseBluetoothRoutes()
+        }
         if let sound {
             let current = SoundOutput.currentUID()
             _ = protectExternalSoundChange(current: current, mix: mix)
@@ -918,11 +925,6 @@ public final class OutputEQEngine: @unchecked Sendable {
                 protectingHandBack = !mix.apps.isEmpty
                 _ = updateTransitionHold(mix: mix, arm: true)
             }
-        }
-        recoverUnownedSound(preferredUID: s.targetUID)
-        if bluetoothDirectChanged {
-            bluetoothDirectChanged = false
-            soundPhysical.pauseBluetoothRoutes()
         }
         let readback = requestedMainSound()
         if soundHandBack == nil {
@@ -944,6 +946,8 @@ public final class OutputEQEngine: @unchecked Sendable {
                 resetMainSound()
             }
         }
+        // Recover a stale default only when reconciliation continues to another route.
+        recoverUnownedSound(preferredUID: s.targetUID)
         if advanceSoundHandBack(settings: s, mix: mix) { return }
         if let watchdog = requestedSound(), sound?.isMainRoute == false, soundHandBack == nil {
             onCallBypass?([])
