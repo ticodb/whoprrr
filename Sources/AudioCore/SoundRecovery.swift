@@ -222,9 +222,9 @@ final class SoundRecovery {
         }
     }
 
+    // A helper that has taken over playback still counts: the app has to pass this check to take it back.
     private var isRunning: Bool {
-        guard let agent = runningAgent else { return false }
-        return agent.session == session && !agent.playing
+        runningAgent?.session == session
     }
 
     var helperIsPlaying: Bool { runningAgent?.playing == true }
