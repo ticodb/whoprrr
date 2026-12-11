@@ -26,9 +26,10 @@ case "output-only", "shm-probe":
         print(error)
         exit(1)
     }
-case "sound-recovery-agent-v3":
-    guard let bundleID = args.dropFirst().first else { exit(1) }
-    SoundOutput.watchRenderer(bundleID: bundleID)
+case "sound-recovery-agent-v4":
+    let parameters = Array(args.dropFirst())
+    guard parameters.count == 2, parameters[1].hasPrefix("/") else { exit(1) }
+    SoundOutput.watchRenderer(bundleID: parameters[0], powerSettings: URL(fileURLWithPath: parameters[1]))
 case "sound-guard-agent":
     // An old registration may still point into this bundle until the app migrates it.
     break

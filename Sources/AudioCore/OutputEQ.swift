@@ -399,6 +399,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var lastRendererReadback: SoundReadback?
     private lazy var soundPhysical = SoundPhysicalRoutes(queue: work)
     private var soundSelection = SoundMainSelection()
+    private var soundWakeTarget: (uid: String, picker: String?)?
     private var soundBluetoothProfile = BluetoothMixerProfile()
     private var soundWakeCheck: DispatchWorkItem?
     private var soundServiceRestarted = false
@@ -672,6 +673,9 @@ public final class OutputEQEngine: @unchecked Sendable {
                     guard let self else { return }
                     self.work.async {
                         guard self.requestedMainSound() != nil else { return }
+                        if self.soundWakeTarget == nil, let sound = self.sound, sound.output.transport == .bluetooth {
+                            self.soundWakeTarget = (sound.output.uid, self.configuration().settings.targetUID)
+                        }
                         if name == NSWorkspace.didWakeNotification {
                             MixerTrace.logger.notice("sound route wake")
                             self.soundWoke()
@@ -1309,6 +1313,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeSoundPower(false)
         if sound == nil && !protectingHandBack { observeSoundRestart(false) }
         soundSelection = SoundMainSelection()
+        soundWakeTarget = nil
         soundMainFallbackUID = nil
         resetSoundRetry()
         blockedSoundOutputUID = nil
@@ -1369,6 +1374,32 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeSoundRestart(true)
         let currentID = HAL.defaultDevice(SoundOutput.defaultOutput)
         let current = currentID.flatMap { HAL.string($0, kAudioDevicePropertyDeviceUID) }
+        if let wake = soundWakeTarget, wake.picker != settings.targetUID { soundWakeTarget = nil }
+        let inheritedBluetooth = sound == nil && current == SoundOutput.uid
+            ? SoundRecovery.previousBluetoothOutputUID() : nil
+        let requiredOutput = soundWakeTarget?.uid ?? inheritedBluetooth
+        if let requiredOutput {
+            // macOS can move the default before the Bluetooth device and clock come back.
+            // Keep the Sound default quiet while we wait and keep native app holds armed.
+            if let current, current != SoundOutput.uid, let sound {
+                _ = protectExternalSoundChange(current: current, mix: mix)
+                try? sound.reclaimDefault(from: current)
+                soundPhysical.pauseDirectRoutes()
+                scheduleReconcile(after: .milliseconds(100))
+                return true
+            }
+            guard current == SoundOutput.uid,
+                  let output = system.devices().first(where: { $0.uid == requiredOutput && SoundOutput.physical($0) }),
+                  let rate = Self.sampleRate(output.objectID) else {
+                scheduleReconcile(after: .milliseconds(100))
+                return true
+            }
+            observeRate(on: output.objectID)
+            guard soundBluetoothProfile.observe(deviceID: output.objectID, rate: rate, now: .now()) == .stereo else {
+                scheduleReconcile(after: .milliseconds(100))
+                return true
+            }
+        }
         if sound == nil {
             // Neither a Sound takeover nor a standard capture can safely start
             // until Core Audio can identify the default.
@@ -1389,7 +1420,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                 return false
             }
         }
-        let selected = current.flatMap {
+        let selected = requiredOutput ?? current.flatMap {
             let renderer = sound?.output.uid ?? ($0 == SoundOutput.uid ? SoundRecovery.previousOutputUID() : nil)
             return soundSelection.select(picker: settings.targetUID, current: $0, renderer: renderer)
         } ?? settings.targetUID ?? soundAttempt?.uid
@@ -1424,8 +1455,12 @@ public final class OutputEQEngine: @unchecked Sendable {
             scheduleReconcile(after: .milliseconds(100))
             return true
         }
-        let target = outputs.first(where: { $0.uid == selected })
-            ?? outputs.first(where: { $0.transport == .builtIn }) ?? outputs.first
+        let selectedTarget = outputs.first { $0.uid == selected }
+        if requiredOutput != nil && selectedTarget == nil {
+            scheduleReconcile(after: .milliseconds(100))
+            return true
+        }
+        let target = selectedTarget ?? outputs.first(where: { $0.transport == .builtIn }) ?? outputs.first
         let uid = selected ?? soundAttempt?.uid ?? target?.uid
         if let fallbackUID = target?.uid ?? uid {
             soundMainFallbackUID = fallbackUID
@@ -1538,9 +1573,19 @@ public final class OutputEQEngine: @unchecked Sendable {
                                                                 mix: mix, apps: liveApps, calls: calls))
                 soundPhysical.releaseCovered(on: soundPhysical.coveredDirectOutputs, keeping: target.uid)
             }
+            if requiredOutput != nil {
+                // Refresh the selector after reclaiming a default that macOS changed.
+                soundSelection.resume(picker: settings.targetUID, renderer: target.uid)
+                soundWakeTarget = nil
+            }
             onCallBypass?(callBypass.names)
             return true
         } catch {
+            if requiredOutput != nil {
+                soundWakeTarget = (target.uid, settings.targetUID)
+                scheduleReconcile(after: .milliseconds(250))
+                return true
+            }
             return recordSoundFailure(error, target: target)
         }
     }
@@ -1589,7 +1634,7 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func handBackTarget(for handBack: SoundHandBack) -> AudioDeviceInfo {
         if let target = HAL.device(uid: handBack.device.uid), SoundOutput.physical(target) { return target }
-        if handBack.device.transport == .bluetooth, DispatchTime.now() < handBack.deadline { return handBack.device }
+        if handBack.device.transport == .bluetooth { return handBack.device }
         let outputs = system.devices().filter(SoundOutput.physical)
         return outputs.first { $0.transport == .builtIn } ?? outputs.first ?? handBack.device
     }
@@ -1604,6 +1649,13 @@ public final class OutputEQEngine: @unchecked Sendable {
                 && c.muted && !c.layoutFailed && c.failedApps.isEmpty ? c : nil
         }
         let current = SoundOutput.currentUID()
+        if handBack.device.transport == .bluetooth, current == SoundOutput.uid,
+           (HAL.string(target.objectID, kAudioDevicePropertyDeviceUID) != target.uid
+            || (handBack.reason != "Bluetooth hands-free" && (try? SoundSession.outputRate(target)) == nil)) {
+            showWaitingForHandBack(output: target, reason: handBack.reason, outcome: "waiting for Bluetooth output")
+            scheduleReconcile(after: .milliseconds(250))
+            return true
+        }
         if let current, current != SoundOutput.uid {
             let hold = protectExternalSoundChange(current: current, mix: mix)
             if hold == .pending, soundRendererHealthy, let sound,

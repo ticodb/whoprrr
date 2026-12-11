@@ -51,7 +51,7 @@ struct SettingsDestination: Identifiable, Equatable {
     static var sidebar: [Self] { available.filter { $0.anchor == nil } }
 
     static var available: [Self] {
-        all.filter { ($0.audio != .sound || AppInfo.soundEnabled) && ($0.audio != .mixer || AppInfo.mixerEnabled) }
+        all.filter { $0.audio != .mixer || AppInfo.mixerEnabled }
     }
 
     static func search(_ query: String, among destinations: [Self]) -> [Self] {
@@ -78,8 +78,8 @@ struct SettingsDestination: Identifiable, Equatable {
               "Review what a shared setup adds on this Mac. Save it as a recipe to try later, or apply it when you’re ready."),
         .init("Restore and import", "archivebox", .backups, .setup, "backup restore undo rollback import corrupt file",
               "Open a backup and select the changes you want. Check the device notes before restoring. Use Recent restores to undo changes."),
-        .init("Playback", "speaker.wave.2", .feature(.audio), .audio, "audio sound stopped no sound silence bluetooth volume jumped whoprrr sound speakers",
-              "Check the active listening device first. If Whoprrr returned to standard playback, choose Retry Whoprrr Sound when you’re ready.", audio: .sound),
+        .init("Playback", "speaker.wave.2", .feature(.audio), .audio, "audio sound stopped no sound silence bluetooth volume jumped whoprrr sound speakers keep mac awake idle sleep",
+              "Check the active listening device and choose whether Whoprrr keeps this Mac awake.", audio: .sound),
         .init("App volumes", "slider.vertical.3", .feature(.audio), .audio, "mixer faders quiet loud mute balance mac volume",
               "Set one app’s level or mute it. Use Mac volume for the whole mix. A saved mix changes app levels.", audio: .mixer),
         .init("Equalizer", "waveform.path", .feature(.audio), .audio, "eq bass treble frequency tone bands",
