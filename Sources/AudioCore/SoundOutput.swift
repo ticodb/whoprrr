@@ -43,29 +43,25 @@ public enum SoundOutput {
     static func recover(previousUID: String, reason: String = "session ended", log: Bool = true,
                         protecting: (AudioDeviceInfo) -> Bool = { _ in true }) -> AudioDeviceInfo? {
         guard currentUID() == uid else { return nil }
-        let bluetooth = SoundRecovery.previousBluetoothOutputUID()
-        let preferred = bluetooth ?? previousUID
-        for output in recoveryOutputs(previousUID: preferred, exact: bluetooth != nil) {
+        for output in recoveryOutputs(previousUID: previousUID) {
             guard currentUID() == uid else { return nil }
             if protecting(output), handBack(to: output, reason: reason, log: log) { return output }
         }
         return nil
     }
 
-    static func recoveryOutputs(previousUID: String, exact: Bool = false) -> [AudioDeviceInfo] {
+    static func recoveryOutputs(previousUID: String) -> [AudioDeviceInfo] {
         let outputs = HAL.allDevices().filter(physical)
         let preferred = previousUID.isEmpty ? SoundRecovery.previousOutputUID() : previousUID
-        let matches = outputs.filter { $0.uid == preferred }
-        if exact { return matches }
-        return matches + outputs.filter { $0.uid != preferred && $0.transport == .builtIn }
+        return outputs.filter { $0.uid == preferred }
+            + outputs.filter { $0.uid != preferred && $0.transport == .builtIn }
             + outputs.filter { $0.uid != preferred && $0.transport != .builtIn }
     }
 
     static func handBack(to output: AudioDeviceInfo, reason: String, log: Bool = true) -> Bool {
         let before = currentUID()
         if before == output.uid { return true }
-        guard before == uid, HAL.string(output.objectID, kAudioDevicePropertyDeviceUID) == output.uid,
-              HAL.set(HAL.system, defaultOutput, output.objectID) == noErr else { return false }
+        guard before == uid, HAL.set(HAL.system, defaultOutput, output.objectID) == noErr else { return false }
         let deadline = DispatchTime.now() + .milliseconds(350)
         repeat {
             let current = currentUID()
@@ -696,7 +692,7 @@ final class SoundSession {
     }
 
     private func trackRecoveryRenderer(floor: SoundRecovery.LevelFloor) throws {
-        try recovery.trackRenderer(output: output, floor: floor) { [chain] in chain.renderedAt }
+        try recovery.trackRenderer(output: output.uid, floor: floor) { [chain] in chain.renderedAt }
     }
 
     var rendererHealthy: Bool {

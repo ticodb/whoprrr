@@ -36,7 +36,6 @@ final class SoundRecovery {
         var levelFloor: LevelFloor? = nil
         var appPath: String? = nil
         var originalVolume: OriginalVolume? = nil
-        var outputWasBluetooth: Bool? = nil
 
         func isLive(boot currentBoot: String, now: UInt64, ownerAlive: Bool) -> Bool {
             pid > 1 && boot == currentBoot && ownerAlive && SoundRecovery.recent(renderedAt, at: now)
@@ -293,7 +292,7 @@ final class SoundRecovery {
     }
 
     // The caller holds the route lock through renderer creation and this write.
-    func trackRenderer(output: AudioDeviceInfo, floor: LevelFloor, renderedAt: @escaping () -> UInt64) throws {
+    func trackRenderer(output: String, floor: LevelFloor, renderedAt: @escaping () -> UInt64) throws {
         let url = leaseURL
         let session = session
         let boot = boot
@@ -304,9 +303,8 @@ final class SoundRecovery {
                 guard Self.recent(timestamp, at: Self.now) else { throw SoundSession.Problem.stoppedRendering }
                 do {
                     let original = Self.read(Lease.self, from: url)?.originalVolume
-                    try Self.write(Lease(pid: getpid(), session: session, output: output.uid, renderedAt: timestamp, boot: boot,
-                                         levelFloor: self.levelFloor, appPath: self.appPath, originalVolume: original,
-                                         outputWasBluetooth: output.transport == .bluetooth), to: url)
+                    try Self.write(Lease(pid: getpid(), session: session, output: output, renderedAt: timestamp, boot: boot,
+                                         levelFloor: self.levelFloor, appPath: self.appPath, originalVolume: original), to: url)
                 } catch {
                     MixerTrace.logger.error("sound route recovery lease write failed: \(String(describing: error), privacy: .public)")
                     throw SoundSession.Problem.watchdog
@@ -389,13 +387,6 @@ final class SoundRecovery {
         URL(fileURLWithPath: "/Users/Shared", isDirectory: true)
             .appendingPathComponent("\(bundleID).sound-recovery-\(version).\(getuid())", isDirectory: true)
             .appendingPathComponent("WhoprrrSoundGuard")
-    }
-
-    static func previousBluetoothOutputUID(bundle: Bundle = .main) -> String? {
-        guard let id = bundle.bundleIdentifier, valid(id),
-              let lease = read(Lease.self, from: location(id).appendingPathExtension("lease")),
-              lease.outputWasBluetooth == true else { return nil }
-        return lease.output
     }
 
     static func previousOutputUID(bundle: Bundle = .main) -> String? {
@@ -626,13 +617,8 @@ final class SoundRecovery {
         }
 
         private func handBack(_ lease: inout Lease) -> Bool {
-            let outputs = SoundOutput.recoveryOutputs(previousUID: lease.output,
-                                                      exact: lease.outputWasBluetooth == true)
-            guard let output = outputs.first else {
-                return handBackPending(lease, reason: "saved output unavailable")
-            }
-            if output.transport == .bluetooth, (try? SoundSession.outputRate(output)) == nil {
-                return handBackPending(lease, reason: "Bluetooth output is settling", output: output.uid)
+            guard let output = SoundOutput.recoveryOutputs(previousUID: lease.output).first else {
+                return handBackPending(lease, reason: "no physical output")
             }
             let floor = lease.levelFloor ?? .unity
             let hardware = SoundHardwareVolume(id: output.objectID)

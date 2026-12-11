@@ -8,13 +8,6 @@ struct SoundMainSelection {
     private var followedUID: String?
     private var started = false
 
-    mutating func resume(picker: String?, renderer: String) {
-        started = true
-        knownPickerUID = picker
-        knownSystemUID = SoundOutput.uid
-        followedUID = renderer
-    }
-
     mutating func select(picker: String?, current: String?, renderer: String?) -> String? {
         if !started || picker != knownPickerUID {
             followedUID = nil

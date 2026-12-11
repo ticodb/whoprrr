@@ -183,7 +183,6 @@ public final class MicEngine: @unchecked Sendable {
     public let rack = PluginRack()
     private var chain: MicChain?
     private var configuredSource: AudioDeviceInfo?
-    private var configuredVirtualID: AudioObjectID?
     private var configuredSettings: MicSettings?
     private var devices: [AudioDeviceInfo] = []
     private var cancel: (@Sendable () -> Void)?
@@ -230,7 +229,7 @@ public final class MicEngine: @unchecked Sendable {
             onLevels?(0, 0)
         }
         if configuredSettings != nil { rack.clear() }
-        chain = nil; configuredSource = nil; configuredVirtualID = nil; configuredSettings = nil
+        chain = nil; configuredSource = nil; configuredSettings = nil
     }
 
     private func reconcile(refreshDevices: Bool = true) {
@@ -247,17 +246,16 @@ public final class MicEngine: @unchecked Sendable {
         guard preview || Self.hasReader(of: virtual.objectID) else {
             teardown(); publish(.waiting); return
         }
-        guard configuredSettings != s || configuredSource != src || configuredVirtualID != virtual.objectID
-                || (chain == nil && refreshDevices) else { return }
+        guard configuredSettings != s || configuredSource != src else { return }
 
-        if let c = chain, configuredSource == src, configuredVirtualID == virtual.objectID {
+        if let c = chain, configuredSource == src {
             c.processor.update(s.chainProfile); c.dynamics.update(gate: s.gate, compressor: s.compressor)
             rack.apply(slots: s.plugins, sampleRate: c.sampleRate)
             configuredSettings = s
             return
         }
         teardown()
-        configuredSource = src; configuredVirtualID = virtual.objectID; configuredSettings = s
+        configuredSource = src; configuredSettings = s
         let rate: Double = HAL.get(src.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 48000
         do {
             rack.apply(slots: s.plugins, sampleRate: rate)
