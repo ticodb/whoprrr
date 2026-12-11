@@ -20,6 +20,7 @@ static AudioServerPlugInDriverInterface* I;
 static AudioServerPlugInHostRef hostRef;
 static int changeRequests;
 static Boolean deferChanges;
+static OSStatus nextChangeError;
 static unsigned controlValueNotifications, volumeRequestNotifications, topologyNotifications;
 
 typedef struct { AudioObjectID device; UInt64 action; void* info; } PendingChange;
@@ -43,6 +44,11 @@ static OSStatus H_DeleteFromStorage(AudioServerPlugInHostRef h, CFStringRef k) {
 static OSStatus H_RequestChange(AudioServerPlugInHostRef h, AudioObjectID o, UInt64 a, void* i) {
     (void)h;
     changeRequests++;
+    if (nextChangeError != noErr) {
+        OSStatus status = nextChangeError;
+        nextChangeError = noErr;
+        return status;
+    }
     if (!deferChanges) return I->PerformDeviceConfigurationChange(drv, o, a, i);
     if (pendingChangeCount == sizeof pendingChanges / sizeof pendingChanges[0]) return kAudioHardwareIllegalOperationError;
     pendingChanges[pendingChangeCount++] = (PendingChange){ o, a, i };
@@ -179,10 +185,25 @@ static void testSoundControlConfiguration(AudioObjectID device) {
     UInt64 aborted = pendingChanges[0].action;
     CHECK(finishChange(0, true) == noErr, "host can abort a pending control change");
     checkNativeAvailability(device, true, true, "abort keeps the old control set");
-    CHECK(mirrorVolume(device, -1, 1, 0, 0) == noErr && pendingChangeCount == 0,
-          "value-only mute changes do not retry an aborted topology change");
+    int requests = changeRequests;
+    CHECK(mirrorVolume(device, -1, 0, 0, 0) == noErr && pendingChangeCount == 1 &&
+          changeRequests == requests + 1 && finishChange(0, false) == noErr,
+          "the same mirror retries and performs after an abort");
+    checkNativeAvailability(device, false, true, "publish the mute-only set after the retry");
 
-    CHECK(mirrorVolume(device, 0.4f, 1, 0, 0) == noErr && pendingChangeCount == 0,
+    nextChangeError = kAudioHardwareIllegalOperationError;
+    CHECK(mirrorVolume(device, 0.4f, 1, 0, 0) == kAudioHardwareIllegalOperationError && pendingChangeCount == 0,
+          "reports a failed host request without leaving a pending change");
+    checkNativeAvailability(device, false, true, "a rejected request keeps the old control set");
+    requests = changeRequests;
+    CHECK(mirrorVolume(device, 0.4f, 1, 0, 0) == noErr && pendingChangeCount == 1 &&
+          changeRequests == requests + 1, "the same mirror retries after a failed request");
+    CHECK(mirrorVolume(device, 0.4f, 1, 0, 0) == noErr && pendingChangeCount == 1 &&
+          changeRequests == requests + 1, "another mirror while pending issues no duplicate request");
+    CHECK(finishChange(0, false) == noErr, "host performs the retry after a failed request");
+    checkNativeAvailability(device, true, true, "publish both controls after the successful retry");
+    requests = changeRequests;
+    CHECK(mirrorVolume(device, 0.35f, 0, 0, 0) == noErr && pendingChangeCount == 0 && changeRequests == requests,
           "a mirror matching the published set needs no configuration change");
     CHECK(mirrorVolume(device, -1, -1, 0, 0) == noErr && pendingChangeCount == 1 &&
           mirrorVolume(device, 0.5f, 0, 0, 0) == noErr && pendingChangeCount == 1,

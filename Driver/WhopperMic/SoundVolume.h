@@ -129,8 +129,9 @@ static OSStatus MirrorSoundVolume(CFPropertyListRef list) {
     if (oldControls.mute >= 0 && next.controls.mute >= 0) gPublishedSoundVolume.mute = next.controls.mute;
     SoundVolumeControls newControls = gPublishedSoundVolume;
     UInt64 action = 0;
-    if (gHost && !gPendingSoundVolumeConfig && AvailabilityChanged(before.controls, next.controls) &&
-        AvailabilityChanged(newControls, next.controls)) {
+    // A rejected or aborted request leaves the published set behind the mirror.
+    // A later mirror can ask again without a timer or a second pending request.
+    if (gHost && !gPendingSoundVolumeConfig && AvailabilityChanged(newControls, next.controls)) {
         action = kSoundVolumeConfigBit | ++gNextSoundVolumeConfig;
         gPendingSoundVolumeConfig = action;
     }

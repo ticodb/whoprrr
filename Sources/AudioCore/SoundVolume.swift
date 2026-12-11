@@ -317,13 +317,18 @@ final class SoundVolumeBridge {
         // Give HAL a bounded chance to publish the controls while the physical device
         // is still the default. The listener uses a different queue from Sound startup.
         let ready = DispatchSemaphore(value: 0)
-        var address = HAL.address(kAudioObjectPropertyControlList)
         let listener: AudioObjectPropertyListenerBlock = { _, _ in
             if Self.exposedControls(on: id).hasSameControls(as: expected) { ready.signal() }
         }
-        let registered = AudioObjectAddPropertyListenerBlock(id, &address, Self.visibilityQueue, listener) == noErr
+        let registered = [kAudioObjectPropertyControlList, kAudioDevicePropertyDeviceHasChanged].filter { selector in
+            var address = HAL.address(selector)
+            return AudioObjectAddPropertyListenerBlock(id, &address, Self.visibilityQueue, listener) == noErr
+        }
         defer {
-            if registered { AudioObjectRemovePropertyListenerBlock(id, &address, Self.visibilityQueue, listener) }
+            for selector in registered {
+                var address = HAL.address(selector)
+                AudioObjectRemovePropertyListenerBlock(id, &address, Self.visibilityQueue, listener)
+            }
         }
         if !Self.exposedControls(on: id).hasSameControls(as: expected) {
             _ = ready.wait(timeout: .now() + Self.visibilityDeadline)
