@@ -86,7 +86,7 @@ Expected logs include `sound route pre-attributed app=` for a WebKit helper when
 3. Run Sound on the speakers for more than five seconds with a muted app playing, then turn the Sound setting off. Verify the app stays muted during hand-back. Repeat at 8%.
 4. Re-enable Sound. Select HDMI or DisplayPort and confirm Whoprrr uses standard playback. Check for a gain breach at the initial macOS switch and at Whoprrr's hand-back. Switch back to Mac speakers.
 
-Look for `sound route hold ready`, `sound route takeover output=`, `sound route direct output=`, and `sound route hand-back output=… hold=confirmed`. A hand-back with no adjusted clients reports `hold=not-needed`.
+Look for `sound route hold ready` for the standing wired hold, and `sound route hand-back output=… hold=transition outcome=default confirmed` for a protected hand-back. Check that `sound route transition hold ready` comes before the switch and `sound route transition hold released … reason=standard mixer rendering` comes after the standard mixer starts rendering the held apps. With no clients to protect, hand-back reports `hold=not-needed`.
 
 ## 3. Hear unadjusted audio while another app is muted
 
@@ -97,10 +97,10 @@ Look for `sound route hold ready`, `sound route takeover output=`, `sound route 
 ## 4. Restart Core Audio
 
 1. With the owner present and a wired output selected, keep Sound as the default. Play the reference and the adjusted track. Use the saved 8% setting, then repeat with mute. Record the Sound device ID before and after if diagnostics show it.
-2. With the owner’s approval, run `sudo killall -9 coreaudiod` at low physical volume. This interrupts audio on the Mac. Wait for a new renderer and confirm Sound still owns or reclaims the default.
+2. With the owner’s approval, run `sudo killall -9 coreaudiod` at low physical volume. This interrupts audio on the Mac. Check that the transition hold is armed before a replacement renderer is built. Confirm Sound still owns or reclaims the default.
 3. Verify the reference is audible, the adjusted app stays within its saved level, and the selected microphone stays latched. A temporary dip during the restart is acceptable. Silence after the renderer reports running fails. Switch wired outputs once in Control Center and confirm Sound reclaims the default within about 0.5 seconds. During the controlled call check, verify the call lane also recovers and bypasses effects.
 
-If the first renderer or hold fails while devices are settling, expect `sound route fallback` and, if Sound still owns the default, a hand-back with `hold=confirmed` or `hold=not-needed`. Standard playback carries audio between attempts. Look for `sound route retry scheduled attempt=1 delay_ms=500`, then `sound route retry attempt=1`. Further transient failures use delays of 1000 and 2000 ms. A successful retry logs a new renderer, takeover and `sound route retry recovered attempt=`. If all three retries fail, `sound route retry exhausted` leaves the failure visible in Playback. Check that the adjusted app stays within its saved level through the fallback and takeover.
+If the first renderer or hold fails while devices are settling, expect `sound route fallback` and, if Sound still owns the default, a hand-back with `hold=transition` or `hold=not-needed`. Standard playback carries audio between attempts. Look for `sound route retry scheduled attempt=1 delay_ms=500`, then `sound route retry attempt=1`. Further transient failures use delays of 1000 and 2000 ms. A successful retry logs a new renderer, takeover and `sound route retry recovered attempt=`. If all three retries fail, `sound route retry exhausted` leaves the failure visible in Playback. Check that the adjusted app stays within its saved level through the fallback and takeover.
 
 ## 5. Sleep, wake and rate changes
 
@@ -126,7 +126,7 @@ Expected log after a kill is `sound route hand-back output=… reason=renderer h
 ## 7. Switch Bluetooth and AirPlay
 
 1. After all wired steps pass, connect AirPods at low physical volume with the 8% and mute settings active. Let macOS select them automatically, then test manual selection. Check stereo playback through Sound. Measure the interval between the macOS selection and the Sound reclaim.
-2. Select AirPlay in macOS and watch for the standard mixer to become ready before hand-back. If priming times out, expect one return to physical playback and a `sound route hand-back` timeout log. Stop if the default flaps or the captured level exceeds the saved level.
+2. With an app muted and then at 8%, select AirPlay in macOS. Look for `outcome=default already changed` after the transition hold starts. Repeat by selecting AirPlay in Whoprrr, then repeat on Bluetooth, USB and built-in speakers. For app-initiated hand-back, watch for the standard mixer to prime and the transition hold to confirm before the default moves. If the mixer or hold is slow while Sound still renders, the panel should show that Sound is waiting and the default should remain Sound. `hold=pending` means mute has yet to confirm. An app-initiated switch with `hold=failed` is an error and requires a stopped Sound renderer. Stop if the default flaps or the captured level exceeds the saved level.
 3. Switch back to a supported stereo output. Keep directly routed apps off AirPods during the calls step.
 
 ## 8. Calls with Whoprrr Mic and RØDE
@@ -135,7 +135,7 @@ Expected log after a kill is `sound route hand-back output=… reason=renderer h
 2. Verify the call audio bypasses EQ and effects while the music keeps them. Check the call’s app level. Confirm Whoprrr Mic stays selected and its input meter continues to respond to RØDE. End the call and check normal playback returns. Repeat with RØDE selected directly as the call app’s microphone, and verify that the app retains the user-selected input.
 3. Repeat with AirPods output and Whoprrr Mic input. Stereo should keep the separate lane. Test AirPods hands-free last, with owner approval and at a low physical volume. Keep apps with direct output routing off the AirPods. If the device enters hands-free, confirm macOS takes output back and the selected microphone stays latched. Watch for turned-down audio exceeding its saved level on hand-back.
 
-Expected logs include `call bypass started`, `sound route call lane active=true`, `readback=driverInput call_lane=true` and `sound route call lane active=false`. For hands-free fallback, expect `sound route fallback … reason=Bluetooth hands-free`, a hand-back if Sound owned the default, and `bypass ready`. The orange indicator can appear during a call. Compare the indicator after the call with the result from step 1.
+Expected logs include `call bypass started`, `sound route call lane active=true`, `readback=driverInput call_lane=true` and `sound route call lane active=false`. For hands-free fallback, expect `sound route fallback … reason=Bluetooth hands-free`, a hand-back with `hold=transition` if Sound owned the default, and `bypass ready`. The transition hold should stay active in call mode and release after a compatible mixer resumes. The orange indicator can appear during a call. Compare the indicator after the call with the result from step 1.
 
 ## 9. Restore beta 27
 
