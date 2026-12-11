@@ -15,9 +15,45 @@ func flag(_ n: String, _ d: Double) -> Double {
 }
 
 switch args.first {
-case "sound-guard":
-    guard let previous = args.dropFirst().first else { exit(1) }
-    SoundOutput.watchParent(previousUID: previous)
+case "output-only", "shm-probe":
+    do {
+        if args.first == "output-only" {
+            try runOutputOnly(args.dropFirst(), system: system)
+        } else {
+            try runSharedMemoryProbe(args.dropFirst())
+        }
+    } catch {
+        print(error)
+        exit(1)
+    }
+case "sound-recovery-agent-v3":
+    guard let bundleID = args.dropFirst().first else { exit(1) }
+    SoundOutput.watchRenderer(bundleID: bundleID)
+case "sound-guard-agent":
+    // An old registration may still point into this bundle until the app migrates it.
+    break
+case "sound-diagnostics":
+    let duration = flag("--seconds", 20)
+    guard duration.isFinite, duration > 0 else { exit(1) }
+    var timebase = mach_timebase_info_data_t()
+    mach_timebase_info(&timebase)
+    let millisecondsPerTick = Double(timebase.numer) / Double(timebase.denom) / 1_000_000
+    var previous: [Int64: [Int64]] = [:]
+    let deadline = Date().addingTimeInterval(duration)
+    repeat {
+        guard let rows = SoundOutput.diagnostics() else { print("Sound diagnostics are unavailable"); exit(1) }
+        var current: [Int64: [Int64]] = [:]
+        for row in rows where row.count == 5 {
+            let pid = row[0], client = row[1], registered = row[2], firstOutput = row[3], resolved = row[4]
+            current[client] = row
+            guard row != previous[client] else { continue }
+            let lead = firstOutput > 0 && resolved > 0
+                ? String(format: "%.3f", Double(firstOutput - resolved) * millisecondsPerTick) : "pending"
+            print("sound route client pid=\(pid) id=\(client) registered=\(registered) first_output=\(firstOutput) resolved=\(resolved) lead_ms=\(lead)")
+        }
+        previous = current
+        Thread.sleep(forTimeInterval: 0.05)
+    } while Date() < deadline
 case "plugins":
     // audioprobe plugins [name-substring]: loads each matching effect Audio Unit in a PluginRack, pushes a sine through it, reports.
     let filter = args.dropFirst().first?.lowercased()
@@ -110,4 +146,6 @@ case "pin":
     pinner.stop()
 default:
     print("usage: audioprobe setinput <device> | pin <device> [--seconds 10] | audioprobe list | keepalive <device> [--db -60] [--hz 40] [--pulse 0] [--seconds 10]")
+    print("       audioprobe output-only <device-uid> [--seconds 20] [--level -50]")
+    print("       audioprobe shm-probe [--seconds 40]")
 }

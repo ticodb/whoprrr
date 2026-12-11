@@ -93,6 +93,7 @@ final class DrawerPanel: NSPanel {
         guard !handingOff, let button = statusItem.button, let statusWindow = button.window,
               let screen = statusWindow.screen ?? NSScreen.main else { return }
         if isVisible {
+            AudioModel.logger.notice("audio drawer action=focus")
             if dismissal != nil {
                 Shared.permissions.refresh(.drawerOpened)
                 dismissal = nil
@@ -102,6 +103,7 @@ final class DrawerPanel: NSPanel {
             return
         }
 
+        AudioModel.logger.notice("audio drawer action=open")
         Shared.permissions.refresh(.drawerOpened)
         let statusRect = statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let visible = screen.visibleFrame
@@ -239,6 +241,7 @@ final class DrawerPanel: NSPanel {
 
     func dismiss(animated: Bool = true, endsVisit: Bool = true) {
         guard isVisible, !handingOff else { return }
+        if dismissal == nil { AudioModel.logger.notice("audio drawer action=close") }
         guard animated else { finishDismissal(endsVisit: endsVisit); return }
         guard dismissal == nil else { return }
         let id = UUID()
@@ -256,6 +259,7 @@ final class DrawerPanel: NSPanel {
     }
 
     func beginHandoff() {
+        AudioModel.logger.notice("audio drawer action=handoff")
         handingOff = true
         stopMonitoringDismissal()
         ignoresMouseEvents = true

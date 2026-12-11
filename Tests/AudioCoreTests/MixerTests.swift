@@ -183,8 +183,127 @@ final class MixerTests: XCTestCase {
         var mix = MixSettings()
         mix.set("gg.tico.brwsrrr", volume: 0.25, muted: false, name: "brwsrrr")
         XCTAssertEqual(mix.soundGains(for: playback.update(groups)), [
-            "gg.tico.brwsrrr": 0.25, ":pid:21:com.apple.WebKit.GPU": 0.25,
+            "gg.tico.brwsrrr": 0.25, "@prefix:gg.tico.brwsrrr.": 0.25, ":pid:21:com.apple.WebKit.GPU": 0.25,
+            "com.apple.Safari": 1, "@prefix:com.apple.Safari.": 1, ":pid:31:com.apple.WebKit.GPU": 1, "@pending": 0.25,
         ])
+    }
+
+    func testClassifiedNonAppAudioEscapesPendingMuteWithoutRaisingSavedApps() {
+        var mix = MixSettings()
+        mix.set("com.spotify.client", volume: 1, muted: true, name: "Spotify")
+        let spotify = MixRunningApp(pid: 10, id: "com.spotify.client", name: "Spotify")
+        let processes = [
+            MixProcess(objectID: 21, pid: 21, bundleID: nil, ancestors: [], isPlaying: true),
+            MixProcess(objectID: 22, pid: 22, bundleID: "com.apple.avconferenced", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 23, pid: 23, bundleID: "com.apple.VoiceOver", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 24, pid: 24, bundleID: "org.mozilla.plugincontainer", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 25, pid: 25, bundleID: "us.zoom.CptHost", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 26, pid: 26, bundleID: nil, ancestors: [10], isPlaying: true),
+            MixProcess(objectID: 27, pid: 27, bundleID: "com.spotify.client.helper", ancestors: [], isPlaying: true),
+            MixProcess(objectID: 28, pid: 28, bundleID: "com.apple.WebKit.GPU", ancestors: [], isPlaying: true),
+        ]
+        let classifications = Dictionary(uniqueKeysWithValues: processes.map {
+            (SoundClientAddress(pid: $0.pid, bundleID: $0.bundleID), $0.soundOwner(in: [spotify], byPID: [10: spotify]))
+        })
+        let levels = mix.soundGains(for: [], classified: classifications)
+        XCTAssertEqual(levels["@pending"], 0)
+        XCTAssertEqual(levels[":pid:21"], 1)
+        XCTAssertEqual(levels[":pid:22:com.apple.avconferenced"], 1)
+        XCTAssertEqual(levels[":pid:23:com.apple.VoiceOver"], 1)
+        XCTAssertEqual(levels[":pid:24:org.mozilla.plugincontainer"], 1)
+        XCTAssertEqual(levels[":pid:25:us.zoom.CptHost"], 1)
+        XCTAssertEqual(levels[":pid:26"], 0)
+        XCTAssertEqual(levels[":pid:27:com.spotify.client.helper"], 0)
+        XCTAssertEqual(levels[":pid:28:com.apple.WebKit.GPU"], 0)
+
+        mix.set("us.zoom.xos", volume: 0.25, muted: false, name: "Zoom")
+        XCTAssertEqual(mix.soundGains(for: [], classified: classifications)[":pid:25:us.zoom.CptHost"], 0.25)
+    }
+
+    func testSoundReplaysTheWholeDriverStateOnASameDeviceRebuild() throws {
+        var state = SoundDriverState()
+        let table: [String: Float] = ["@pending": 0, "com.spotify.client": 0, ":pid:22": 1]
+        let calls: [Int32] = [22]
+        var gainWrites: [[String: Float]] = []
+        var callWrites: [[Int32]] = []
+        func apply(rebuilding: Bool, calls: [Int32]) throws {
+            try state.publish(gains: table, calls: calls, rebuilding: rebuilding,
+                              writeGains: { gainWrites.append($0) }, writeCalls: { callWrites.append($0) })
+        }
+
+        try apply(rebuilding: false, calls: calls)
+        try apply(rebuilding: false, calls: calls)
+        XCTAssertEqual(gainWrites, [table])
+        XCTAssertEqual(callWrites, [calls])
+        try apply(rebuilding: true, calls: calls)
+        XCTAssertEqual(gainWrites, [table, table])
+        XCTAssertEqual(callWrites, [calls, calls])
+
+        try apply(rebuilding: false, calls: [])
+        try apply(rebuilding: true, calls: [])
+        XCTAssertEqual(gainWrites, [table, table, table])
+        XCTAssertEqual(callWrites, [calls, calls, [], []])
+    }
+
+    func testTapReadbackReportsBothPeaksEvenWhenSamplesDiffer() throws {
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 1, 4, false))
+        defer { whoprrr_mixer_destroy(mixer) }
+        let input = AudioBufferList.allocate(maximumBuffers: 1)
+        defer { free(input.unsafeMutablePointer) }
+        input.count = 1
+        var levels = WhoprrrReadbackLevels()
+        var stereo: [Float] = [0, -1, 0.75, 0]
+        stereo.withUnsafeMutableBufferPointer { samples in
+            input[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 16, mData: samples.baseAddress)
+            whoprrr_mixer_verify_readback(mixer, input.unsafePointer, 0, false,
+                                         [0.125, 0], [0, -0.125], 2, 4)
+            XCTAssertFalse(whoprrr_mixer_take_readback_levels(mixer, &levels))
+            samples[1] = 0
+            whoprrr_mixer_verify_readback(mixer, input.unsafePointer, 0, false,
+                                         [0, 0], [0, 0], 2, 4)
+        }
+        XCTAssertEqual(whoprrr_mixer_readback_evidence(mixer), 2)
+        XCTAssertTrue(whoprrr_mixer_take_readback_levels(mixer, &levels))
+        XCTAssertEqual(levels.driverPeak, 0.125)
+        XCTAssertEqual(levels.tapPeak, 1)
+        XCTAssertFalse(whoprrr_mixer_take_readback_levels(mixer, &levels))
+    }
+
+    func testTapReadbackReportsSilenceWithoutCountingItAsAMatch() throws {
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 2, 4, false))
+        defer { whoprrr_mixer_destroy(mixer) }
+        let input = AudioBufferList.allocate(maximumBuffers: 2)
+        defer { free(input.unsafeMutablePointer) }
+        input.count = 2
+        var levels = WhoprrrReadbackLevels()
+        var left: [Float] = [0, 0], right: [Float] = [0, 0]
+        left.withUnsafeMutableBufferPointer { tapLeft in
+            right.withUnsafeMutableBufferPointer { tapRight in
+                input[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 8, mData: tapLeft.baseAddress)
+                input[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 8, mData: tapRight.baseAddress)
+                whoprrr_mixer_verify_readback(mixer, input.unsafePointer, 0, true, [0, 0], [0, 0], 2, 2)
+                XCTAssertEqual(whoprrr_mixer_readback_evidence(mixer), 0)
+                XCTAssertTrue(whoprrr_mixer_take_readback_levels(mixer, &levels))
+                XCTAssertEqual(levels.driverPeak, 0)
+                XCTAssertEqual(levels.tapPeak, 0)
+
+                tapRight[1] = -0.25
+                whoprrr_mixer_verify_readback(mixer, input.unsafePointer, 0, true, [0, 0], [0, -0.25], 2, 2)
+                XCTAssertEqual(whoprrr_mixer_readback_evidence(mixer), 1)
+                XCTAssertTrue(whoprrr_mixer_take_readback_levels(mixer, &levels))
+                XCTAssertEqual(levels.driverPeak, 0.25)
+                XCTAssertEqual(levels.tapPeak, 0.25)
+            }
+        }
+    }
+
+    func testCallKeepsItsSignalAndTheSumStaysWithinOutputRange() {
+        var left: [Float] = [0, 1, -0.25]
+        var right: [Float] = [0, -1, 0.25]
+        let call: [Float] = [0.5, -0.5, 0.75, -0.75, 0.5, -0.5]
+        whoprrr_mixer_add_call(&left, &right, call, 3)
+        XCTAssertEqual(left, [0.5, 1, 0.25])
+        XCTAssertEqual(right, [-0.5, -1, -0.25])
     }
 
     func testDormantAudioClientsStayHiddenAndHeardAppsSurvivePauses() throws {

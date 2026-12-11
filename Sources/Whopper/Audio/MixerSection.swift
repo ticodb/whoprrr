@@ -62,9 +62,15 @@ struct MixerSection: View {
             message("Capture is unavailable. Apps may play at their macOS levels. Your mixer settings are kept.")
         }
         if let app = model.callBypassApps.first {
-            message(model.callBypassApps.count == 1
-                    ? "\(app) plays directly while it uses the mic."
-                    : "Apps using the mic play directly.")
+            if model.settings.useSoundByDefault, case .running = model.soundState {
+                message(model.callBypassApps.count == 1
+                        ? "\(app) plays without effects while it uses the mic."
+                        : "Apps using the mic play without effects.")
+            } else {
+                message(model.callBypassApps.count == 1
+                        ? "\(app) plays directly while it uses the mic."
+                        : "Apps using the mic play directly.")
+            }
         }
         let channels = rows
         let running = channels.filter { $0.app != nil }

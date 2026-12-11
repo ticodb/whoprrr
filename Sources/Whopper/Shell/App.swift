@@ -43,11 +43,13 @@ enum Shared {
 
     static func openSection(_ page: AppPage) {
         guard let placement = drawer.visiblePlacement else { showWindow(page: page); return }
+        AudioModel.logger.notice("audio drawer action=open-section")
         if nav.drawerPage == nil { drawer.resizeForSection(placement.sectionSize) }
         nav.openDrawerSection(page)
     }
 
     static func closeDrawerSection() {
+        AudioModel.logger.notice("audio drawer action=return-to-overview")
         drawer.resizeForOverview()
         nav.returnToOverview()
     }
@@ -631,6 +633,7 @@ struct WhopperApp: App {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             let profile: String
             switch Bundle.main.bundleIdentifier {
+            case "gg.tico.whopper.qa.sound": profile = "Whoprrr Sound QA"
             case "gg.tico.whopper.qa.call": profile = "Whopper Call QA"
             case "gg.tico.whopper.qa.notify2": profile = "Whopper Notify QA 2"
             case "gg.tico.whopper.qa.rebuild": profile = "Whopper Rebuild QA"

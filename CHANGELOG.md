@@ -4,6 +4,8 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 
 ## Unreleased
 
+- **Whoprrr Sound needs driver v4.** If you use **Try Whoprrr Sound**, update the driver in Audio settings. Updating restarts Core Audio. Rolling back to beta 27 or 26 also requires restoring the previous driver. Whoprrr Sound reports output latency to macOS. A new client may start at the lowest saved level until Whoprrr identifies it. Audio with no saved adjustment returns to full level after identification.
+
 ## 0.9.0 beta 24
 
 - Copy your Trial ID from the menu bar panel, About, Help or the pause screen if you need to write to us.

@@ -24,7 +24,11 @@ if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then
   BUNDLE_ID=gg.tico.whopper.qa.beta
   LABEL="1.0 beta QA"
   QA=true
-  if [[ "${WHOPRRR_CALL_QA:-0}" == 1 ]]; then
+  if [[ "${WHOPRRR_SOUND_QA:-0}" == 1 ]]; then
+    APP_NAME="Whoprrr Sound QA"
+    BUNDLE_ID=gg.tico.whopper.qa.sound
+    LABEL="Sound QA"
+  elif [[ "${WHOPRRR_CALL_QA:-0}" == 1 ]]; then
     APP_NAME="Whoprrr Call QA"
     BUNDLE_ID=gg.tico.whopper.qa.call
     LABEL="Call QA"
@@ -153,16 +157,40 @@ if [[ "$QA" == true ]]; then
 fi
 
 # Virtual microphone driver, embedded so the app can install it on request.
-./Driver/build-driver.sh >/dev/null
-cp -R Driver/build/WhopperMic.driver "$APP/Contents/Resources/"
+if [[ "${WHOPRRR_REUSE_DRIVERS:-0}" != 1 ]]; then
+  ./Driver/build-driver.sh >/dev/null
+fi
+cp -R "${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperMic.driver" "$APP/Contents/Resources/"
 
 if [[ "$SOUND" == true ]]; then
-  ./Driver/build-driver.sh sound >/dev/null
-  cp -R Driver/build/WhopperSound.driver "$APP/Contents/Resources/"
+  if [[ "${WHOPRRR_REUSE_DRIVERS:-0}" != 1 ]]; then
+    SIGN_IDENTITY="$SIGN" ./Driver/build-driver.sh sound >/dev/null
+  fi
+  SOUND_DRIVER="${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperSound.driver"
+  if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SOUND_DRIVER/Contents/Info.plist")" != gg.tico.whopper.sound ]]; then
+    echo "Refusing to bundle a non-production Sound driver." >&2
+    exit 1
+  fi
+  cp -R "$SOUND_DRIVER" "$APP/Contents/Resources/"
   swift build -c "$CONFIG" --product audioprobe
   mkdir -p "$APP/Contents/Helpers"
   cp "$(dirname "$BIN")/audioprobe" "$APP/Contents/Helpers/WhoprrrSoundGuard"
   remove_build_rpaths "$APP/Contents/Helpers/WhoprrrSoundGuard"
+  # Keep the old plist available to SMAppService.unregister() during migration.
+  mkdir -p "$APP/Contents/Library/LaunchAgents"
+  GUARD_LABEL="$BUNDLE_ID.sound-guard"
+  cat > "$APP/Contents/Library/LaunchAgents/$GUARD_LABEL.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$GUARD_LABEL</string>
+  <key>BundleProgram</key><string>Contents/Helpers/WhoprrrSoundGuard</string>
+  <key>ProgramArguments</key><array>
+    <string>WhoprrrSoundGuard</string><string>sound-guard-agent</string><string>$GUARD_LABEL</string>
+  </array>
+  <key>ProcessType</key><string>Background</string>
+</dict></plist>
+PLIST
 fi
 
 # Sparkle's nested code, signed inside-out (XPC services, Autoupdate, Updater.app, then the framework) with the
@@ -171,7 +199,7 @@ SPK="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
 if [[ "$SIGN" == "-" || "$SIGN" == "$LOCAL_IDENTITY" ]]; then SPK_OPTS=(); else SPK_OPTS=(--options runtime --timestamp); fi
 if [[ "$SOUND" == true ]]; then
   codesign --force "${SPK_OPTS[@]}" --sign "$SIGN" "$APP/Contents/Resources/WhopperSound.driver" >/dev/null
-  codesign --force "${SPK_OPTS[@]}" --sign "$SIGN" "$APP/Contents/Helpers/WhoprrrSoundGuard" >/dev/null
+  codesign --force "${SPK_OPTS[@]}" --sign "$SIGN" --identifier "$GUARD_LABEL" "$APP/Contents/Helpers/WhoprrrSoundGuard" >/dev/null
 fi
 for part in "$SPK/XPCServices/Installer.xpc" "$SPK/XPCServices/Downloader.xpc"; do
   codesign --force "${SPK_OPTS[@]}" --preserve-metadata=entitlements --sign "$SIGN" "$part" >/dev/null

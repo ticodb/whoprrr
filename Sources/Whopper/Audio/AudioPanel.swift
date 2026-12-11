@@ -55,9 +55,22 @@ struct AudioPanel: View {
         }
     }
 
+    private var soundStartTitle: String {
+        if case .failed = m.soundState { return "Retry Whoprrr Sound" }
+        return m.settings.useSoundByDefault ? "Start Whoprrr Sound" : "Try Whoprrr Sound"
+    }
+
     private var soundSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             PlaybackReadout(showPrivacy: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Use Whoprrr Sound by default", isOn: Binding(
+                    get: { m.settings.useSoundByDefault }, set: m.setSoundByDefault
+                ))
+                Text("macOS shows Whoprrr Sound as the output while the equalizer is on.")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack { playbackActions }
                 VStack(alignment: .leading, spacing: 7) { playbackActions }
@@ -79,11 +92,11 @@ struct AudioPanel: View {
                         Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
                     }
                     switch m.soundState {
-                    case .running, .reconnecting, .starting:
+                    case .running, .reconnecting, .starting, .waitingToReturn:
                         Text("Return to standard playback to change the driver.").font(Brand.caption).foregroundStyle(.secondary)
                     case .off, .failed:
                         HStack {
-                            if m.soundDriver != .ready {
+                            if m.soundDriver != .ready || m.soundDriverUpdateAvailable {
                                 Button(m.soundDriver == .missing ? "Install driver" : "Update driver") {
                                     changeSoundDriver(install: true)
                                 }.buttonStyle(.brandQuiet)
@@ -102,13 +115,15 @@ struct AudioPanel: View {
         switch m.soundState {
         case .starting, .running, .reconnecting:
             Button("Return to standard playback") { m.stopSound() }.buttonStyle(.brandQuiet)
+        case .waitingToReturn:
+            EmptyView()
         case .off, .failed:
             if m.soundDriver != .ready {
                 Button("Open driver settings") { soundDetails = true }.buttonStyle(.brandQuiet)
             } else if !m.settings.eq.enabled {
                 Button("Open Equalizer") { nav.audioSection = .equalizer }.buttonStyle(.brandQuiet)
             } else {
-                Button(m.lastSoundTransition == nil ? "Try Whoprrr Sound" : "Retry Whoprrr Sound") { m.startSound() }
+                Button(soundStartTitle) { m.startSound() }
                     .buttonStyle(.brandQuiet).disabled(!m.canStartSound)
             }
         }
@@ -125,7 +140,7 @@ struct AudioPanel: View {
     }
 
     private func changeSoundDriver(install: Bool) {
-        let action = install ? (m.soundDriver == .needsUpdate ? "Update" : "Install") : "Remove"
+        let action = install ? (m.soundDriver == .missing ? "Install" : "Update") : "Remove"
         Shared.confirm("\(action) the Whoprrr Sound driver?",
                        message: install
                         ? "macOS asks for administrator approval. Playback briefly stops while macOS loads the driver."
@@ -243,14 +258,18 @@ struct PlaybackReadout: View {
             Text("Physical output: \(audio.playbackOutputName)").font(Brand.callout)
             if case .failed(let reason) = audio.soundState {
                 Text(reason).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if case .waitingToReturn = audio.soundState {
+                Text("Whoprrr Sound is waiting to switch so your apps stay at their saved levels.")
+                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if audio.settings.eq.enabled && AppInfo.mixerEnabled {
                 Text(audio.appLevelsAreActive ? "App levels are active for captured audio." : "App levels are saved. They’ll apply when audio processing resumes.")
                     .font(Brand.caption).foregroundStyle(.secondary)
             }
-            if showPrivacy, case .running = audio.soundState {
-                Divider()
-                Text("macOS may show the orange microphone indicator while Sound uses its virtual playback input. This route does not open your physical microphone. Whoprrr processes playback on this Mac.")
+            if showPrivacy, audio.soundUsesBackup {
+                Text("macOS shows the microphone light while Sound uses its backup path. Whoprrr isn't recording.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }

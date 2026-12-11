@@ -172,11 +172,25 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
     private let lock = NSLock()
     private var handlers: [UUID: @Sendable () -> Void] = [:]
     private var installed = false
+    private let notifications = DispatchQueue(label: "gg.tico.whopper.audio.listen")
+    private let installListeners: (DispatchQueue, @escaping @Sendable () -> Void) -> Void
+    private var changePending = false // notifications queue only
     private static let selectors: [AudioObjectPropertySelector] = [
         kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDefaultOutputDevice,
     ]
 
-    public init() {}
+    public convenience init() {
+        self.init { queue, notify in
+            for selector in Self.selectors {
+                var address = HAL.address(selector)
+                AudioObjectAddPropertyListenerBlock(HAL.system, &address, queue) { _, _ in notify() }
+            }
+        }
+    }
+
+    init(installListeners: @escaping (DispatchQueue, @escaping @Sendable () -> Void) -> Void) {
+        self.installListeners = installListeners
+    }
 
     public func devices() -> [AudioDeviceInfo] { queue.sync { HAL.allDevices().filter { !$0.isWhopperInternal } } }
 
@@ -199,15 +213,22 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
         let token = UUID()
         lock.lock(); handlers[token] = handler; let needInstall = !installed; installed = true; lock.unlock()
         if needInstall {
-            for sel in Self.selectors {
-                var a = HAL.address(sel)
-                AudioObjectAddPropertyListenerBlock(HAL.system, &a, DispatchQueue(label: "gg.tico.whopper.audio.listen")) { [weak self] _, _ in
-                    self?.fire()
-                }
-            }
+            installListeners(notifications) { [weak self] in self?.scheduleChange() }
         }
         return { [weak self] in
             self?.lock.lock(); self?.handlers[token] = nil; self?.lock.unlock()
+        }
+    }
+
+    private func scheduleChange() {
+        // A device refresh reads multiple HAL properties. Batch notifications from
+        // a restart before asking consumers to re-enumerate the same hardware.
+        guard !changePending else { return }
+        changePending = true
+        notifications.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+            guard let self else { return }
+            self.changePending = false
+            self.fire()
         }
     }
 
