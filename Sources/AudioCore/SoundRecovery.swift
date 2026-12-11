@@ -167,25 +167,46 @@ final class SoundRecovery {
         if isRunning { return }
         let domain = Self.domain
         let target = "\(domain)/\(job.label)"
-        let loaded = Self.launchctl("print", target) == 0
-        let result = loaded ? Self.launchctl("kickstart", target) : Self.launchctl("bootstrap", domain, job.plist.path)
-        if result == 0 || isRunning {
-            let deadline = DispatchTime.now() + .seconds(2)
-            let retryAt = DispatchTime.now() + .milliseconds(750)
-            var canRetry = loaded
-            repeat {
-                if isRunning { return }
-                if canRetry, DispatchTime.now() >= retryAt {
-                    // The previous lease may have ended while kickstart was deciding whether to launch.
-                    canRetry = false
-                    _ = Self.launchctl("kickstart", target)
-                }
-                Thread.sleep(forTimeInterval: 0.05)
-            } while DispatchTime.now() < deadline
-        }
+        let launchDeadline = DispatchTime.now() + .seconds(2)
+        let loaded = Self.launchctl(["print", target], deadline: launchDeadline) == 0
+        let arguments = loaded ? ["kickstart", target] : ["bootstrap", domain, job.plist.path]
+        let result = Self.launchctl(arguments, deadline: launchDeadline)
+        if isRunning { return }
+        if result == 0, Self.waitForAcknowledgement(
+            now: { .now() },
+            sleepUntil: { deadline in
+                let now = DispatchTime.now().uptimeNanoseconds
+                Thread.sleep(forTimeInterval: Double(max(deadline.uptimeNanoseconds, now) - now) / 1_000_000_000)
+            },
+            acknowledged: { self.isRunning },
+            kickstartAgain: loaded ? { deadline in
+                _ = Self.launchctl(["kickstart", target], deadline: deadline)
+            } : nil
+        ) { return }
         try checkApproval()
         MixerTrace.logger.error("sound route recovery did not acknowledge the lease, launchctl status=\(result)")
         throw SoundSession.Problem.watchdog
+    }
+
+    static func waitForAcknowledgement(now: () -> DispatchTime, sleepUntil: (DispatchTime) -> Void,
+                                       acknowledged: () -> Bool, kickstartAgain: ((DispatchTime) -> Void)?) -> Bool {
+        let start = now()
+        let deadline = start + .seconds(3)
+        let retryAt = start + .milliseconds(750)
+        var retry = kickstartAgain
+        while true {
+            let time = now()
+            guard time <= deadline else { return false }
+            if acknowledged() { return true }
+            guard time < deadline else { return false }
+            if let kickstart = retry, time >= retryAt {
+                // The previous lease may have ended during the first kickstart.
+                retry = nil
+                kickstart(min(deadline, time + .milliseconds(250)))
+            } else {
+                sleepUntil(min(deadline, time + .milliseconds(50)))
+            }
+        }
     }
 
     private func checkApproval() throws {
@@ -201,6 +222,7 @@ final class SoundRecovery {
         }
     }
 
+    // A helper that has taken over playback still counts: the app has to pass this check to take it back.
     private var isRunning: Bool {
         runningAgent?.session == session
     }
@@ -280,14 +302,28 @@ final class SoundRecovery {
     private static var domain: String { "gui/\(getuid())" }
 
     private static func launchctl(_ arguments: String...) -> Int32 {
+        launchctl(arguments, deadline: nil)
+    }
+
+    private static func launchctl(_ arguments: [String], deadline: DispatchTime?) -> Int32 {
+        if let deadline, DispatchTime.now() >= deadline { return -1 }
         let command = Process()
         command.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         command.arguments = arguments
         command.standardOutput = FileHandle.nullDevice
         command.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        if deadline != nil { command.terminationHandler = { _ in exited.signal() } }
         do { try command.run() }
         catch { return -1 }
-        command.waitUntilExit()
+        if let deadline {
+            if exited.wait(timeout: deadline) == .timedOut {
+                command.terminate()
+                return -1
+            }
+        } else {
+            command.waitUntilExit()
+        }
         return command.terminationStatus
     }
 

@@ -3,6 +3,57 @@ import XCTest
 @testable import AudioCore
 
 final class SoundRecoveryTests: XCTestCase {
+    func testLateAcknowledgementSucceedsAfterOneKickstart() {
+        let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+        var time = start
+        var kickstarts: [DispatchTime] = []
+
+        XCTAssertTrue(SoundRecovery.waitForAcknowledgement(
+            now: { time },
+            sleepUntil: { time = $0 },
+            acknowledged: { time >= start + .milliseconds(2_200) },
+            kickstartAgain: { _ in kickstarts.append(time) }
+        ))
+        XCTAssertEqual(time, start + .milliseconds(2_200))
+        XCTAssertEqual(kickstarts, [start + .milliseconds(750)])
+    }
+
+    func testMissingAcknowledgementTimesOutWithoutAnotherBootstrap() {
+        let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+        var time = start
+
+        XCTAssertFalse(SoundRecovery.waitForAcknowledgement(
+            now: { time },
+            sleepUntil: { time = $0 },
+            acknowledged: { false },
+            kickstartAgain: nil
+        ))
+        XCTAssertEqual(time, start + .seconds(3))
+    }
+
+    func testPromptAcknowledgementSkipsKickstartAndSleep() {
+        let time = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+
+        XCTAssertTrue(SoundRecovery.waitForAcknowledgement(
+            now: { time },
+            sleepUntil: { _ in XCTFail("An acknowledged lease should not wait") },
+            acknowledged: { true },
+            kickstartAgain: { _ in XCTFail("An acknowledged lease should not restart the helper") }
+        ))
+    }
+
+    func testWakeAfterDeadlineCannotAcceptLateAcknowledgement() {
+        let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+        var time = start
+
+        XCTAssertFalse(SoundRecovery.waitForAcknowledgement(
+            now: { time },
+            sleepUntil: { _ in time = start + .milliseconds(3_001) },
+            acknowledged: { time > start },
+            kickstartAgain: { _ in XCTFail("The kickstart cannot run after the deadline") }
+        ))
+    }
+
     func testJobKeepsTheSameExecutableAcrossAppUpdates() throws {
         let files = FileManager.default
         let scratch = ProcessInfo.processInfo.environment["WHOPRRR_TEST_SCRATCH"].map { URL(fileURLWithPath: $0) }

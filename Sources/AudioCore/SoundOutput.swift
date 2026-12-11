@@ -391,7 +391,7 @@ final class SoundSession {
                 rateLocked = true
             }
             chain = try Self.makeRenderer(sound: sound, output: output, rate: rate, settings: settings, rack: rack,
-                                          readback: readback, ring: ring, calls: !callPIDs.isEmpty, primed: primed)
+                                          readback: readback, ring: ring, calls: !callPIDs.isEmpty, primed: true)
         } catch {
             if SoundOutput.currentUID() != SoundOutput.uid {
                 try? Self.writeCallPIDs([], on: sound)
@@ -413,10 +413,12 @@ final class SoundSession {
             guard volumeBridge.attach(to: output) else { throw Problem.volumeControl }
             try trackRecoveryRenderer(floor: .init(mix: mix, apps: apps))
             try routeLock.close()
+            // Callback timestamps keep the lease alive while the primed renderer stays silent.
             try recovery.start()
             try checkHeartbeat()
             try takeDefault(expected: current.uid, restoredUID: adopting ? previous.uid : nil)
             if SoundRecovery.restoreVolume(on: output) { volumeBridge.synchronize(output: output) }
+            if !primed { activateRenderer() }
             MixerTrace.logger.notice("Sound started output=\(output.name, privacy: .private) hardware_input_channels=\(output.inputChannels)")
         } catch {
             stop()
