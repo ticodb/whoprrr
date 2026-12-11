@@ -1,24 +1,63 @@
 import AudioCore
+import DisplayCore
 import SwiftUI
+import WhopperKit
 
 struct MacVolumeControl: View {
     @EnvironmentObject private var nav: WindowNav
+    @EnvironmentObject private var audio: AudioModel
+    @EnvironmentObject private var displays: AppModel
+    @EnvironmentObject private var features: FeatureStore
     @Environment(\.isMainWindow) private var isMainWindow
     @StateObject private var model = MacVolumeModel(control: CoreAudioMacVolume())
+    @State private var defaultOutput: AudioDeviceInfo?
+    @State private var reportedVolumeOn: DisplayTarget?
 
     private var surfaceIsOpen: Bool { isMainWindow ? nav.windowOpen : nav.drawerOpen }
+    private var disabledOutputID: UInt32? { model.state.volume == nil ? model.state.deviceID : nil }
+
+    private var displayLink: DisplayVolumeLink? {
+        guard features.isEnabled(.display), displays.registry.snapshotIsCurrent else { return nil }
+        return DisplayVolumeLink.match(volume: model.state, defaultOutput: defaultOutput,
+                                       soundState: audio.soundState, devices: audio.devices,
+                                       snapshot: displays.registry.snapshot, reportedVolumeOn: reportedVolumeOn)
+    }
 
     var body: some View {
+        let outputID = disabledOutputID
+        let link = displayLink
         MacVolumeRow(state: model.state,
                      value: Binding(get: { model.state.volume ?? 0 }, set: model.setVolume),
-                     editingChanged: model.editingChanged, toggleMute: model.toggleMute)
+                     editingChanged: model.editingChanged, toggleMute: model.toggleMute,
+                     openDisplayVolume: link?.canOpen == true ? openDisplayVolume : nil)
             .onAppear { updateObservation(surfaceIsOpen) }
             .onChange(of: surfaceIsOpen) { _, isOpen in updateObservation(isOpen) }
             .onDisappear { model.stop() }
+            .task(id: outputID) { await readDefaultOutput(outputID) }
+            .task(id: link?.target) { await verifyVolume(on: link?.target) }
     }
 
     private func updateObservation(_ isOpen: Bool) {
         if isOpen { model.start() } else { model.stop() }
+    }
+
+    private func readDefaultOutput(_ id: UInt32?) async {
+        guard let id else { defaultOutput = nil; return }
+        let info = await Task.detached { CoreAudioSystem.shared.deviceInfo(for: id) }.value
+        if !Task.isCancelled { defaultOutput = info }
+    }
+
+    private func verifyVolume(on target: DisplayTarget?) async {
+        guard let target else { reportedVolumeOn = nil; return }
+        let value = try? await displays.controller.read(.volume, target: target, logFailures: false)
+        if !Task.isCancelled { reportedVolumeOn = value == nil ? nil : target }
+    }
+
+    private func openDisplayVolume() {
+        guard let link = displayLink, link.canOpen else { return }
+        displays.select(link.target.uuid)
+        if isMainWindow { nav.page = .feature(.display) }
+        else { Shared.openSection(.feature(.display)) }
     }
 }
 

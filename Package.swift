@@ -45,7 +45,7 @@ let package = Package(
                 sources: ["ProbeShared.c"]),
         .executableTarget(name: "audioprobe", dependencies: ["AudioCore", "CWhoprrrProbe"], path: "Sources/audioprobe"),
         .executableTarget(name: "Whopper", dependencies: ["DisplayCore", "WhopperKit", "AudioCore", "WindowCore", "ClipboardCore", "InputCore", "LogitechCore", .product(name: "Sparkle", package: "Sparkle")], path: "Sources/Whopper"),
-        .testTarget(name: "WhopperTests", dependencies: ["Whopper", "WhopperKit", "AudioCore"]),
+        .testTarget(name: "WhopperTests", dependencies: ["Whopper", "WhopperKit", "AudioCore", "DisplayCore"]),
         .testTarget(name: "DisplayCoreTests", dependencies: ["DisplayCore"], path: "Tests/DisplayCoreTests"),
         .target(name: "CSoundRingFixtures", path: "Tests/CSoundRingFixtures"),
         .testTarget(name: "AudioCoreTests", dependencies: ["AudioCore", "CMixerDSP", "CSoundRingFixtures"], path: "Tests/AudioCoreTests"),
