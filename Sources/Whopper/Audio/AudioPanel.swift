@@ -75,8 +75,6 @@ struct AudioPanel: View {
                 HStack { playbackActions }
                 VStack(alignment: .leading, spacing: 7) { playbackActions }
             }
-            Text("Use your Mac volume keys for listening level. App volumes balances individual apps before the mix.")
-                .font(Brand.caption).foregroundStyle(.secondary)
             if let transition = m.lastSoundTransition {
                 DisclosureRow("Last playback change") {
                     Text(transition).font(Brand.caption).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
@@ -134,7 +132,7 @@ struct AudioPanel: View {
     private var driverStatus: String {
         switch m.soundDriver {
         case .missing: return "Whoprrr Sound driver is not installed."
-        case .needsUpdate: return "Whoprrr Sound driver update available."
+        case .needsUpdate: return "Whoprrr Sound needs driver v\(SoundOutput.minimumDriverVersion). Update it here to use Whoprrr Sound."
         case .ready: return "Whoprrr Sound driver installed."
         }
     }

@@ -194,6 +194,9 @@ public final class CoreAudioSystem: AudioSystem, @unchecked Sendable {
 
     public func devices() -> [AudioDeviceInfo] { queue.sync { HAL.allDevices().filter { !$0.isWhopperInternal } } }
 
+    /// Includes internal devices when the caller already has a specific HAL object ID.
+    public func deviceInfo(for id: UInt32) -> AudioDeviceInfo? { queue.sync { HAL.info(id) } }
+
     public func defaultInputUID() -> String? {
         queue.sync { HAL.defaultDevice(kAudioHardwarePropertyDefaultInputDevice).flatMap { HAL.string($0, kAudioDevicePropertyDeviceUID) } }
     }

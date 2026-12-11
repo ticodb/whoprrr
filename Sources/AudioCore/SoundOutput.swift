@@ -9,6 +9,7 @@ public enum SoundOutput {
     public static let uid = "gg.tico.whopper.sound"
     public static let driverPath = "/Library/Audio/Plug-Ins/HAL/WhopperSound.driver"
     public static let driverBundle = "WhopperSound.driver"
+    public static let minimumDriverVersion = 7
     static let defaultOutput = kAudioHardwarePropertyDefaultOutputDevice
 
     public static func diagnostics() -> [[Int64]]? {
@@ -410,7 +411,8 @@ final class SoundSession {
         do {
             if hasCallLane { MixerTrace.logger.notice("sound route call lane active=true processes=\(callPIDs.count)") }
             publishTiming(for: chain, output: output)
-            guard volumeBridge.attach(to: output) else { throw Problem.volumeControl }
+            guard volumeBridge.attach(to: output, beforeTakeover: SoundOutput.currentUID() != SoundOutput.uid)
+            else { throw Problem.volumeControl }
             try trackRecoveryRenderer(floor: .init(mix: mix, apps: apps))
             try routeLock.close()
             try recovery.start()

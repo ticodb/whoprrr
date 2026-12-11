@@ -1,46 +1,76 @@
 // Sound's native controls mirror the physical device. No gain is applied here.
 enum { kObjectID_Volume = 5, kObjectID_Mute = 6, kSoundVolumeState = 'wsvc' };
 static const Float32 kMinControlDB = -96;
+// Rate changes carry a sample rate as their action. Reserve the high bit for
+// volume topology and use the remaining bits to identify the pending request.
+static const UInt64 kSoundVolumeConfigBit = UINT64_C(1) << 63;
 typedef struct {
     Float32 volume;
-    SInt64 mute, volumeRevision, muteRevision;
+    SInt64 mute;
+} SoundVolumeControls;
+typedef struct {
+    SoundVolumeControls controls;
+    SInt64 volumeRevision, muteRevision;
 } SoundVolumeState;
 
 // Negative values mean the physical device does not offer that control.
-static SoundVolumeState gSoundVolume = { .volume = -1, .mute = -1 };
+// wsvc tracks the latest physical mirror. Native controls keep a separate
+// snapshot so their availability changes only in the host's perform callback.
+// All four fields of driver state below are guarded by gMutex.
+static SoundVolumeState gSoundVolume = { .controls = { -1, -1 } };
+static SoundVolumeControls gPublishedSoundVolume = { -1, -1 };
+static UInt64 gNextSoundVolumeConfig;
+static UInt64 gPendingSoundVolumeConfig;
 
-static SoundVolumeState ReadSoundVolume(void) {
+static SoundVolumeControls ReadSoundVolumeControls(void) {
     pthread_mutex_lock(&gMutex);
-    SoundVolumeState state = gSoundVolume;
+    SoundVolumeControls controls = gPublishedSoundVolume;
     pthread_mutex_unlock(&gMutex);
-    return state;
+    return controls;
 }
 
-static void NotifySoundVolume(SoundVolumeState before, SoundVolumeState after) {
-    if (!gHost) return;
-    if ((before.volume < 0) != (after.volume < 0) || (before.mute < 0) != (after.mute < 0)) {
-        const AudioObjectPropertyAddress topology[] = {
-            { kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
-            { kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain },
-            { kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
-            { kAudioObjectPropertyControlList, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain },
-        };
-        gHost->PropertiesChanged(gHost, kObjectID_Device, 4, topology);
+static Boolean IsSoundVolumeConfigChange(UInt64 action) { return (action & kSoundVolumeConfigBit) != 0; }
+
+static Boolean AvailabilityChanged(SoundVolumeControls before, SoundVolumeControls after) {
+    return (before.volume < 0) != (after.volume < 0) || (before.mute < 0) != (after.mute < 0);
+}
+
+static OSStatus PerformSoundVolumeConfigChange(UInt64 action) {
+    pthread_mutex_lock(&gMutex);
+    if (action != gPendingSoundVolumeConfig) {
+        pthread_mutex_unlock(&gMutex);
+        return kAudioHardwareIllegalOperationError;
     }
-    if (before.volume != after.volume && after.volume >= 0) {
+    // A newer mirror may have replaced or withdrawn the requested controls
+    // while HAL was preparing the change. Publish the latest pair together.
+    gPublishedSoundVolume = gSoundVolume.controls;
+    gPendingSoundVolumeConfig = 0;
+    pthread_mutex_unlock(&gMutex);
+    return noErr;
+}
+
+static void AbortSoundVolumeConfigChange(UInt64 action) {
+    pthread_mutex_lock(&gMutex);
+    if (action == gPendingSoundVolumeConfig) gPendingSoundVolumeConfig = 0;
+    pthread_mutex_unlock(&gMutex);
+}
+
+static void NotifySoundVolume(SoundVolumeControls before, SoundVolumeControls after, Boolean requestChanged) {
+    if (!gHost) return;
+    if (before.volume >= 0 && after.volume >= 0 && before.volume != after.volume) {
         const AudioObjectPropertyAddress values[] = {
             { kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
             { kAudioLevelControlPropertyDecibelValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain },
         };
         gHost->PropertiesChanged(gHost, kObjectID_Volume, 2, values);
     }
-    if (before.mute != after.mute && after.mute >= 0) {
+    if (before.mute >= 0 && after.mute >= 0 && before.mute != after.mute) {
         const AudioObjectPropertyAddress value = {
             kAudioBooleanControlPropertyValue, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
         };
         gHost->PropertiesChanged(gHost, kObjectID_Mute, 1, &value);
     }
-    if (before.volumeRevision != after.volumeRevision || before.muteRevision != after.muteRevision) {
+    if (requestChanged) {
         const AudioObjectPropertyAddress request = {
             kSoundVolumeState, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain
         };
@@ -50,10 +80,12 @@ static void NotifySoundVolume(SoundVolumeState before, SoundVolumeState after) {
 
 // Property-list wire format: volume scalar, mute, volume revision, mute revision.
 static CFPropertyListRef CopySoundVolume(void) {
-    SoundVolumeState state = ReadSoundVolume();
+    pthread_mutex_lock(&gMutex);
+    SoundVolumeState state = gSoundVolume;
+    pthread_mutex_unlock(&gMutex);
     CFNumberRef values[] = {
-        CFNumberCreate(NULL, kCFNumberFloat32Type, &state.volume),
-        CFNumberCreate(NULL, kCFNumberSInt64Type, &state.mute),
+        CFNumberCreate(NULL, kCFNumberFloat32Type, &state.controls.volume),
+        CFNumberCreate(NULL, kCFNumberSInt64Type, &state.controls.mute),
         CFNumberCreate(NULL, kCFNumberSInt64Type, &state.volumeRevision),
         CFNumberCreate(NULL, kCFNumberSInt64Type, &state.muteRevision),
     };
@@ -76,12 +108,12 @@ static OSStatus MirrorSoundVolume(CFPropertyListRef list) {
         if (CFGetTypeID(values[i]) != CFNumberGetTypeID()) return kAudioHardwareIllegalOperationError;
     }
     SoundVolumeState next;
-    if (!CFNumberGetValue(values[0], kCFNumberFloat32Type, &next.volume) ||
-        !CFNumberGetValue(values[1], kCFNumberSInt64Type, &next.mute) ||
+    if (!CFNumberGetValue(values[0], kCFNumberFloat32Type, &next.controls.volume) ||
+        !CFNumberGetValue(values[1], kCFNumberSInt64Type, &next.controls.mute) ||
         !CFNumberGetValue(values[2], kCFNumberSInt64Type, &next.volumeRevision) ||
         !CFNumberGetValue(values[3], kCFNumberSInt64Type, &next.muteRevision) ||
-        !isfinite(next.volume) || (next.volume != -1 && (next.volume < 0 || next.volume > 1)) ||
-        next.mute < -1 || next.mute > 1) {
+        !isfinite(next.controls.volume) || (next.controls.volume != -1 && (next.controls.volume < 0 || next.controls.volume > 1)) ||
+        next.controls.mute < -1 || next.controls.mute > 1) {
         return kAudioHardwareIllegalOperationError;
     }
     pthread_mutex_lock(&gMutex);
@@ -92,9 +124,25 @@ static OSStatus MirrorSoundVolume(CFPropertyListRef list) {
         return kAudioHardwareNotReadyError;
     }
     gSoundVolume = next;
+    SoundVolumeControls oldControls = gPublishedSoundVolume;
+    if (oldControls.volume >= 0 && next.controls.volume >= 0) gPublishedSoundVolume.volume = next.controls.volume;
+    if (oldControls.mute >= 0 && next.controls.mute >= 0) gPublishedSoundVolume.mute = next.controls.mute;
+    SoundVolumeControls newControls = gPublishedSoundVolume;
+    UInt64 action = 0;
+    // A rejected or aborted request leaves the published set behind the mirror.
+    // A later mirror can ask again without a timer or a second pending request.
+    if (gHost && !gPendingSoundVolumeConfig && AvailabilityChanged(newControls, next.controls)) {
+        action = kSoundVolumeConfigBit | ++gNextSoundVolumeConfig;
+        gPendingSoundVolumeConfig = action;
+    }
     pthread_mutex_unlock(&gMutex);
-    NotifySoundVolume(before, next);
-    return noErr;
+    NotifySoundVolume(oldControls, newControls, false);
+    if (!action) return noErr;
+
+    // The host is allowed to call perform or abort synchronously.
+    OSStatus status = RequestDeviceChange(action);
+    if (status != noErr) AbortSoundVolumeConfigChange(action);
+    return status;
 }
 
 static Float32 SoundScalarToDB(Float32 v) { return v > 0 ? fmaxf(kMinControlDB, 20 * log10f(v)) : kMinControlDB; }
@@ -117,20 +165,25 @@ static OSStatus RequestSoundVolume(AudioObjectID object, AudioObjectPropertySele
         if (requestedMute > 1) return kAudioHardwareIllegalOperationError;
     }
     pthread_mutex_lock(&gMutex);
-    SoundVolumeState before = gSoundVolume;
-    if ((volume && before.volume < 0) || (!volume && before.mute < 0)) {
+    SoundVolumeControls before = gPublishedSoundVolume;
+    if (volume ? before.volume < 0 : before.mute < 0) {
         pthread_mutex_unlock(&gMutex);
         return kAudioHardwareUnknownPropertyError;
     }
-    if (volume && requestedVolume != before.volume) {
-        gSoundVolume.volume = requestedVolume;
+    if (volume ? gSoundVolume.controls.volume < 0 : gSoundVolume.controls.mute < 0) {
+        pthread_mutex_unlock(&gMutex);
+        return kAudioHardwareNotReadyError;
+    }
+    Boolean changed = volume ? requestedVolume != before.volume : requestedMute != before.mute;
+    if (changed && volume) {
+        gPublishedSoundVolume.volume = gSoundVolume.controls.volume = requestedVolume;
         gSoundVolume.volumeRevision++;
-    } else if (!volume && requestedMute != before.mute) {
-        gSoundVolume.mute = requestedMute;
+    } else if (changed) {
+        gPublishedSoundVolume.mute = gSoundVolume.controls.mute = requestedMute;
         gSoundVolume.muteRevision++;
     }
-    SoundVolumeState after = gSoundVolume;
+    SoundVolumeControls after = gPublishedSoundVolume;
     pthread_mutex_unlock(&gMutex);
-    NotifySoundVolume(before, after);
+    NotifySoundVolume(before, after, changed);
     return noErr;
 }

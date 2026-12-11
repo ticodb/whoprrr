@@ -1,9 +1,14 @@
+import AudioToolbox
 import CoreAudio
 import Foundation
 
 struct SoundVolumeValues: Equatable {
     var volume: Float?
     var muted: Bool?
+
+    func hasSameControls(as other: Self) -> Bool {
+        (volume != nil) == (other.volume != nil) && (muted != nil) == (other.muted != nil)
+    }
 }
 
 struct SoundVolumeState {
@@ -244,16 +249,19 @@ final class SoundHardwareVolume {
 
 final class SoundVolumeBridge {
     static let selector: AudioObjectPropertySelector = 0x77737663 // 'wsvc'
+    private static let visibilityQueue = DispatchQueue(label: "gg.tico.whopper.sound-volume-visibility")
+    private static let visibilityDeadline = DispatchTimeInterval.milliseconds(250)
     let deviceID: AudioObjectID
 
     private var hardware: SoundHardwareVolume?
     private var previous: SoundVolumeState?
     private var readbackAfter = DispatchTime(uptimeNanoseconds: 0)
+    private var visibilityCheck: DispatchWorkItem?
 
     init(deviceID: AudioObjectID) { self.deviceID = deviceID }
 
     /// Seed from the real device before Sound is selected. Old requests must never be replayed.
-    func attach(to output: AudioDeviceInfo) -> Bool {
+    func attach(to output: AudioDeviceInfo, beforeTakeover: Bool = false) -> Bool {
         let hardware = SoundHardwareVolume(id: output.objectID)
         guard let physical = hardware.values else { return false }
         for _ in 0..<3 {
@@ -264,6 +272,7 @@ final class SoundVolumeBridge {
             self.hardware = hardware
             previous = state
             readbackAfter = DispatchTime(uptimeNanoseconds: 0)
+            checkVisibility(expected: physical, beforeTakeover: beforeTakeover)
             return true
         }
         return false
@@ -284,11 +293,61 @@ final class SoundVolumeBridge {
     }
 
     func detach() {
+        visibilityCheck?.cancel()
+        visibilityCheck = nil
         if hardware != nil, let state = read(), SoundOutput.currentUID() != SoundOutput.uid {
             _ = mirror(state.replacingValues(SoundVolumeValues()))
         }
         hardware = nil
         previous = nil
+    }
+
+    private func checkVisibility(expected: SoundVolumeValues, beforeTakeover: Bool) {
+        visibilityCheck?.cancel()
+        visibilityCheck = nil
+        let id = deviceID
+        guard !Self.exposedControls(on: id).hasSameControls(as: expected) else { return }
+        if !beforeTakeover {
+            let check = DispatchWorkItem { Self.reportVisibility(on: id, expected: expected) }
+            visibilityCheck = check
+            Self.visibilityQueue.asyncAfter(deadline: .now() + Self.visibilityDeadline, execute: check)
+            return
+        }
+
+        // Give HAL a bounded chance to publish the controls while the physical device
+        // is still the default. The listener uses a different queue from Sound startup.
+        let ready = DispatchSemaphore(value: 0)
+        let listener: AudioObjectPropertyListenerBlock = { _, _ in
+            if Self.exposedControls(on: id).hasSameControls(as: expected) { ready.signal() }
+        }
+        let registered = [kAudioObjectPropertyControlList, kAudioDevicePropertyDeviceHasChanged].filter { selector in
+            var address = HAL.address(selector)
+            return AudioObjectAddPropertyListenerBlock(id, &address, Self.visibilityQueue, listener) == noErr
+        }
+        defer {
+            for selector in registered {
+                var address = HAL.address(selector)
+                AudioObjectRemovePropertyListenerBlock(id, &address, Self.visibilityQueue, listener)
+            }
+        }
+        if !Self.exposedControls(on: id).hasSameControls(as: expected) {
+            _ = ready.wait(timeout: .now() + Self.visibilityDeadline)
+        }
+        Self.reportVisibility(on: id, expected: expected)
+    }
+
+    private static func exposedControls(on id: AudioObjectID) -> SoundVolumeValues {
+        let output = kAudioObjectPropertyScopeOutput
+        let volume = HAL.get(id, kAudioHardwareServiceDeviceProperty_VirtualMainVolume, scope: output, Float(0))
+            ?? HAL.get(id, kAudioDevicePropertyVolumeScalar, scope: output, Float(0))
+        let mute = HAL.get(id, kAudioDevicePropertyMute, scope: output, UInt32(0)).map { $0 != 0 }
+        return SoundVolumeValues(volume: volume, muted: mute)
+    }
+
+    private static func reportVisibility(on id: AudioObjectID, expected: SoundVolumeValues) {
+        let exposed = exposedControls(on: id)
+        guard !exposed.hasSameControls(as: expected) else { return }
+        MixerTrace.logger.error("Whoprrr Sound volume controls differ from the listening device. macOS volume=\(exposed.volume != nil) mute=\(exposed.muted != nil). Expected volume=\(expected.volume != nil) mute=\(expected.muted != nil).")
     }
 
     private func read() -> SoundVolumeState? {
