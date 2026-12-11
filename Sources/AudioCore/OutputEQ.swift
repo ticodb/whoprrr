@@ -1045,7 +1045,8 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
         let readback = requestedMainSound()
         if soundHandBack == nil {
-            if standardHandBackBlocked, let sound, currentSoundDefault == SoundOutput.uid, s.permissionVerified {
+            if standardHandBackBlocked, let sound, s.permissionVerified,
+               currentSoundDefault == SoundOutput.uid || currentSoundDefault == nil {
                 // Keep maintaining the live Sound route after a failed explicit
                 // switch. A physical default change can still end the session.
                 if !sound.isMainRoute { return }
@@ -1095,8 +1096,9 @@ public final class OutputEQEngine: @unchecked Sendable {
         let reduced = Set(adjusted.apps.flatMap(\.processes))
 
         let devices = system.devices()
+        let followingHandBackDefault = protectingHandBack || standardHandBackRenderDeadline != nil
         let handBackUID = soundHandBack.map { handBackTarget(for: $0).uid }
-            ?? (protectingHandBack ? SoundOutput.currentUID() : nil)
+            ?? (followingHandBackDefault ? SoundOutput.currentUID() : nil)
         let uid = handBackUID ?? soundMainFallbackUID ?? s.targetUID ?? system.defaultOutputUID()
         let dev = devices.first { $0.uid == uid && ($0.hasOutput || $0.transport == .bluetooth) }
         if let c = chain, uid != c.deviceUID, c.kind == "all outputs" { suspendRendering(c) }

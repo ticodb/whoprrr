@@ -97,6 +97,9 @@ final class AudioModel: ObservableObject {
                     default: break
                     }
                 }
+                if case .off = state, case .waitingToReturn = self.soundState {
+                    self.lastSoundTransition = "You returned to standard playback."
+                }
                 self.soundState = state
                 if case .waitingToReturn(_, _, let failure?) = state { self.lastSoundTransition = failure }
                 if case .failed(let reason) = state {

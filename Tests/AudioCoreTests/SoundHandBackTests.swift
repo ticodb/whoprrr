@@ -21,10 +21,14 @@ final class SoundHandBackTests: XCTestCase {
         let handBack = SoundHandBack(device: device(.bluetooth), reason: SoundHandBack.standardPlaybackReason, now: start)
         XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: true) { .failed },
                        .keepSound)
-        XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: false, rendererHealthy: true) {
-            XCTFail("The expired switch must not rearm the hold")
-            return .pending
-        }, .keepSound)
+        XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: false) { .pending },
+                       .waitForHold)
+        for rendererHealthy in [true, false] {
+            XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: false, rendererHealthy: rendererHealthy) {
+                XCTFail("The expired switch must not rearm the hold")
+                return .pending
+            }, .keepSound)
+        }
     }
 
     func testRendererRecoveryStillPrimesWhileSoundIsHealthy() {
