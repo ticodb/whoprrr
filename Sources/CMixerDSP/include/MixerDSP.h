@@ -34,6 +34,7 @@ void whoprrr_mixer_set_shared_ceiling(WhoprrrMixer *mixer, float gain);
 void whoprrr_mixer_apply_shared_ceiling(WhoprrrMixer *mixer, float fallbackGain, float *left, float *right, uint32_t frames);
 void whoprrr_mixer_fade_out(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_faded_out(const WhoprrrMixer *mixer);
+void whoprrr_mixer_mark_layout_failed(WhoprrrMixer *mixer);
 bool whoprrr_mixer_layout_failed(const WhoprrrMixer *mixer);
 void whoprrr_mixer_suspend(WhoprrrMixer *mixer);
 bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer);

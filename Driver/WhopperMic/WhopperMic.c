@@ -83,6 +83,7 @@ static Float32 gRing[kRingFrames * kChannels];
 enum { kSoundTiming = 'wstm', kSoundCallList = 'wscb', kSoundRate = 'wsrt', kSoundDiagnostics = 'wsdg', kSoundClientCount = 128 };
 static _Atomic UInt32 gSoundRateLock;
 #include "SoundCalls.h"
+#include "SoundExport.h"
 #include "SoundGains.h"
 
 static const AudioServerPlugInCustomPropertyInfo kSoundCustomInfo[] = {
@@ -92,6 +93,7 @@ static const AudioServerPlugInCustomPropertyInfo kSoundCustomInfo[] = {
     { kSoundCallList, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
     { kSoundRate, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
     { kSoundDiagnostics, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
+    { kSoundMixExport, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList, kAudioServerPlugInCustomPropertyDataTypeNone },
 };
 static _Atomic UInt64 gSampleTags[kRingFrames];
 static _Atomic UInt64 gSoundSamples[kRingFrames];
@@ -306,6 +308,7 @@ static OSStatus Q_PerformConfigChange(AudioServerPlugInDriverRef d, AudioObjectI
 #ifdef WHOPRRR_SOUND
     ResetSoundReadback();
     ResetSoundCalls();
+    ResetSoundExport(action, atomic_load(&gIOClients) != 0);
     atomic_store_explicit(&gAnchorHostTime, mach_absolute_time(), memory_order_relaxed);
     atomic_fetch_add_explicit(&gTimestampSeed, 1, memory_order_release);
     pthread_mutex_unlock(&gSoundIOMutex);
@@ -351,6 +354,8 @@ static Boolean HasProp(AudioObjectID obj, const AudioObjectPropertyAddress* a) {
         if (HasCommon(a)) return true;
         switch (a->mSelector) {
 #ifdef WHOPRRR_SOUND
+            case kSoundMixExport:
+                return a->mScope == kAudioObjectPropertyScopeGlobal && a->mElement == kAudioObjectPropertyElementMain;
             case kAudioObjectPropertyCustomPropertyInfoList: case kSoundGainTable: case kSoundVolumeState: case kSoundTiming: case kSoundCallList: case kSoundRate: case kSoundDiagnostics: return true;
 #endif
             case kAudioObjectPropertyName: case kAudioObjectPropertyManufacturer:
@@ -415,7 +420,7 @@ static OSStatus Q_IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID
     *out = false;
 #ifdef WHOPRRR_SOUND
     if ((o == kObjectID_Device && (a->mSelector == kSoundGainTable || a->mSelector == kSoundVolumeState || a->mSelector == kSoundTiming ||
-                                   a->mSelector == kSoundCallList || a->mSelector == kSoundRate)) ||
+                                   a->mSelector == kSoundCallList || a->mSelector == kSoundRate || a->mSelector == kSoundMixExport)) ||
         (o == kObjectID_Volume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
         (o == kObjectID_Mute && a->mSelector == kAudioBooleanControlPropertyValue)) *out = true;
 #endif
@@ -689,6 +694,9 @@ static OSStatus Q_GetPropertyDataSize(AudioServerPlugInDriverRef d, AudioObjectI
     (void)pid;
     if (d != gDriverRef || a == NULL || outSize == NULL) return kAudioHardwareBadObjectError;
     if (!HasProp(o, a)) return kAudioHardwareUnknownPropertyError;
+#ifdef WHOPRRR_SOUND
+    if (a->mSelector == kSoundMixExport) { *outSize = sizeof(CFPropertyListRef); return noErr; }
+#endif
     return Property(o, a, qs, q, 0, outSize, NULL, false);
 }
 
@@ -697,6 +705,16 @@ static OSStatus Q_GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o,
     (void)pid;
     if (d != gDriverRef || a == NULL || outSize == NULL || out == NULL) return kAudioHardwareBadObjectError;
     if (!HasProp(o, a)) return kAudioHardwareUnknownPropertyError;
+#ifdef WHOPRRR_SOUND
+    if (a->mSelector == kSoundMixExport) {
+        if (inSize < sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
+        CFPropertyListRef reply = CopySoundExport(pid);
+        if (!reply) return kAudioHardwareIllegalOperationError;
+        *(CFPropertyListRef*)out = reply;
+        *outSize = sizeof(reply);
+        return noErr;
+    }
+#endif
     return Property(o, a, qs, q, inSize, outSize, out, true);
 }
 
@@ -705,6 +723,10 @@ static OSStatus Q_SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o,
     (void)pid; (void)qs; (void)q;
     if (d != gDriverRef || a == NULL || data == NULL) return kAudioHardwareBadObjectError;
 #ifdef WHOPRRR_SOUND
+    if (o == kObjectID_Device && a->mSelector == kSoundMixExport && HasProp(o, a)) {
+        if (size != sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
+        return SetSoundExport(pid, *(const CFPropertyListRef*)data);
+    }
     if (o == kObjectID_Device && a->mSelector == kSoundGainTable) {
         if (size != sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
         return SetGainTable(*(const CFPropertyListRef*)data);
@@ -771,6 +793,7 @@ static OSStatus Q_StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 
     if (atomic_load_explicit(&gIOClients, memory_order_relaxed) == 0) {
         ResetSoundReadback();
         ResetSoundCalls();
+        ResetSoundExport(atomic_load(&gExportRate), true);
         atomic_store_explicit(&gAnchorHostTime, mach_absolute_time(), memory_order_relaxed);
         atomic_fetch_add_explicit(&gTimestampSeed, 1, memory_order_release);
     }
@@ -794,8 +817,8 @@ static OSStatus Q_StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 c
     if (d != gDriverRef || o != kObjectID_Device) return kAudioHardwareBadObjectError;
 #ifdef WHOPRRR_SOUND
     LockSoundIOLifecycle();
-    if (atomic_load_explicit(&gIOClients, memory_order_relaxed) > 0)
-        atomic_fetch_sub_explicit(&gIOClients, 1, memory_order_relaxed);
+    if (atomic_load_explicit(&gIOClients, memory_order_relaxed) > 0 &&
+        atomic_fetch_sub_explicit(&gIOClients, 1, memory_order_relaxed) == 1) StopSoundExport();
     pthread_mutex_unlock(&gSoundIOMutex);
 #else
     pthread_mutex_lock(&gMutex);
@@ -860,6 +883,7 @@ static OSStatus Q_DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, A
     }
     if (op == kAudioServerPlugInIOOperationWriteMix) {
         WriteSoundReadback(buf, frames, (SInt64)info->mOutputTime.mSampleTime);
+        WriteSoundExport(buf, frames, info);
     } else if (op == kAudioServerPlugInIOOperationReadInput) {
         SInt64 time = (SInt64)info->mInputTime.mSampleTime;
         if (stream == kObjectID_Stream_Call) ReadSoundCalls(buf, frames, (UInt64)time);

@@ -10,6 +10,12 @@ final class SoundRouteRetryTests: XCTestCase {
         XCTAssertTrue(SoundRouteRetry.isTransient(error))
     }
 
+    func testSuccessfulStatusWithoutATapIsATransientFailure() {
+        let error = TapChain.BuildError.tap(noErr)
+        XCTAssertEqual(error.description, "Core Audio did not make the system audio tap available in time.")
+        XCTAssertTrue(SoundRouteRetry.isTransient(error))
+    }
+
     func testDeviceAvailabilityAndFirstCallbackFailuresAreTransient() {
         let errors: [Error] = [
             TapChain.BuildError.aggregate(kAudioHardwareBadDeviceError),
@@ -18,11 +24,23 @@ final class SoundRouteRetryTests: XCTestCase {
             TapChain.BuildError.noRender,
             SoundSession.Problem.gainTable(kAudioHardwareNotRunningError),
             SoundSession.Problem.missingOutput,
+            SoundSession.Problem.defaultOutputUnavailable,
             SoundSession.Problem.processesUnavailable
         ]
         for error in errors {
             XCTAssertTrue(SoundRouteRetry.isTransient(error), "\(error)")
         }
+    }
+
+    func testUnavailableDefaultKeepsItsRetryDeadlineAcrossNotifications() {
+        var retry = SoundRouteRetry()
+        XCTAssertEqual(retry.recordFailure(SoundSession.Problem.defaultOutputUnavailable, at: start),
+                       .scheduled(attempt: 1, delayMS: 500))
+        XCTAssertTrue(retry.waitingForDefault)
+        for ms in 0..<500 {
+            XCTAssertNil(retry.attempt(at: start + .milliseconds(ms)))
+        }
+        XCTAssertEqual(retry.attempt(at: start + .milliseconds(500)), 1)
     }
 
     func testPermanentFailuresRemainBlockedAfterAServiceRestart() {

@@ -355,10 +355,22 @@ extension HAL {
     }
 
     static func disableHardwareInputs(on id: AudioObjectID, procID: AudioDeviceIOProcID, count: Int,
-                                      extra: Set<Int> = []) throws {
-        guard count > 0 || !extra.isEmpty else { return }
-        let streams = inputStreamCount(id)
-        guard streams >= count, extra.allSatisfy({ $0 >= 0 && $0 < streams }) else { throw TapChain.BuildError.mixLayout }
+                                      extra: Set<Int> = [], all: Bool = false) throws {
+        guard all || count > 0 || !extra.isEmpty else { return }
+        let streams: Int
+        if all {
+            var selector = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput)
+            var size: UInt32 = 0
+            let status = AudioObjectGetPropertyDataSize(id, &selector, 0, nil, &size)
+            let stride = UInt32(MemoryLayout<AudioStreamID>.stride)
+            guard status == noErr, size.isMultiple(of: stride) else { throw TapChain.BuildError.mixLayout }
+            streams = Int(size / stride)
+            if streams == 0 { return }
+        } else {
+            streams = inputStreamCount(id)
+        }
+        let disabled = all ? streams : count
+        guard streams >= disabled, extra.allSatisfy({ $0 >= 0 && $0 < streams }) else { throw TapChain.BuildError.mixLayout }
 
         // Core Audio expects one flag per stream, including the tap or Sound return. The first
         // flags belong to the physical device, which is the first subdevice in these aggregates.
@@ -370,7 +382,7 @@ extension HAL {
         usage.initialize(to: AudioHardwareIOProcStreamUsage(mIOProc: unsafeBitCast(procID, to: UnsafeMutableRawPointer.self),
                                                             mNumberStreams: UInt32(streams), mStreamIsOn: 0))
         for index in 0..<streams {
-            data.storeBytes(of: UInt32(index < count || extra.contains(index) ? 0 : 1), toByteOffset: offset + index * MemoryLayout<UInt32>.stride, as: UInt32.self)
+            data.storeBytes(of: UInt32(index < disabled || extra.contains(index) ? 0 : 1), toByteOffset: offset + index * MemoryLayout<UInt32>.stride, as: UInt32.self)
         }
         var address = address(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput)
         let status = AudioObjectSetPropertyData(id, &address, 0, nil, UInt32(size), data)

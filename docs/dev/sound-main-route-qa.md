@@ -1,6 +1,6 @@
 # Whoprrr Sound live QA
 
-Run these sessions with the owner present. Use the ad hoc `~/Applications/Whoprrr Sound QA.app`. Its bundle ID is `gg.tico.whopper.qa.sound`. The app reads `~/Library/Application Support/Whoprrr Sound QA/audio.json`. Leave beta 27 at `/Applications/Whoprrr.app` and quit it before starting QA.
+The PM runs the live checks and gives the owner a heads-up before tones or interruptions. The owner provides administrator approval for driver installs and Core Audio restarts. Use the ad hoc `~/Applications/Whoprrr Sound QA.app`. Its bundle ID is `gg.tico.whopper.qa.sound`. The app reads `~/Library/Application Support/Whoprrr Sound QA/audio.json`. Leave beta 27 at `/Applications/Whoprrr.app` and quit it before starting QA.
 
 ## Stage 1 proofs for Sound playback without the microphone indicator
 
@@ -22,7 +22,7 @@ Keep the listening volume low. Use `list` to find the exact output UIDs of a dup
 /usr/bin/log show --last 5m --info --predicate 'process == "ControlCenter" AND process != "log" AND eventMessage CONTAINS[c] "active attributions"'
 ```
 
-Pass when both tones play with rendered cycles and zero cycles with input buffers, and neither has a microphone attribution. The duplex run must report at least one input stream and an all-off stream-usage result of OSStatus 0. An output with zero input streams skips the stream-usage write. Note any microphone attribution already present before the tone so it can be distinguished from an attribution added by the proof.
+Pass when both tones render and neither adds a microphone attribution for audioprobe. The duplex run must report at least one input stream and an all-off stream-usage result of OSStatus 0. Some duplex drivers still supply input buffer pointers. The probe counts these and plays the tone without reading their contents. An output-only device skips the stream-usage write. The probe has its own identity, so repeat the attribution check with Whoprrr itself in Stage 2.
 
 ### Proof 1 — Shared memory from the HAL plug-in
 
@@ -54,18 +54,39 @@ Remove the probe at the next driver install, before that install's Core Audio re
 sudo rm -r /Library/Audio/Plug-Ins/HAL/WhoprrrProbe.driver
 ```
 
-## 0. Prepare and install Sound v4
+## Stage 2 shared ring, driver 6
 
-1. Select a physical stereo output in macOS Sound settings. Note the current input and alert output. Quit beta 27 and any QA copies. Keep the physical listening volume low. The owner runs this block with administrator access. It saves the installed Sound v3 and installs the QA app's embedded Sound v4. Leave Whoprrr Mic v2 in place.
+1. Start with driver 5 and an app build that supports the ring. Leave the QA override unset. Start Sound and verify normal playback, `readback=driverInput`, and this line in the Sound panel.
+
+   > macOS shows the microphone light while Sound uses its backup path. Whoprrr isn't recording.
+
+2. Install driver 6 using step 0. Keep Whoprrr Mic off, use the app’s normal identity, and play media. Check Control Center for microphone attribution to Whoprrr on Mac speakers, the Xiaomi speaker and a duplex USB output such as the RØDE PodMic USB. In the duplex case confirm audible output as well. Record whether any separate System Audio Recording attribution remains when an app is turned down and a mute hold is armed.
+3. Confirm the panel line clears and logs show `readback=sharedRing`. Play the 100%, 8% and muted tones, including onset. Repeat on each physical output. Start and quit other media apps over five minutes, and start and end a call. Check for continuous playback, no renderer rebuild on client or call changes, and no new `sound route glitch` lines. Verify call audio bypasses effects while the main mix still uses them. Apply the driver-input renderer log in step 8 when explicitly testing the backup.
+4. Repeat output switches, the restart and the crash checks below. The PM runs the Stage 2 scenarios with the administrator approvals described above. A move to an eligible physical output keeps the ring attachment, even if the device rate changes. A Core Audio restart should log a fresh attachment and a gain-table write. After a crash the existing recovery helper hands back to physical playback. Helper playback and the five-second hand-back volume floor are future work.
+5. Compare driver 5 with driver 6 using the same output, rate, buffer size, media, effects and adjusted apps. Record CPU for the app, coreaudiod and the Core Audio driver service hosting WhopperSound. Compare measured click latency and advertised `latency_frames` and `safety_frames`. Capture `ring_delay_frames`, ring fill, epoch changes, underflow, overrun, writer gaps and resampler average and maximum nanoseconds. Take several steady-state samples on wired and Bluetooth outputs.
+
+Use the app and driver log together. The driver emits export events from the Core Audio driver-service process.
+
+```sh
+log stream --style compact --info --predicate 'eventMessage BEGINSWITH "sound route "'
+```
+
+An attach should produce `sound route export attach`, `sound route export acknowledged`, `sound route ring attached` and a shared-ring renderer line. On replacement or stop, look for `sound route export revoked` and its reason. `sound route ring` samples a one-second window about every ten seconds during healthy playback. `sound route glitch` reports short reads, overruns, callback timing and effect failures as they occur. The `ring_fill_frames` sample is taken before rendering. With 512-frame driver and output buffers, the target is 1,280 frames plus eight frames of resampler delay. Judge the fill over several cycles.
+
+A distribution driver checks the console user and valid signing identity against the app/helper allowlist and the compiled Apple Team ID. Set `WHOPRRR_TEAM_ID` explicitly when using a certificate hash. A named Developer ID Application identity supplies it automatically. Local and ad hoc builds check the console user and listed identifier. A process of the same user can sign itself with that identifier, and the check receives a PID without an audit token. The bundled helper is signed with its `gg.tico.whopper.sound-guard` identifier for future use of the protocol. Existing installed recovery helpers keep their identity and playback behavior. Repeat the production attach and indicator checks on the oldest supported macOS available.
+
+## 0. Prepare and install Sound v6
+
+1. Select a physical stereo output in macOS Sound settings. Note the current input and alert output. Quit beta 27 and any QA copies. Keep the physical listening volume low. The owner runs this block with administrator access. It saves the installed Sound v5 and installs the QA app's embedded Sound v6. Leave Whoprrr Mic v2 in place.
 
    ```sh
    (
      set -e
      installed="/Library/Audio/Plug-Ins/HAL/WhopperSound.driver"
-     backup="$HOME/.t3/scratch/whoprrr-sound-live-backup/WhopperSound.driver"
+     backup="$HOME/.t3/scratch/whoprrr-sound-v5-live-backup/WhopperSound.driver"
      source_driver="$HOME/Applications/Whoprrr Sound QA.app/Contents/Resources/WhopperSound.driver"
-     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Contents/Info.plist")" = 3
-     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$source_driver/Contents/Info.plist")" = 4
+     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Contents/Info.plist")" = 5
+     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$source_driver/Contents/Info.plist")" = 6
      test ! -e "$backup"
      mkdir -p "$(dirname "$backup")"
      sudo ditto "$installed" "$backup"
@@ -98,14 +119,14 @@ Stop and record the time, device, capture and relevant log lines before recoveri
 | --- | --- |
 | A peak above the saved level, or an audible muted app | Turn the Sound setting off. If it repeats, quit QA. |
 | The default changes more than twice within 10 seconds without input, or Sound remains the default and silent for more than 5 seconds | Select a physical output in Control Center, then turn the Sound setting off. |
-| Control Center's output list or Sound settings hangs for more than 5 seconds | With the owner's approval, run `sudo killall -9 coreaudiod`. End Bluetooth testing. If it repeats, restore v3. |
+| Control Center's output list or Sound settings hangs for more than 5 seconds | With the owner's approval, run `sudo killall -9 coreaudiod`. End Bluetooth testing. If it repeats, restore v5. |
 | The microphone selection changes or Whoprrr Mic stops metering RØDE | End the call and stop the calls step. |
 | QA or coreaudiod stays above 20% CPU for more than 30 seconds | Stop and report the CPU readings with the route and process count. |
-| Any unplanned coreaudiod crash or restart | End the session and restore v3. |
+| Any unplanned coreaudiod crash or restart | End the session and restore v5. |
 
 ## 1. Verify driver input, then compare the QA tap
 
-1. Quit QA and select driver input. This is also the shipping default.
+1. Quit QA and select driver input to establish the fallback baseline.
 
    ```sh
    defaults write gg.tico.whopper.qa.sound WhoprrrSoundReadback -string driverInput
@@ -113,13 +134,13 @@ Stop and record the time, device, capture and relevant log lines before recoveri
 
 2. Reopen QA, enable **Use Whoprrr Sound by default**, and allow its background item in **System Settings → General → Login Items & Extensions** if prompted. Retry from Playback. Confirm macOS shows Whoprrr Sound as the default media output and the input and alert output stay selected.
 3. Test mute first at low physical volume with the reference playing. Repeat at 8%. Record the orange microphone indicator or any Microphone permission prompt. For latency, capture ten clicks from an A/V sync clip with simultaneous flashes and clicks. Subtract the standard playback baseline and compare the median. Record advertised latency and safety frames from the log.
-4. Turn off Sound and confirm physical output resumes. Quit QA and repeat on the same device and rate with `tap` substituted for `driverInput` in the command. Look for `tap readback matched non-silent post-gain driver input` and `tap readback differed`. A mismatch is expected and uses driver input. Use driver input for the remaining steps.
+4. Turn off Sound and confirm physical output resumes. Quit QA and repeat on the same device and rate with `tap` substituted for `driverInput` in the command. Look for `tap readback matched non-silent post-gain driver input` and `tap readback differed`. A mismatch is expected and uses driver input. Clear the override and use the shared ring for the remaining steps.
 
 Expected logs include `sound route recovery agent ready`, `sound route renderer … readback=driverInput call_lane=false` or `readback=tap`, `sound route timing latency_frames=`, `sound route takeover output=`, and `sound route hand-back output=`.
 
 ### App attribution
 
-1. Use driver input. Save 8% for Safari and Chrome. Quit both browsers while the independent reference plays. Start the QA helper’s read-only diagnostics in a second terminal.
+1. Use the shared ring. Save 8% for Safari and Chrome. Quit both browsers while the independent reference plays. Start the QA helper’s read-only diagnostics in a second terminal.
 
    ```sh
    "$HOME/Applications/Whoprrr Sound QA.app/Contents/Helpers/WhoprrrSoundGuard" sound-diagnostics --seconds 60
@@ -143,7 +164,7 @@ Look for `sound route hold ready` for the standing wired hold, and `sound route 
 ## 3. Hear unadjusted audio while another app is muted
 
 1. On wired output, keep one saved app muted and playing. Run `say hi` in Terminal. Verify it is audible after classification and the muted app stays silent.
-2. With the owner and a test endpoint, place a short controlled FaceTime test call. Verify that the other person is audible, the muted app stays silent and Whoprrr Mic remains selected. Proceed only with the owner’s agreement. If available, test VoiceOver, Firefox media and Zoom audio under the same mute.
+2. With a test endpoint, place a short controlled FaceTime test call. Verify that the other person is audible, the muted app stays silent and Whoprrr Mic remains selected. If available, test VoiceOver, Firefox media and Zoom audio under the same mute.
 3. Record the levels and gain pending and resolved logs. Keep real FaceTime calls off while an app is muted until this controlled test passes. A source that stays silent after classification fails.
 
 ## 4. Restart Core Audio
@@ -171,7 +192,7 @@ Expected logs include `sound route sleep` and, when macOS delivers it, `sound ro
    ```
 
 2. Confirm the background agent restores the former physical output. Check the macOS Sound selection and play a short signal. Use one of the Mac’s speakers as a fallback if the original hardware is gone. With QA killed, the Mac plays at its native levels. Use low physical volume during this check.
-3. After the single kill passes, relaunch QA. If the owner approves, sign out and back in with Sound active or reboot during the QA session. Before launching QA again, confirm the Mac can play through a physical device. If the owner tests killing both processes, confirm launchd restarted the agent before testing for sound.
+3. After the single kill passes, relaunch QA. If the owner approves, sign out and back in with Sound active or reboot during the QA session. Before launching QA again, confirm the Mac can play through a physical device. If testing both processes, confirm launchd restarted the agent before testing for sound.
 
 Expected log after a kill is `sound route hand-back output=… reason=renderer heartbeat expired`. A relaunched agent logs `sound route recovery agent ready`. Persistent silence or a remaining Sound default fails.
 
@@ -192,15 +213,15 @@ Expected logs include `call bypass started`, `sound route call lane active=true`
 ## 9. Restore beta 27
 
 1. If QA still runs, turn off **Use Whoprrr Sound by default**. Select the original physical output and confirm playback. Quit QA and beta 27. Disable `gg.tico.whopper.qa.sound.sound-guard` in **System Settings → General → Login Items & Extensions**. Clear the override with `defaults delete gg.tico.whopper.qa.sound WhoprrrSoundReadback`.
-2. The owner runs the following block to restore Sound v3. Leave Whoprrr Mic v2 in place.
+2. The owner runs the following block to restore Sound v5. Leave Whoprrr Mic v2 in place.
 
    ```sh
    (
      set -e
      installed="/Library/Audio/Plug-Ins/HAL/WhopperSound.driver"
-     backup="$HOME/.t3/scratch/whoprrr-sound-live-backup/WhopperSound.driver"
-     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$backup/Contents/Info.plist")" = 3
-     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Contents/Info.plist")" = 4
+     backup="$HOME/.t3/scratch/whoprrr-sound-v5-live-backup/WhopperSound.driver"
+     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$backup/Contents/Info.plist")" = 5
+     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Contents/Info.plist")" = 6
      sudo rm -r "$installed"
      sudo ditto "$backup" "$installed"
      sudo chown -R root:wheel "$installed"

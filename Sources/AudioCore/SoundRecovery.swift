@@ -270,6 +270,13 @@ final class SoundRecovery {
             .appendingPathComponent(id + ".sound-guard")
     }
 
+    static func previousOutputUID(bundle: Bundle = .main) -> String? {
+        guard let id = bundle.bundleIdentifier, valid(id), let boot = bootSession,
+              let lease = read(Lease.self, from: location(id).appendingPathExtension("lease")),
+              lease.boot == boot, !lease.output.isEmpty else { return nil }
+        return lease.output
+    }
+
     private static func read<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? PropertyListDecoder().decode(type, from: data)

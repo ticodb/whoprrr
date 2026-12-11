@@ -26,4 +26,15 @@ final class SoundMainSelectionTests: XCTestCase {
         XCTAssertEqual(selection.select(picker: nil, current: SoundOutput.uid, renderer: "speakers"), "speakers")
         XCTAssertEqual(selection.select(picker: nil, current: "hdmi", renderer: "speakers"), "hdmi")
     }
+
+    func testRestartWithSoundStillDefaultUsesThePhysicalTargetForHandBack() throws {
+        let sound = AudioDeviceInfo(objectID: 1, uid: SoundOutput.uid, name: "Whoprrr Sound",
+                                    transport: .virtual, inputChannels: 2, outputChannels: 2)
+        let speaker = AudioDeviceInfo(objectID: 2, uid: "speaker", name: "Bluetooth speaker",
+                                      transport: .bluetooth, inputChannels: 0, outputChannels: 2)
+        XCTAssertEqual(try SoundSession.previousOutput(current: sound, target: speaker, canAdoptSound: true), speaker)
+        XCTAssertThrowsError(try SoundSession.previousOutput(current: sound, target: nil, canAdoptSound: true))
+        XCTAssertThrowsError(try SoundSession.previousOutput(current: sound, target: speaker, canAdoptSound: false))
+        XCTAssertEqual(try SoundSession.previousOutput(current: speaker, target: nil, canAdoptSound: false), speaker)
+    }
 }

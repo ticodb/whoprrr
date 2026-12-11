@@ -53,6 +53,10 @@ final class TapChain {
     private let sharedGain: Float
     private let limitsSharedAudio: Bool
     private let usesSound: Bool
+    let soundReadback: SoundReadback?
+    let soundRing: SoundRing?
+    private let ringCall: UnsafeMutablePointer<Float>?
+    private var nextRingSummary = DispatchTime.now()
     private let callReturnBuffer: Int?
     private let verificationTap: WhoprrrTapStream?
     private let readbackWindowFrames: UInt32
@@ -87,7 +91,10 @@ final class TapChain {
             case .unsupportedOS: "Needs macOS 14.2 or newer"
             case .deviceUnavailable, .tap(kAudioHardwareBadObjectError):
                 "The output became unavailable while Whoprrr was opening it."
-            case .tap(let s): "Could not tap system audio (OSStatus \(s)). Allow System Audio Recording for Whoprrr in System Settings."
+            case .tap(noErr): "Core Audio did not make the system audio tap available in time."
+            case .tap(kAudioDevicePermissionsError):
+                "Allow System Audio Recording for Whoprrr in System Settings."
+            case .tap(let s): "Could not open the system audio tap (OSStatus \(s))."
             case .aggregate(let s): "Could not create the routing device (OSStatus \(s))"
             case .start(let s): "Could not start audio (OSStatus \(s))"
             case .outputFormat: "Could not capture this output without rerouting other devices"
@@ -102,7 +109,7 @@ final class TapChain {
          dynamics: OutputDynamicsSettings = OutputDynamicsSettings(), rack: PluginRack = PluginRack(),
          mix: MixSettings = MixSettings(), plan: MixTapPlan = MixTapPlan(mix: MixSettings(), live: []),
          fadeIn: Bool = false, sharedGain: Float = 1, trace: MixerTrace, reason: String, gapStart: UInt64?,
-         sound: SoundLoopback? = nil, measuresOutputPeak: Bool = false, bypassedProcesses: [AudioObjectID] = [],
+         sound: (any SoundRendererRouting)? = nil, measuresOutputPeak: Bool = false, bypassedProcesses: [AudioObjectID] = [],
          onlyPlannedApps: Bool = false, bypassesEffects: Bool = false, primed: Bool = false,
          canOpen: () -> Bool = { true }) throws {
         guard #available(macOS 14.2, *) else { throw BuildError.unsupportedOS }
@@ -120,6 +127,8 @@ final class TapChain {
                                      bypassedProcesses: bypassedProcesses, onlyPlannedApps: onlyPlannedApps, canOpen: canOpen)
         }
         usesSound = sound != nil
+        soundReadback = sound?.readback
+        soundRing = sound?.ring
         callReturnBuffer = sound?.callReturnBuffer
         verificationTap = sound?.verificationTap
         readbackWindowFrames = UInt32(max(1, sampleRate * 0.5))
@@ -137,6 +146,8 @@ final class TapChain {
         scratchL = .allocate(capacity: capacity); scratchR = .allocate(capacity: capacity)
         scratchL.initialize(repeating: 0, count: capacity)
         scratchR.initialize(repeating: 0, count: capacity)
+        ringCall = soundRing == nil ? nil : .allocate(capacity: capacity * 2)
+        ringCall?.initialize(repeating: 0, count: capacity * 2)
     }
 
     func start(canOpen: () -> Bool = { true }) throws {
@@ -144,11 +155,20 @@ final class TapChain {
         let aggID = routing.aggregateID
         var st: OSStatus
         var pidProc: AudioDeviceIOProcID?
-        st = AudioDeviceCreateIOProcIDWithBlock(&pidProc, aggID, nil) { [unowned self] _, inData, _, outData, _ in self.io(inData, outData) }
+        if soundRing != nil {
+            st = AudioDeviceCreateIOProcIDWithBlock(&pidProc, aggID, nil) { [unowned self] _, _, _, outData, outputTime in
+                let time = outputTime.pointee
+                self.io(nil, outData, rateScalar: time.mFlags.contains(.rateScalarValid) ? time.mRateScalar : 1)
+            }
+        } else {
+            st = AudioDeviceCreateIOProcIDWithBlock(&pidProc, aggID, nil) { [unowned self] _, inData, _, outData, _ in
+                self.io(inData, outData)
+            }
+        }
         guard st == noErr, let pidProc else { throw BuildError.start(st) }
         procID = pidProc
         try HAL.disableHardwareInputs(on: aggID, procID: pidProc, count: routing.hardwareInputStreams,
-                                      extra: routing.disabledExtraInputs)
+                                      extra: routing.disabledExtraInputs, all: soundRing != nil)
         guard canOpen() else { throw BuildError.outputFormat }
         nominalCallbackNS = UInt64(Double(bufferFrameSize ?? 0) * nanosecondsPerFrame)
         let overloadStatus = whoprrr_mixer_listen_for_overload(mixer, aggID)
@@ -160,14 +180,35 @@ final class TapChain {
         guard st == noErr else { throw BuildError.start(st) }
     }
 
-    /// Real-time callback: tap stream in, EQ, device stream out.
-    private func io(_ inData: UnsafePointer<AudioBufferList>, _ outData: UnsafeMutablePointer<AudioBufferList>) {
+    private func ringOutputFrames(_ outs: UnsafeMutableAudioBufferListPointer) -> Int? {
+        guard let first = outs.first, first.mData != nil else { return nil }
+        let channels = Int(first.mNumberChannels)
+        if channels >= 2 { return Int(first.mDataByteSize) / (channels * MemoryLayout<Float>.size) }
+        guard channels == 1, outs.count >= 2, outs[1].mNumberChannels == 1, outs[1].mData != nil else { return nil }
+        return Int(min(first.mDataByteSize, outs[1].mDataByteSize)) / MemoryLayout<Float>.size
+    }
+
+    /// Real-time callback: shared mix or tap, effects, then physical output.
+    private func io(_ inData: UnsafePointer<AudioBufferList>?, _ outData: UnsafeMutablePointer<AudioBufferList>,
+                    rateScalar: Double = 1) {
         let started = usesSound ? whoprrr_mixer_uptime_ns() : 0
         let diagnosticsActive = usesSound && didRender
         let outs = UnsafeMutableAudioBufferListPointer(outData)
-        let frames = Int(whoprrr_mixer_sum(mixer, inData, scratchL, scratchR, UInt32(capacity)))
+        let frames: Int
+        if let soundRing, let ringCall {
+            if let requested = ringOutputFrames(outs), requested <= capacity {
+                frames = Int(whoprrr_sound_ring_render(soundRing.reader, rateScalar, scratchL, scratchR, ringCall, UInt32(requested)))
+            } else {
+                whoprrr_mixer_mark_layout_failed(mixer)
+                frames = 0
+            }
+        } else if let inData {
+            frames = Int(whoprrr_mixer_sum(mixer, inData, scratchL, scratchR, UInt32(capacity)))
+        } else {
+            frames = 0
+        }
         let primed = isPrimed
-        if let verificationTap, frames > 0 {
+        if let verificationTap, let inData, frames > 0 {
             // Measure the tap against the driver's post-gain audio before applying effects.
             whoprrr_mixer_verify_readback(mixer, inData, verificationTap.firstBuffer,
                                          verificationTap.planar, scratchL, scratchR, UInt32(frames),
@@ -191,7 +232,9 @@ final class TapChain {
             } else if sharedGain < 1 {
                 for i in 0..<frames { scratchL[i] *= sharedGain; scratchR[i] *= sharedGain }
             }
-            if let callReturnBuffer {
+            if let ringCall {
+                whoprrr_mixer_add_call(scratchL, scratchR, ringCall, UInt32(frames))
+            } else if let callReturnBuffer, let inData {
                 let inputs = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inData))
                 if callReturnBuffer < inputs.count {
                     let call = inputs[callReturnBuffer]
@@ -206,7 +249,8 @@ final class TapChain {
         }
 
         // Before permission is verified, observe the tap while macOS plays the original.
-        let audible = renders && !primed && muted && !suspended && !layoutFailed
+        let ringPlayable = soundRing.map { whoprrr_sound_ring_can_play($0.reader) } ?? true
+        let audible = renders && !primed && muted && !suspended && !layoutFailed && ringPlayable
         var outputChannels = 0
         var outputFrames = 0
         for (bi, b) in outs.enumerated() {
@@ -227,7 +271,9 @@ final class TapChain {
             }
         }
         if diagnosticsActive && !primed && !suspended {
-            let available = whoprrr_mixer_input_frames(mixer, inData)
+            // The ring tracks its own short reads. Keep the existing callback
+            // timing and effect diagnostics without counting those frames twice.
+            let available = inData.map { whoprrr_mixer_input_frames(mixer, $0) } ?? UInt32(outputFrames)
             let expectedNS = outputFrames > 0 ? UInt64(Double(outputFrames) * nanosecondsPerFrame) : nominalCallbackNS
             whoprrr_mixer_record_callback(mixer, started, whoprrr_mixer_uptime_ns(), expectedNS,
                                           available, UInt32(outputFrames), effectRenderFailures)
@@ -236,6 +282,11 @@ final class TapChain {
            outputChannels == 3, !layoutFailed, !suspended, frames > 0 || (usesSound ? didRender : !muted) {
             didRender = true
             if !primed { didRenderActive = true }
+            whoprrr_mixer_note_render(mixer, whoprrr_mixer_uptime_ns())
+        }
+        // The physical callback can open while Sound is still idle.
+        if soundRing != nil, !didRender, outputChannels == 3, !layoutFailed, !suspended {
+            didRender = true
             whoprrr_mixer_note_render(mixer, whoprrr_mixer_uptime_ns())
         }
     }
@@ -277,10 +328,24 @@ final class TapChain {
     func logRenderDiagnostics() {
         guard usesSound else { return }
         let report = whoprrr_mixer_take_render_diagnostics(mixer)
-        guard report.underflowFrames > 0 || report.overflowFrames > 0 || report.zeroFilledFrames > 0
-                || report.lateCallbacks > 0 || report.overBudgetCallbacks > 0 || report.effectRenderFailures > 0
-        else { return }
-        MixerTrace.logger.notice("sound route glitch aggregate=\(self.aggregateID) renderer_underflow_frames=\(report.underflowFrames) renderer_overflow_frames=\(report.overflowFrames) zero_filled_frames=\(report.zeroFilledFrames) late_callbacks=\(report.lateCallbacks) over_budget_callbacks=\(report.overBudgetCallbacks) max_callback_ns=\(report.maxCallbackNS) effect_render_failures=\(report.effectRenderFailures)")
+        let callbackGlitch = report.underflowFrames > 0 || report.overflowFrames > 0 || report.zeroFilledFrames > 0
+            || report.lateCallbacks > 0 || report.overBudgetCallbacks > 0 || report.effectRenderFailures > 0
+        let readback = soundReadback?.rawValue ?? ""
+        let callbackFields = "renderer_underflow_frames=\(report.underflowFrames) renderer_overflow_frames=\(report.overflowFrames) zero_filled_frames=\(report.zeroFilledFrames) late_callbacks=\(report.lateCallbacks) over_budget_callbacks=\(report.overBudgetCallbacks) max_callback_ns=\(report.maxCallbackNS) effect_render_failures=\(report.effectRenderFailures)"
+        if let soundRing {
+            let now = DispatchTime.now()
+            let ring = whoprrr_sound_ring_stats(soundRing.reader)
+            let status = soundRing.status
+            let glitch = callbackGlitch || ring.underflowFrames > 0 || ring.overrunFrames > 0
+            if glitch || now >= nextRingSummary || ring.epochChanges > 0 {
+                nextRingSummary = now + .seconds(10)
+                let average = ring.resamplerNS / max(1, ring.activeCallbacks)
+                let event = glitch ? "glitch" : "ring"
+                MixerTrace.logger.notice("sound route \(event, privacy: .public) device=\(self.aggregateID) readback=sharedRing \(callbackFields, privacy: .public) ring_fill_frames=\(ring.fillFrames) ring_underflow_frames=\(ring.underflowFrames) ring_overrun_frames=\(ring.overrunFrames) ring_epoch=\(status.epoch) ring_epoch_changes=\(ring.epochChanges) ring_writer_cycles=\(status.writerCycles) ring_writer_gap_frames=\(status.writerGapFrames) ring_writer_resets=\(status.writerResets) ring_active_callbacks=\(ring.activeCallbacks) resampler_avg_ns=\(average) resampler_max_ns=\(ring.maxResamplerNS)")
+            }
+        } else if callbackGlitch {
+            MixerTrace.logger.notice("sound route glitch aggregate=\(self.aggregateID) readback=\(readback, privacy: .public) \(callbackFields, privacy: .public)")
+        }
     }
 
     func stop(reason: String, currentTrace: MixerTrace? = nil, currentGap: UInt64? = nil) {
@@ -303,6 +368,7 @@ final class TapChain {
         whoprrr_mixer_destroy(mixer)
         scratchL.deallocate()
         scratchR.deallocate()
+        ringCall?.deallocate()
     }
 }
 
@@ -330,6 +396,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var sound: SoundSession?
     private var soundWatchdog: URL?
     private var soundMainReadback: SoundReadback?
+    private var lastRendererReadback: SoundReadback?
     private lazy var soundPhysical = SoundPhysicalRoutes(queue: work)
     private var soundSelection = SoundMainSelection()
     private var soundBluetoothProfile = BluetoothMixerProfile()
@@ -535,15 +602,30 @@ public final class OutputEQEngine: @unchecked Sendable {
         return soundWatchdog
     }
 
+    /// The last renderer reported through the running Sound state.
+    public var soundRendererReadback: SoundReadback? {
+        lock.lock(); defer { lock.unlock() }
+        return lastRendererReadback
+    }
+
+    private func recordSoundReadback(_ session: SoundSession) {
+        let readback = session.readback
+        lock.lock(); defer { lock.unlock() }
+        lastRendererReadback = readback
+    }
+
     private func requestedMainSound() -> SoundReadback? {
         lock.lock(); defer { lock.unlock() }
         return soundMainReadback
     }
 
-    /// Also called at app startup when the audio feature is off.
-    public func recoverSoundAtStartup() {
+    /// Leave an inherited Sound default in place when startup will open its renderer.
+    public func recoverSoundAtStartup(expectingMainSound: Bool = false) {
+        guard !expectingMainSound else { return }
         work.async { [weak self] in
             guard let self else { return }
+            let settings = self.configuration().settings
+            guard !settings.enabled || !settings.permissionVerified || self.requestedMainSound() == nil else { return }
             self.recoverUnownedSound(preferredUID: nil)
             if self.sound == nil, let current = self.system.defaultOutputUID(),
                current != SoundOutput.uid, !SoundOutput.otherCopyIsRunning {
@@ -1279,6 +1361,18 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeSoundRestart(true)
         let currentID = HAL.defaultDevice(SoundOutput.defaultOutput)
         let current = currentID.flatMap { HAL.string($0, kAudioDevicePropertyDeviceUID) }
+        if sound == nil {
+            // Neither a Sound takeover nor a standard capture can safely start
+            // until Core Audio can identify the default.
+            guard current != nil else {
+                if let attempt = soundRetry.attempt(at: .now()) {
+                    logSoundRetryAttempt(attempt)
+                    recordSoundFailure(SoundSession.Problem.defaultOutputUnavailable, target: nil)
+                }
+                return true
+            }
+            if soundRetry.waitingForDefault { resetSoundRetry() }
+        }
         if let current, current != SoundOutput.uid {
             let transport = currentID.flatMap { HAL.get($0, kAudioDevicePropertyTransportType, UInt32(0)) }.map(AudioTransport.init)
             if current.hasPrefix("gg.tico.whopper.") || current == WhopperMic.uid || transport == .virtual || transport == .aggregate {
@@ -1288,7 +1382,8 @@ public final class OutputEQEngine: @unchecked Sendable {
             }
         }
         let selected = current.flatMap {
-            soundSelection.select(picker: settings.targetUID, current: $0, renderer: sound?.output.uid)
+            let renderer = sound?.output.uid ?? ($0 == SoundOutput.uid ? SoundRecovery.previousOutputUID() : nil)
+            return soundSelection.select(picker: settings.targetUID, current: $0, renderer: renderer)
         } ?? settings.targetUID ?? soundAttempt?.uid
         if let sound, let current, current != SoundOutput.uid, !soundRendererNeedsRestart {
             guard sound.canReclaimDefault else {
@@ -1400,6 +1495,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                 }
                 if rebuilt {
                     observeSoundVolume(sound, renew: restarted)
+                    recordSoundReadback(sound)
                     onSoundState?(.running(output: target.name, uid: target.uid))
                     onState?(.running(device: target.name, muted: true))
                 }
@@ -1632,6 +1728,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         observeRate(on: session.output.objectID)
         reportFailures([])
         onState?(.running(device: session.output.name, muted: true))
+        recordSoundReadback(session)
         onSoundState?(.running(output: session.output.name, uid: session.output.uid))
         let timer = DispatchSource.makeTimerSource(queue: work)
         timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(30))
@@ -1684,6 +1781,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                 _ = updateTransitionHold(mix: configuration().mix, arm: false)
             }
             observeSoundVolume(sound, renew: restarted)
+            recordSoundReadback(sound)
             onSoundState?(.running(output: sound.output.name, uid: sound.output.uid))
         }
     }

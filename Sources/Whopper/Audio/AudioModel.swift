@@ -150,7 +150,9 @@ final class AudioModel: ObservableObject {
 
     func startDevices() {
         guard cancelObserve == nil else { return }
-        eqEngine.recoverSoundAtStartup()
+        let expectingMainSound = audioActive && !eqPausedForPermission && settings.eq.permissionVerified
+            && soundReadback(for: settings.eq) != nil
+        eqEngine.recoverSoundAtStartup(expectingMainSound: expectingMainSound)
         refreshDevices()
         cancelObserve = system.observe { [weak self] in Task { @MainActor in self?.refreshDevices() } }
     }
@@ -467,14 +469,18 @@ final class AudioModel: ObservableObject {
         }
     }
 
+    var soundUsesBackup: Bool {
+        if case .running = soundState { return eqEngine.soundRendererReadback == .driverInput }
+        return false
+    }
+
     private var otherWhoprrrIsRunning: Bool { SoundOutput.otherCopyIsRunning }
 
     private func soundReadback(for eq: OutputEQSettings) -> SoundReadback? {
         guard AppInfo.soundEnabled, settings.useSoundByDefault, eq.enabled, !testingEQ, soundDriver == .ready,
               !otherWhoprrrIsRunning else { return nil }
-        if AppInfo.isQA, let saved = UserDefaults.standard.string(forKey: "WhoprrrSoundReadback"),
-           let source = SoundReadback(rawValue: saved) { return source }
-        return .driverInput
+        return SoundReadback.preferred(isQA: AppInfo.isQA,
+                                       override: UserDefaults.standard.string(forKey: "WhoprrrSoundReadback"))
     }
 
     func setSoundByDefault(_ enabled: Bool) {
