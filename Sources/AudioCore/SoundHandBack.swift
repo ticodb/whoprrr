@@ -1,6 +1,8 @@
 import Foundation
 
 struct SoundHandBack {
+    static let standardPlaybackReason = "standard playback selected"
+
     enum Hold: String {
         case notNeeded = "not-needed"
         case transition
