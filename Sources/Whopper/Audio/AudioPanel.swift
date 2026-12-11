@@ -75,8 +75,6 @@ struct AudioPanel: View {
                 HStack { playbackActions }
                 VStack(alignment: .leading, spacing: 7) { playbackActions }
             }
-            Text("Use your Mac volume keys for listening level. App volumes balances individual apps before the mix.")
-                .font(Brand.caption).foregroundStyle(.secondary)
             if let transition = m.lastSoundTransition {
                 DisclosureRow("Last playback change") {
                     Text(transition).font(Brand.caption).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
