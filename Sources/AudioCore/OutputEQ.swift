@@ -1494,6 +1494,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                     onSoundState?(.reconnecting(output: target.name, uid: target.uid))
                 }
                 if rebuilt {
+                    if SoundRecovery.restoreVolume(on: sound.output) { sound.volumeBridge.synchronize(output: sound.output) }
                     observeSoundVolume(sound, renew: restarted)
                     recordSoundReadback(sound)
                     onSoundState?(.running(output: target.name, uid: target.uid))
@@ -1868,6 +1869,13 @@ public final class OutputEQEngine: @unchecked Sendable {
                     if c.muted {
                         self.muteCoverage.replacementConfirmed(on: c.deviceUID)
                         self.heldProcessIdentities = self.heldProcessIdentities.filter { $0.key == c.deviceUID }
+                        // Restore the crash floor only once the physical mixer
+                        // covers the live adjusted apps on that output.
+                        if self.processChanges.observed != nil, self.fallback == nil, c.failedApps.isEmpty,
+                           adjusted.isSubset(of: c.appIDs), SoundOutput.currentUID() == c.deviceUID,
+                           let output = HAL.device(uid: c.deviceUID) {
+                            SoundRecovery.restoreVolume(on: output)
+                        }
                     }
                     self.onState?(.running(device: self.currentTrace?.device ?? "unknown", muted: c.muted))
                 case .wait: break

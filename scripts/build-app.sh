@@ -157,11 +157,15 @@ if [[ "$QA" == true ]]; then
 fi
 
 # Virtual microphone driver, embedded so the app can install it on request.
-./Driver/build-driver.sh >/dev/null
+if [[ "${WHOPRRR_REUSE_DRIVERS:-0}" != 1 ]]; then
+  ./Driver/build-driver.sh >/dev/null
+fi
 cp -R "${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperMic.driver" "$APP/Contents/Resources/"
 
 if [[ "$SOUND" == true ]]; then
-  SIGN_IDENTITY="$SIGN" ./Driver/build-driver.sh sound >/dev/null
+  if [[ "${WHOPRRR_REUSE_DRIVERS:-0}" != 1 ]]; then
+    SIGN_IDENTITY="$SIGN" ./Driver/build-driver.sh sound >/dev/null
+  fi
   SOUND_DRIVER="${WHOPRRR_DRIVER_BUILD_DIR:-Driver/build}/WhopperSound.driver"
   if [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$SOUND_DRIVER/Contents/Info.plist")" != gg.tico.whopper.sound ]]; then
     echo "Refusing to bundle a non-production Sound driver." >&2
