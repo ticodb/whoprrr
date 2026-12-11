@@ -40,6 +40,10 @@ final class SoundHardwareVolume {
 
         var volume: Float? { levels.values.max() }
 
+        func canLimit(to floor: SoundRecovery.LevelFloor) -> Bool {
+            floor.muted ? !mutes.isEmpty : !levels.isEmpty
+        }
+
         func changes(for floor: SoundRecovery.LevelFloor) -> Bool {
             if floor.muted, !mutes.isEmpty { return mutes.values.contains(0) }
             return floor.gain < 1 && levels.values.contains { $0 > 0 }
@@ -81,9 +85,10 @@ final class SoundHardwareVolume {
     }
 
     func limit(to floor: SoundRecovery.LevelFloor, original: Snapshot) -> Bool {
+        guard original.canLimit(to: floor) else { return false }
         let muteSelector = kAudioDevicePropertyMute
         let volumeSelector = kAudioDevicePropertyVolumeScalar
-        if floor.muted, !original.mutes.isEmpty {
+        if floor.muted {
             for channel in original.mutes.keys where read(muteSelector, channel, UInt32(0)) == 0 {
                 guard write(muteSelector, channel, UInt32(1)) else { return false }
             }

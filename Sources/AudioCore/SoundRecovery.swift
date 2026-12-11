@@ -47,11 +47,12 @@ final class SoundRecovery {
         let helper: URL
         let launchAgents: URL
 
-        var label: String { bundleID + ".sound-recovery-v2" }
+        var label: String { bundleID + ".sound-recovery-v3" }
         var plist: URL { launchAgents.appendingPathComponent(label + ".plist") }
 
-        func retireV1(domain: String, helper oldHelper: URL, launchctl: (String, String) -> Int32) throws {
-            let label = bundleID + ".sound-recovery-v1"
+        func retire(version: String, domain: String, helper oldHelper: URL,
+                    launchctl: (String, String) -> Int32) throws {
+            let label = bundleID + ".sound-recovery-" + version
             let target = "\(domain)/\(label)"
             if launchctl("print", target) == 0, launchctl("bootout", target) != 0,
                launchctl("print", target) == 0 { throw SoundSession.Problem.watchdog }
@@ -64,24 +65,34 @@ final class SoundRecovery {
         func install(from bundledHelper: URL) throws {
             let files = FileManager.default
             let location = helper.deletingLastPathComponent()
-            try files.createDirectory(at: location, withIntermediateDirectories: true,
-                                      attributes: [.posixPermissions: 0o700])
-            // Preserve the installed executable CDHash across app updates. Change the job
-            // label and helper path together if a future release changes the guard protocol.
+            // Core Audio's driver host runs as a different user and Security.framework
+            // must be able to traverse this directory and read the running Mach-O.
+            // Only the console user may write here. Leases and locks stay private.
+            if mkdir(location.path, 0o711) == 0 {
+                guard chmod(location.path, 0o711) == 0 else { throw SoundSession.Problem.watchdog }
+            } else if errno != EEXIST {
+                throw SoundSession.Problem.watchdog
+            }
+            var info = stat()
+            guard lstat(location.path, &info) == 0, info.st_uid == getuid(),
+                  info.st_mode == (S_IFDIR | 0o711) else { throw SoundSession.Problem.watchdog }
+
+            // Keep the CDHash stable across updates. Bump the job and directory
+            // versions together when the guard changes.
             if !files.fileExists(atPath: helper.path) {
                 let staged = location.appendingPathComponent(UUID().uuidString)
                 defer { try? files.removeItem(at: staged) }
                 try files.copyItem(at: bundledHelper, to: staged)
+                guard chmod(staged.path, 0o755) == 0 else { throw SoundSession.Problem.watchdog }
                 do { try files.moveItem(at: staged, to: helper) }
                 catch CocoaError.fileWriteFileExists {}
             }
-            let values = try helper.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard values.isRegularFile == true, values.isSymbolicLink == false,
-                  files.isExecutableFile(atPath: helper.path) else { throw SoundSession.Problem.watchdog }
+            guard lstat(helper.path, &info) == 0, info.st_uid == getuid(),
+                  info.st_mode == (S_IFREG | 0o755) else { throw SoundSession.Problem.watchdog }
 
             let manifest: [String: Any] = [
                 "Label": label,
-                "ProgramArguments": [helper.path, "sound-recovery-agent-v2", bundleID],
+                "ProgramArguments": [helper.path, "sound-recovery-agent-v3", bundleID],
                 "AssociatedBundleIdentifiers": [bundleID],
                 "LimitLoadToSessionType": "Aqua",
                 "ProcessType": "Background",
@@ -121,7 +132,7 @@ final class SoundRecovery {
         guard let id = bundle.bundleIdentifier, Self.valid(id), let boot = Self.bootSession else { return nil }
         let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
         let launchAgents = library.appendingPathComponent("LaunchAgents", isDirectory: true)
-        let helper = Self.helper(at: Self.location(id), version: "v2")
+        let helper = Self.installedHelper(bundleID: id)
         job = Job(bundleID: id, helper: helper, launchAgents: launchAgents)
         self.bundledHelper = bundledHelper ?? bundle.bundleURL.appendingPathComponent("Contents/Helpers/WhoprrrSoundGuard")
         self.appPath = bundle.bundleURL.path
@@ -131,16 +142,23 @@ final class SoundRecovery {
     func prepare() throws {
         guard Self.retireBundledAgent(bundleID: job.bundleID) else { throw SoundSession.Problem.watchdog }
         do {
-            try job.retireV1(domain: Self.domain, helper: Self.helper(at: location, version: "v1")) {
-                Self.launchctl($0, $1)
-            }
+            let privateDirectory = location.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: privateDirectory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
             try job.install(from: bundledHelper)
-        }
-        catch {
+            try checkApproval()
+            for version in ["v1", "v2"] {
+                let oldHelper = location.appendingPathExtension(version).appendingPathComponent("WhoprrrSoundGuard")
+                try job.retire(version: version, domain: Self.domain, helper: oldHelper) {
+                    Self.launchctl($0, $1)
+                }
+            }
+        } catch SoundSession.Problem.loginGuard {
+            throw SoundSession.Problem.loginGuard
+        } catch {
             MixerTrace.logger.error("sound route recovery install failed: \(String(describing: error), privacy: .public)")
             throw SoundSession.Problem.watchdog
         }
-        try checkApproval()
     }
 
     func start() throws {
@@ -194,7 +212,7 @@ final class SoundRecovery {
     static func playbackPID(bundle: Bundle = .main) -> pid_t? {
         guard let bundleID = bundle.bundleIdentifier, valid(bundleID) else { return nil }
         let location = location(bundleID)
-        guard let agent = runningAgent(at: location, helper: helper(at: location, version: "v2")),
+        guard let agent = runningAgent(at: location, helper: installedHelper(bundleID: bundleID)),
               agent.playing else { return nil }
         return agent.pid
     }
@@ -363,8 +381,10 @@ final class SoundRecovery {
             .appendingPathComponent(id + ".sound-guard")
     }
 
-    private static func helper(at location: URL, version: String) -> URL {
-        location.appendingPathExtension(version).appendingPathComponent("WhoprrrSoundGuard")
+    private static func installedHelper(bundleID: String) -> URL {
+        URL(fileURLWithPath: "/Users/Shared", isDirectory: true)
+            .appendingPathComponent("\(bundleID).sound-recovery-v3.\(getuid())", isDirectory: true)
+            .appendingPathComponent("WhoprrrSoundGuard")
     }
 
     static func previousOutputUID(bundle: Bundle = .main) -> String? {
@@ -408,7 +428,7 @@ final class SoundRecovery {
         guard valid(bundleID), let boot = bootSession else { return }
         let guardJob = Guard(bundleID: bundleID, boot: boot)
         while autoreleasepool(invoking: guardJob.tick) {
-            Thread.sleep(forTimeInterval: guardJob.isRecovering ? 0.05 : 0.25)
+            Thread.sleep(forTimeInterval: guardJob.pollInterval)
         }
     }
 
@@ -422,12 +442,15 @@ final class SoundRecovery {
         let location: URL
         var readyURL: URL { location.appendingPathExtension("ready") }
         var leaseURL: URL { location.appendingPathExtension("lease") }
-        var isRecovering: Bool { recovering != nil }
+        var pollInterval: TimeInterval {
+            recovering != nil && lastFailure == nil ? 0.05 : 0.25
+        }
         private var acknowledged: UUID?
         private var recovering: UUID?
         private var playback: TapChain?
         private var deadline: DispatchTime?
         private var relaunch: String?
+        private var nextRelaunch: DispatchTime?
         private var lastFailure: String?
 
         init(bundleID: String, boot: String) {
@@ -446,7 +469,7 @@ final class SoundRecovery {
                     do { try write(Agent(pid: getpid(), session: lease.session), to: readyURL) }
                     catch { return false }
                     acknowledged = lease.session
-                    MixerTrace.logger.notice("sound route recovery agent ready protocol=2")
+                    MixerTrace.logger.notice("sound route recovery agent ready protocol=3")
                 }
                 return true
             }
@@ -457,6 +480,7 @@ final class SoundRecovery {
                 defer { try? lock.close() }
                 guard lease == read(Lease.self, from: leaseURL),
                       let current = SoundOutput.currentUID(), current != SoundOutput.uid else { return true }
+                if recovering != nil { decision("ended", lease: lease, reason: "default changed", output: current) }
                 removeExpired(lease)
                 return false
             }
@@ -464,10 +488,7 @@ final class SoundRecovery {
             if let playback, recovering == lease.session {
                 if playback.soundRing?.isUsable() == true, !playback.layoutFailed,
                    recent(playback.renderedAt, at: now) {
-                    if relaunch == "owner-alive", !ownerAlive(lease) {
-                        relaunch = requestRelaunch(lease)
-                        decision("playing", lease: lease, reason: "output-only readback=sharedRing")
-                    }
+                    retryRelaunch(lease, outcome: "playing", reason: "output-only readback=sharedRing")
                     return true
                 }
                 let reason = playback.soundRing?.status.revoked == true ? "ring revoked" : "renderer stopped"
@@ -488,18 +509,19 @@ final class SoundRecovery {
                     let renderer = try startPlayback(latest)
                     try write(Agent(pid: getpid(), session: latest.session, playing: true), to: readyURL)
                     playback = renderer
-                    relaunch = requestRelaunch(latest)
+                    requestRecoveryRelaunch(latest)
                     decision("playing", lease: latest, reason: "output-only readback=sharedRing")
                 } catch {
-                    relaunch = requestRelaunch(latest)
+                    requestRecoveryRelaunch(latest)
                     wait(latest, reason: String(describing: error))
                 }
-            } else if relaunch == "owner-alive", !ownerAlive(latest) {
-                relaunch = requestRelaunch(latest)
-                decision("waiting", lease: latest, reason: "owner exited")
+            } else {
+                retryRelaunch(latest, outcome: "waiting", reason: lastFailure ?? "renderer lease expired")
             }
             guard let deadline, DispatchTime.now() >= deadline else { return true }
-            return !handBack(&latest)
+            if handBack(&latest) { return false }
+            self.deadline = .now() + .seconds(2)
+            return true
         }
 
         private func ownerAlive(_ lease: Lease) -> Bool { lease.boot == boot && kill(lease.pid, 0) == 0 }
@@ -547,6 +569,21 @@ final class SoundRecovery {
             decision("waiting", lease: lease, reason: reason)
         }
 
+        private func retryRelaunch(_ lease: Lease, outcome: String, reason: String) {
+            guard let nextRelaunch, relaunch == "owner-alive" || DispatchTime.now() >= nextRelaunch,
+                  !ownerAlive(lease) else { return }
+            let previous = relaunch
+            requestRecoveryRelaunch(lease)
+            if relaunch != previous || relaunch == "requested" || relaunch == "request-failed" {
+                decision(outcome, lease: lease, reason: reason)
+            }
+        }
+
+        private func requestRecoveryRelaunch(_ lease: Lease) {
+            relaunch = requestRelaunch(lease)
+            nextRelaunch = .now() + .seconds(15)
+        }
+
         private func requestRelaunch(_ lease: Lease) -> String {
             guard !ownerAlive(lease) else { return "owner-alive" }
             guard let path = lease.appPath, path.hasPrefix("/"),
@@ -576,30 +613,33 @@ final class SoundRecovery {
             }
             let saved = lease.originalVolume.flatMap { $0.output == output.uid ? $0.controls : nil }
             let original = saved ?? observed
-            if original.changes(for: floor) {
-                if lease.originalVolume?.output != output.uid {
-                    // Save before changing hardware so a crash between writes can still be recovered.
-                    lease.originalVolume = OriginalVolume(output: output.uid, controls: original)
-                    do { try write(lease, to: leaseURL) }
-                    catch { return handBackPending(lease, reason: "could not save original volume") }
+            guard observed.canLimit(to: floor), original.canLimit(to: floor) else {
+                return handBackPending(lease, reason: "no-volume-control", output: output.uid)
+            }
+            if original.changes(for: floor), saved == nil {
+                guard lease.originalVolume == nil else {
+                    return handBackPending(lease, reason: "saved volume awaits restoration", output: output.uid)
                 }
-                guard hardware.limit(to: floor, original: original) else {
-                    return handBackPending(lease, reason: "hardware volume limit unconfirmed")
-                }
+                // Save before changing hardware so a crash between writes can still be recovered.
+                lease.originalVolume = OriginalVolume(output: output.uid, controls: original)
+                do { try write(lease, to: leaseURL) }
+                catch { return handBackPending(lease, reason: "could not save original volume") }
+            }
+            guard hardware.limit(to: floor, original: original) else {
+                return handBackPending(lease, reason: "hardware volume limit unconfirmed")
             }
             guard SoundOutput.handBack(to: output, reason: "renderer lease expired", log: false) else {
                 return handBackPending(lease, reason: "default switch unconfirmed")
             }
-            let control = original.levels.isEmpty
-                ? (floor.muted && !original.mutes.isEmpty ? "mute-only" : "no-volume-control") : "volume-control"
+            let control = original.levels.isEmpty ? "mute-only" : "volume-control"
             decision("handed back", lease: lease, reason: control, output: output.uid, original: original.volume,
                      effective: hardware.snapshot()?.volume)
             removeExpired(lease)
             return true
         }
 
-        private func handBackPending(_ lease: Lease, reason: String) -> Bool {
-            if lastFailure != reason { decision("waiting", lease: lease, reason: reason) }
+        private func handBackPending(_ lease: Lease, reason: String, output: String? = nil) -> Bool {
+            if lastFailure != reason { decision("waiting", lease: lease, reason: reason, output: output) }
             lastFailure = reason
             return false
         }
