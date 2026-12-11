@@ -456,11 +456,12 @@ final class SoundRecovery {
         private var lastFailure: String?
 
         private let powerSettings: URL
-        private let sleepPolicy: AudioSleepPolicy
+        // Created only when the guard is about to play. Starting the HAL here would
+        // delay the ready acknowledgement past the app's two second wait.
+        private var sleepPolicy: AudioSleepPolicy?
 
         init(bundleID: String, boot: String, powerSettings: URL) {
             self.powerSettings = powerSettings
-            self.sleepPolicy = AudioSleepPolicy(keepMacAwake: Self.readKeepMacAwake(from: powerSettings))
             self.bundleID = bundleID
             self.boot = boot
             self.location = SoundRecovery.location(bundleID)
@@ -474,7 +475,7 @@ final class SoundRecovery {
 
         func tick() -> Bool {
             guard let lease = read(Lease.self, from: leaseURL), lease.pid > 1 else { return false }
-            sleepPolicy.update(keepMacAwake: Self.readKeepMacAwake(from: powerSettings))
+            sleepPolicy?.update(keepMacAwake: Self.readKeepMacAwake(from: powerSettings))
             if isLive(lease) {
                 let reason = playback?.soundRing?.status.revoked == true ? "ring revoked" : "renderer lease renewed"
                 finishPlayback(lease, reason: reason)
@@ -547,6 +548,9 @@ final class SoundRecovery {
 
         private func startPlayback(_ lease: Lease) throws -> TapChain {
             guard lease.boot == boot else { throw PlaybackFailure.previousBoot }
+            if sleepPolicy == nil {
+                sleepPolicy = AudioSleepPolicy(keepMacAwake: Self.readKeepMacAwake(from: powerSettings))
+            }
             guard let output = HAL.device(uid: lease.output), SoundOutput.physical(output) else {
                 throw PlaybackFailure.outputUnavailable
             }
