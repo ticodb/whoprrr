@@ -43,16 +43,19 @@ public enum SoundOutput {
     static func recover(previousUID: String, reason: String = "session ended", log: Bool = true,
                         protecting: (AudioDeviceInfo) -> Bool = { _ in true }) -> AudioDeviceInfo? {
         guard currentUID() == uid else { return nil }
-        let outputs = HAL.allDevices().filter(physical)
-        let preferred = previousUID.isEmpty ? SoundRecovery.previousOutputUID() : previousUID
-        let candidates = outputs.filter { $0.uid == preferred }
-            + outputs.filter { $0.uid != preferred && $0.transport == .builtIn }
-            + outputs.filter { $0.uid != preferred && $0.transport != .builtIn }
-        for output in candidates {
+        for output in recoveryOutputs(previousUID: previousUID) {
             guard currentUID() == uid else { return nil }
             if protecting(output), handBack(to: output, reason: reason, log: log) { return output }
         }
         return nil
+    }
+
+    static func recoveryOutputs(previousUID: String) -> [AudioDeviceInfo] {
+        let outputs = HAL.allDevices().filter(physical)
+        let preferred = previousUID.isEmpty ? SoundRecovery.previousOutputUID() : previousUID
+        return outputs.filter { $0.uid == preferred }
+            + outputs.filter { $0.uid != preferred && $0.transport == .builtIn }
+            + outputs.filter { $0.uid != preferred && $0.transport != .builtIn }
     }
 
     static func handBack(to output: AudioDeviceInfo, reason: String, log: Bool = true) -> Bool {
@@ -366,6 +369,12 @@ final class SoundSession {
 
         let rate = try Self.outputRate(output)
         try recovery.prepare()
+        let routeLock = try recovery.lockRoute()
+        defer { try? routeLock.close() }
+        // Read the default again after taking the lock. The guard may have
+        // finished a hand-back while we initialized or migrated its job.
+        let expected = SoundOutput.currentUID()
+        guard expected == current.uid || (adopting && expected == previous.uid) else { throw Problem.changedOutput }
         let readback = preferredReadback ?? .sharedRing
         if preferredReadback != nil {
             try Self.lockRate(rate, on: sound)
@@ -376,7 +385,7 @@ final class SoundSession {
         var initialState = SoundDriverState()
         do {
             try Self.applyDriverState(&initialState, sound: sound, gains: initialGains, calls: callPIDs, rebuilding: true)
-            let ring = Self.openRing(readback, on: sound)
+            let ring = try Self.openRingForTakeover(readback, on: sound, recovery: recovery)
             if ring != nil && !rateLocked {
                 try Self.lockRate(rate, on: sound)
                 rateLocked = true
@@ -384,8 +393,10 @@ final class SoundSession {
             chain = try Self.makeRenderer(sound: sound, output: output, rate: rate, settings: settings, rack: rack,
                                           readback: readback, ring: ring, calls: !callPIDs.isEmpty, primed: primed)
         } catch {
-            try? Self.writeCallPIDs([], on: sound)
-            try? Self.writeGains([:], on: sound)
+            if SoundOutput.currentUID() != SoundOutput.uid {
+                try? Self.writeCallPIDs([], on: sound)
+                try? Self.writeGains([:], on: sound)
+            }
             if rateLocked { try? Self.lockRate(0, on: sound) }
             throw error
         }
@@ -400,10 +411,12 @@ final class SoundSession {
             if hasCallLane { MixerTrace.logger.notice("sound route call lane active=true processes=\(callPIDs.count)") }
             publishTiming(for: chain, output: output)
             guard volumeBridge.attach(to: output) else { throw Problem.volumeControl }
-            try trackRecoveryRenderer()
+            try trackRecoveryRenderer(floor: .init(mix: mix, apps: apps))
+            try routeLock.close()
             try recovery.start()
             try checkHeartbeat()
             try takeDefault(expected: current.uid, restoredUID: adopting ? previous.uid : nil)
+            if SoundRecovery.restoreVolume(on: output) { volumeBridge.synchronize(output: output) }
             MixerTrace.logger.notice("Sound started output=\(output.name, privacy: .private) hardware_input_channels=\(output.inputChannels)")
         } catch {
             stop()
@@ -411,7 +424,7 @@ final class SoundSession {
         }
     }
 
-    private static func outputRate(_ output: AudioDeviceInfo) throws -> Double {
+    static func outputRate(_ output: AudioDeviceInfo) throws -> Double {
         let rate = HAL.get(output.objectID, kAudioDevicePropertyNominalSampleRate, Double(0)) ?? 0
         guard rate.isFinite, rate > 0 else { throw Problem.missingOutput }
         guard !output.isHandsFree(at: rate) else { throw Problem.handsFreeOutput }
@@ -471,6 +484,19 @@ final class SoundSession {
         }
     }
 
+    private static func openRingForTakeover(_ readback: SoundReadback, on sound: AudioDeviceInfo,
+                                            recovery: SoundRecovery) throws -> SoundRing? {
+        if recovery.helperIsPlaying {
+            // A fresh attach makes the guard's callback go silent before our
+            // renderer, including a QA aggregate, can write to the output.
+            guard let ring = openRing(.sharedRing, on: sound) else { throw Problem.stoppedRendering }
+            if readback == .sharedRing { return ring }
+            ring.detach()
+            return nil
+        }
+        return openRing(readback, on: sound)
+    }
+
     private static func makeRenderer(sound: AudioDeviceInfo, output: AudioDeviceInfo, rate: Double,
                                      settings: OutputEQSettings, rack: PluginRack, readback: SoundReadback,
                                      ring: SoundRing?, calls: Bool, fadeIn: Bool = false, primed: Bool = false) throws -> TapChain {
@@ -503,7 +529,7 @@ final class SoundSession {
         return try start(SoundLoopback(sound: sound, output: output, readback: .driverInput, callLane: calls))
     }
 
-    private static func startRenderer(_ renderer: TapChain) throws {
+    static func startRenderer(_ renderer: TapChain) throws {
         try renderer.start()
         let deadline = DispatchTime.now() + .milliseconds(1250)
         while renderer.renderedAt == 0 && !renderer.layoutFailed && DispatchTime.now() < deadline {
@@ -545,6 +571,12 @@ final class SoundSession {
         guard status == noErr else { throw Problem.gainTable(status) }
     }
 
+    static func hasGainTable(on device: AudioObjectID) -> Bool {
+        guard let result = HAL.get(device, gainSelector, Optional<Unmanaged<CFDictionary>>.none),
+              let gains = result?.takeRetainedValue() as? [String: Float] else { return false }
+        return gains["@pending"] != nil
+    }
+
     private static func applyDriverState(_ state: inout SoundDriverState, sound: AudioDeviceInfo,
                                          gains: [String: Float], calls: [pid_t], rebuilding: Bool) throws {
         let previousCalls = state.callPIDs
@@ -577,6 +609,7 @@ final class SoundSession {
         let gains = gainTable(mix, apps: apps, processes: processes)
         let calls = driverState.callPIDs
         try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: calls, rebuilding: false)
+        recovery.updateFloor(.init(mix: mix, apps: apps))
         let evidence = chain.readbackEvidence
         if evidence != lastReadbackEvidence {
             if evidence & 1 != 0 && lastReadbackEvidence & 1 == 0 {
@@ -658,8 +691,8 @@ final class SoundSession {
         try recovery.checkLease()
     }
 
-    private func trackRecoveryRenderer() throws {
-        try recovery.trackRenderer(output: isMainRoute ? output.uid : previous.uid) { [chain] in chain.renderedAt }
+    private func trackRecoveryRenderer(floor: SoundRecovery.LevelFloor) throws {
+        try recovery.trackRenderer(output: output.uid, floor: floor) { [chain] in chain.renderedAt }
     }
 
     var rendererHealthy: Bool {
@@ -706,9 +739,10 @@ final class SoundSession {
             if stalled && !deviceChanged && !rateChanged && !layoutChanged && !serviceRestarted && !rendererPaused,
                let lastRendererRestart, now < lastRendererRestart + .seconds(3) { throw Problem.stoppedRendering }
             lastRendererRestart = now
+            let routeLock = try recovery.lockRoute()
+            defer { try? routeLock.close() }
             onReconnect()
             let rack = chain.rack
-            recovery.refreshLease()
             chain.suspend()
             chain.stop(reason: "reconnect Whoprrr Sound")
             if device.objectID != sound.objectID {
@@ -718,7 +752,7 @@ final class SoundSession {
             let driverChanged = sound.objectID != device.objectID
             sound = device
             if driverChanged || serviceRestarted { baselineDriverCounters() }
-            let ring = reopenRing(preferredReadback, keeping: !driverChanged && !serviceRestarted && ringUsable)
+            let ring = try reopenRing(preferredReadback, keeping: !driverChanged && !serviceRestarted && ringUsable)
             try Self.lockRate(rate, on: sound)
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: true)
             chain = try Self.makeRenderer(sound: sound, output: target, rate: rate, settings: next, rack: rack,
@@ -729,11 +763,12 @@ final class SoundSession {
             settings = next
             hasCallLane = wantsCalls
             guard volumeBridge.attach(to: target) else { throw Problem.volumeControl }
-            try trackRecoveryRenderer()
+            try trackRecoveryRenderer(floor: .init(mix: mix, apps: apps))
             try checkHeartbeat()
             publishTiming(for: chain, output: target)
         } else {
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: false)
+            recovery.updateFloor(.init(mix: mix, apps: apps))
             hasCallLane = wantsCalls
             updateEffects(next)
             try checkHeartbeat()
@@ -741,12 +776,12 @@ final class SoundSession {
         return rebuild
     }
 
-    private func reopenRing(_ readback: SoundReadback, keeping: Bool) -> SoundRing? {
+    private func reopenRing(_ readback: SoundReadback, keeping: Bool) throws -> SoundRing? {
         if let ring = chain.soundRing {
-            if keeping { return ring }
+            if keeping && !ring.status.revoked && !recovery.helperIsPlaying { return ring }
             ring.detach()
         }
-        return Self.openRing(readback, on: sound)
+        return try Self.openRingForTakeover(readback, on: sound, recovery: recovery)
     }
 
     func checkHealth(checkDevices: Bool = false) throws {
@@ -782,10 +817,11 @@ final class SoundSession {
                 throw Problem.missingOutput
             }
             lastRendererRestart = now
+            let routeLock = try recovery.lockRoute()
+            defer { try? routeLock.close() }
             onReconnect()
             MixerTrace.logger.notice("Sound renderer reconnecting")
             let rack = chain.rack
-            recovery.refreshLease()
             chain.stop(reason: "reconnect Whoprrr Sound")
             let rate = try Self.outputRate(currentOutput)
             if device.objectID != sound.objectID {
@@ -795,7 +831,7 @@ final class SoundSession {
             let driverChanged = sound.objectID != device.objectID
             sound = device
             if driverChanged || serviceRestarted { baselineDriverCounters() }
-            let ring = reopenRing(.sharedRing, keeping: !driverChanged && !serviceRestarted && (chain.soundRing?.isUsable() ?? false))
+            let ring = try reopenRing(.sharedRing, keeping: !driverChanged && !serviceRestarted && (chain.soundRing?.isUsable() ?? false))
             if ring != nil || rateLocked {
                 try Self.lockRate(rate, on: sound)
                 rateLocked = true
@@ -808,7 +844,7 @@ final class SoundSession {
             guard volumeBridge.attach(to: currentOutput) else { throw Problem.volumeControl }
             chain = replacement
             output = currentOutput
-            try trackRecoveryRenderer()
+            try trackRecoveryRenderer(floor: .init(mix: mix, apps: apps))
             try checkHeartbeat()
             publishTiming(for: replacement, output: currentOutput)
             MixerTrace.logger.notice("Sound renderer reconnected")
@@ -832,13 +868,14 @@ final class SoundSession {
         volumeBridge.detach()
         if switchedOutput { MixerTrace.logger.notice("Sound session ended") }
         recovery.didHandBack()
-        if let device = HAL.device(uid: SoundOutput.uid) {
+        chain.stop(reason: "stop Whoprrr Sound")
+        chain.soundRing?.detach()
+        if let current = SoundOutput.currentUID(), current != SoundOutput.uid,
+           let device = HAL.device(uid: SoundOutput.uid) {
             try? Self.writeCallPIDs([], on: device)
             try? Self.writeGains([:], on: device)
             if rateLocked { try? Self.lockRate(0, on: device) }
         }
-        chain.stop(reason: "stop Whoprrr Sound")
-        chain.soundRing?.detach()
     }
 
     deinit { stop() }

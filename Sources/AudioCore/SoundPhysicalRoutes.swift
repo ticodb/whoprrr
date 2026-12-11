@@ -161,7 +161,17 @@ final class SoundPhysicalRoutes {
             guard preparedTransition.tap.updateProcesses(ids) else { throw TapChain.BuildError.mixLayout }
             guard arm else { return .pending }
             try preparedTransition.tap.arm(timeout: .milliseconds(200))
-            guard preparedTransition.tap.confirmed else { throw TapChain.BuildError.noRender }
+            guard preparedTransition.tap.confirmed else {
+                // AudioDeviceStart succeeded. A process-wide tap can still be
+                // waiting for its first buffer, especially before app audio starts.
+                // Keep the prepared IOProc so the next arm checks the same signal.
+                let message = "waiting for tap audio"
+                if transitionError != message {
+                    MixerTrace.logger.notice("sound route transition hold pending clock=\(clock.name, privacy: .public) clients=\(ids.count) reason=first tap buffer")
+                    transitionError = message
+                }
+                return .pending
+            }
             activeTransition = preparedTransition
             self.preparedTransition = nil
             transitionError = nil

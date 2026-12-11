@@ -58,10 +58,32 @@ final class SoundTransitionHoldTests: XCTestCase {
         XCTAssertEqual(routes.transitionProcesses, [1])
     }
 
+    func testArmWaitsForTapBufferAndReusesThePreparedHold() {
+        let clock = AudioDeviceInfo(objectID: 10, uid: "speakers", name: "Speakers",
+                                    transport: .builtIn, inputChannels: 0, outputChannels: 2)
+        let hold = TestHold([1])
+        hold.confirmOnArm = false
+        var builds = 0
+        let routes = SoundPhysicalRoutes(queue: DispatchQueue(label: "test.hold"), transitionClock: { clock }) { _, _, _ in
+            builds += 1
+            return hold
+        }
+        var mix = MixSettings()
+        mix.set("player", volume: 0.2, muted: false, name: "Player")
+        let app = MixApp(id: "player", name: "Player", isPlaying: true, processIDs: [1])
+        XCTAssertEqual(routes.transitionHold(mix: mix, apps: [app], unresolved: [], excluding: [], arm: true), .pending)
+        XCTAssertTrue(routes.transitionProcesses.isEmpty)
+        hold.confirmOnArm = true
+        XCTAssertEqual(routes.transitionHold(mix: mix, apps: [app], unresolved: [], excluding: [], arm: true), .transition)
+        XCTAssertEqual(builds, 1)
+        XCTAssertEqual(hold.armCount, 2)
+    }
+
     private final class TestHold: SoundTransitionMute {
         var processes: Set<AudioObjectID>
         var confirmed = false
         var armCount = 0
+        var confirmOnArm = true
 
         init(_ processes: Set<AudioObjectID>) { self.processes = processes }
 
@@ -72,7 +94,7 @@ final class SoundTransitionHoldTests: XCTestCase {
 
         func arm(timeout: DispatchTimeInterval) throws {
             armCount += 1
-            confirmed = true
+            confirmed = confirmOnArm
         }
     }
 }

@@ -62,7 +62,7 @@ sudo rm -r /Library/Audio/Plug-Ins/HAL/WhoprrrProbe.driver
 
 2. Install driver 6 using step 0. Keep Whoprrr Mic off, use the app’s normal identity, and play media. Check Control Center for microphone attribution to Whoprrr on Mac speakers, the Xiaomi speaker and a duplex USB output such as the RØDE PodMic USB. In the duplex case confirm audible output as well. Record whether any separate System Audio Recording attribution remains when an app is turned down and a mute hold is armed.
 3. Confirm the panel line clears and logs show `readback=sharedRing`. Play the 100%, 8% and muted tones, including onset. Repeat on each physical output. Start and quit other media apps over five minutes, and start and end a call. Check for continuous playback, no renderer rebuild on client or call changes, and no new `sound route glitch` lines. Verify call audio bypasses effects while the main mix still uses them. Apply the driver-input renderer log in step 8 when explicitly testing the backup.
-4. Repeat output switches, the restart and the crash checks below. The PM runs the Stage 2 scenarios with the administrator approvals described above. A move to an eligible physical output keeps the ring attachment, even if the device rate changes. A Core Audio restart should log a fresh attachment and a gain-table write. After a crash the existing recovery helper hands back to physical playback. Helper playback and the five-second hand-back volume floor are future work.
+4. Repeat output switches, the restart and the crash check below. The PM runs these scenarios with the administrator approvals described above. A move to an eligible physical output keeps the ring attachment, even if the device rate changes. A Core Audio restart should log a fresh attachment and a gain-table write.
 5. Compare driver 5 with driver 6 using the same output, rate, buffer size, media, effects and adjusted apps. Record CPU for the app, coreaudiod and the Core Audio driver service hosting WhopperSound. Compare measured click latency and advertised `latency_frames` and `safety_frames`. Capture `ring_delay_frames`, ring fill, epoch changes, underflow, overrun, writer gaps and resampler average and maximum nanoseconds. Take several steady-state samples on wired and Bluetooth outputs.
 
 Use the app and driver log together. The driver emits export events from the Core Audio driver-service process.
@@ -73,7 +73,7 @@ log stream --style compact --info --predicate 'eventMessage BEGINSWITH "sound ro
 
 An attach should produce `sound route export attach`, `sound route export acknowledged`, `sound route ring attached` and a shared-ring renderer line. On replacement or stop, look for `sound route export revoked` and its reason. `sound route ring` samples a one-second window about every ten seconds during healthy playback. `sound route glitch` reports short reads, overruns, callback timing and effect failures as they occur. The `ring_fill_frames` sample is taken before rendering. With 512-frame driver and output buffers, the target is 1,280 frames plus eight frames of resampler delay. Judge the fill over several cycles.
 
-A distribution driver checks the console user and valid signing identity against the app/helper allowlist and the compiled Apple Team ID. Set `WHOPRRR_TEAM_ID` explicitly when using a certificate hash. A named Developer ID Application identity supplies it automatically. Local and ad hoc builds check the console user and listed identifier. A process of the same user can sign itself with that identifier, and the check receives a PID without an audit token. The bundled helper is signed with its `gg.tico.whopper.sound-guard` identifier for future use of the protocol. Existing installed recovery helpers keep their identity and playback behavior. Repeat the production attach and indicator checks on the oldest supported macOS available.
+A distribution driver checks the console user and valid signing identity against the app/helper allowlist and the compiled Apple Team ID. Set `WHOPRRR_TEAM_ID` explicitly when using a certificate hash. A named Developer ID Application identity supplies it automatically. Local and ad hoc builds check the console user and listed identifier. A process of the same user can sign itself with that identifier, and the check receives a PID without an audit token. Driver 6 already allows the helper's `gg.tico.whopper.sound-guard` signing identifier and the QA variants. Repeat the production attach and indicator checks on the oldest supported macOS available.
 
 ## 0. Prepare and install Sound v6
 
@@ -182,19 +182,19 @@ If the first renderer or hold fails while devices are settling, expect `sound ro
 
 Expected logs include `sound route sleep` and, when macOS delivers it, `sound route wake`. Sound keeps its renderer and wired holds across sleep. Verify playback also recovers if the wake log is missing. A rate change reports the new `rate=` and updated timing. A dip during a rebuild is acceptable.
 
-## 6. Crash and login hand-back
+## 6. Crash recovery
 
-1. Verify Sound is the macOS default and audio is playing. Find the exact QA app PID by its bundle path, then kill that one process without killing beta 27 or Core Audio.
+1. Give the owner a heads-up. Verify that Sound is the default, the log says `readback=sharedRing`, and an adjusted source and a unity source are playing. Start the log stream described above. Find the exact app PID from its bundle path and send `kill -9` to that PID once.
 
    ```sh
-   pgrep -fl 'Whoprrr Sound QA.app/Contents/MacOS/Whoprrr'
-   kill -KILL <QA-app-PID>
+   pgrep -fl 'Whoprrr.app/Contents/MacOS/Whoprrr$'
+   kill -9 <Whoprrr-app-PID>
    ```
 
-2. Confirm the background agent restores the former physical output. Check the macOS Sound selection and play a short signal. Use one of the Mac’s speakers as a fallback if the original hardware is gone. With QA killed, the Mac plays at its native levels. Use low physical volume during this check.
-3. After the single kill passes, relaunch QA. If the owner approves, sign out and back in with Sound active or reboot during the QA session. Before launching QA again, confirm the Mac can play through a physical device. If testing both processes, confirm launchd restarted the agent before testing for sound.
+2. Expect `sound route recovery playing` with `readback=sharedRing`, the saved `volume_floor=` and `relaunch=requested`. Sound stays the default while the guard renders without effects. The replacement app's attach revokes the guard's reader. Look for `sound route export revoked`, `sound route recovery stopped reason=ring revoked`, and `sound route takeover ... inherited_default=true` from the new app PID. Check for continuous or briefly dipped audio at the saved level, no overlap, and no microphone or System Audio Recording attribution to the guard.
+3. If output-only playback is unavailable, expect `sound route recovery waiting` with a reason such as `property missing`, an attach or layout error, or `gainTableUnavailable`. Sound remains selected while the app relaunches. A fresh renderer lease produces `sound route recovery agent ready protocol=3`. After five seconds, the guard can hand back if the hardware control required by the lease is available and its setting is confirmed. Expect `sound route recovery handed back` with `volume_floor=`, `original_volume=`, `effective_volume=`, and `muted=`. With no usable control, expect `sound route recovery waiting … reason=no-volume-control`. The guard keeps Sound selected and retries relaunching every 15 seconds while the owner is absent. Changing the default output ends the wait. On the next successful startup, `sound route recovery volume restored` confirms hardware restoration after the mixer is protecting levels.
 
-Expected log after a kill is `sound route hand-back output=… reason=renderer heartbeat expired`. A relaunched agent logs `sound route recovery agent ready`. Persistent silence or a remaining Sound default fails.
+The app migrates `<bundle>.sound-recovery-v1` and `<bundle>.sound-recovery-v2` to v3 when starting Sound. It unloads the old jobs and removes their plists and stable executables. The v3 executable stays in a per-user, owner-writable directory under `/Users/Shared`, where the Core Audio driver host can read its signature. The lease and ready state remain in private Application Support. A notice with `sound route transition hold pending ... reason=first tap buffer` before takeover means the tap has yet to confirm. A protected hand-back still requires confirmation.
 
 ## 7. Switch Bluetooth and AirPlay
 

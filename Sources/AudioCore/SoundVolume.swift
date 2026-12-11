@@ -22,9 +22,32 @@ struct SoundVolumeState {
 }
 
 /// Uses the listening device's existing controls. This never sets gain on the renderer.
-private final class SoundHardwareVolume {
+final class SoundHardwareVolume {
     private enum Elements {
         case main, stereo(UInt32, UInt32)
+
+        var channels: [UInt32] {
+            switch self {
+            case .main: [kAudioObjectPropertyElementMain]
+            case .stereo(let left, let right): [left, right]
+            }
+        }
+    }
+
+    struct Snapshot: Codable, Equatable {
+        let levels: [UInt32: Float]
+        let mutes: [UInt32: UInt32]
+
+        var volume: Float? { levels.values.max() }
+
+        func canLimit(to floor: SoundRecovery.LevelFloor) -> Bool {
+            floor.muted ? !mutes.isEmpty : !levels.isEmpty
+        }
+
+        func changes(for floor: SoundRecovery.LevelFloor) -> Bool {
+            if floor.muted, !mutes.isEmpty { return mutes.values.contains(0) }
+            return floor.gain < 1 && levels.values.contains { $0 > 0 }
+        }
     }
 
     let id: AudioObjectID
@@ -45,6 +68,70 @@ private final class SoundHardwareVolume {
         let muted = currentMute()
         guard volume == nil || scalar != nil, mute == nil || muted != nil else { return nil }
         return SoundVolumeValues(volume: scalar, muted: muted)
+    }
+
+    func snapshot() -> Snapshot? {
+        var levels: [UInt32: Float] = [:]
+        var mutes: [UInt32: UInt32] = [:]
+        for channel in volume?.channels ?? [] {
+            guard let level = self.volume(at: channel) else { return nil }
+            levels[channel] = level
+        }
+        for channel in mute?.channels ?? [] {
+            guard let muted = read(kAudioDevicePropertyMute, channel, UInt32(0)) else { return nil }
+            mutes[channel] = muted
+        }
+        return Snapshot(levels: levels, mutes: mutes)
+    }
+
+    func limit(to floor: SoundRecovery.LevelFloor, original: Snapshot) -> Bool {
+        guard original.canLimit(to: floor) else { return false }
+        let muteSelector = kAudioDevicePropertyMute
+        let volumeSelector = kAudioDevicePropertyVolumeScalar
+        if floor.muted {
+            for channel in original.mutes.keys where read(muteSelector, channel, UInt32(0)) == 0 {
+                guard write(muteSelector, channel, UInt32(1)) else { return false }
+            }
+            return original.mutes.keys.allSatisfy { read(muteSelector, $0, UInt32(0)) == 1 }
+        }
+        guard floor.gain < 1 else { return true }
+        let targets = original.levels.map { channel, level in
+            (channel, recoveryLevel(level, gain: floor.gain, channel: channel))
+        }
+        for (channel, target) in targets {
+            guard let level = volume(at: channel) else { return false }
+            if level > target, !write(volumeSelector, channel, target) { return false }
+        }
+        return targets.allSatisfy { channel, target in
+            volume(at: channel).map { $0 <= target } ?? false
+        }
+    }
+
+    private func recoveryLevel(_ level: Float, gain: Float, channel: UInt32) -> Float {
+        let scalar = level * gain
+        guard scalar > 0, gain < 1,
+              let db = converted(level, using: kAudioDevicePropertyVolumeScalarToDecibels, channel: channel),
+              let converted = converted(db + 20 * log10(gain),
+                                        using: kAudioDevicePropertyVolumeDecibelsToScalar, channel: channel)
+        else { return scalar }
+        return min(scalar, max(0, converted))
+    }
+
+    private func converted(_ value: Float, using selector: AudioObjectPropertySelector, channel: UInt32) -> Float? {
+        read(selector, channel, value).flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    func restore(_ saved: Snapshot) -> Bool {
+        for (channel, value) in saved.mutes where value != 0 {
+            guard write(kAudioDevicePropertyMute, channel, value) else { return false }
+        }
+        for (channel, level) in saved.levels {
+            guard write(kAudioDevicePropertyVolumeScalar, channel, level) else { return false }
+        }
+        for (channel, value) in saved.mutes where value == 0 {
+            guard write(kAudioDevicePropertyMute, channel, value) else { return false }
+        }
+        return true
     }
 
     // Keep hardware mute engaged while changing a muted output's level.

@@ -336,6 +336,7 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
         }
         let owners = Dictionary(apps.map { ($0.pid, $0) }, uniquingKeysWith: { first, _ in first })
         let ownPID = getpid()
+        let guardPID = SoundRecovery.playbackPID()
         var identities: [AudioObjectID: MixProcessIdentity] = [:]
         var soundClients: [SoundClientAddress: SoundClientOwner] = [:]
         var faceTimeDaemons = Set<AudioObjectID>()
@@ -343,6 +344,12 @@ final class MixProcessMonitor: MixProcessMonitoring, @unchecked Sendable {
         var internalIDs = Set<AudioObjectID>()
         let processes = ids.compactMap { id -> MixProcess? in
             let pid = Self.processPID(id)
+            // The guard can have physical IO during app startup and may have
+            // no bundle ID in HAL because it runs from Application Support.
+            if let guardPID, pid == guardPID {
+                internalIDs.insert(id)
+                return nil
+            }
             let info = pid.flatMap(Self.processInfo)
             let parents = pid.map { SoundProcessAncestry.ancestors(of: $0, parent: info.map { pid_t($0.pbi_ppid) }) } ?? []
             let bundleID = HAL.string(id, kAudioProcessPropertyBundleID)

@@ -26,7 +26,7 @@ case "output-only", "shm-probe":
         print(error)
         exit(1)
     }
-case "sound-recovery-agent":
+case "sound-recovery-agent-v3":
     guard let bundleID = args.dropFirst().first else { exit(1) }
     SoundOutput.watchRenderer(bundleID: bundleID)
 case "sound-guard-agent":
