@@ -508,6 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // WHOPPER_RENDER_ICON=/dir writes the brand artwork (iconset, icns, PNGs) and exits. See docs/brand.
         if let dir = ProcessInfo.processInfo.environment["WHOPPER_RENDER_ICON"] { BrandAssets.render(to: dir); NSApp.terminate(nil); return }
         // WHOPPER_NO_START=1 renders the UI without starting any background feature (used for screenshots).
+        if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" { Shared.audio.startSleepPolicy() }
         Shared.startRecipes()
         Shared.startPermissionRefresh()
         UpdateController.shared.start()

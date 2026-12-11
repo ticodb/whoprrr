@@ -46,8 +46,9 @@ final class SoundRecovery {
         let bundleID: String
         let helper: URL
         let launchAgents: URL
+        var powerSettings = AudioPowerSettings.localURL
 
-        var label: String { bundleID + ".sound-recovery-v3" }
+        var label: String { bundleID + ".sound-recovery-v4" }
         var plist: URL { launchAgents.appendingPathComponent(label + ".plist") }
 
         func retire(version: String, domain: String, helper oldHelper: URL,
@@ -92,7 +93,7 @@ final class SoundRecovery {
 
             let manifest: [String: Any] = [
                 "Label": label,
-                "ProgramArguments": [helper.path, "sound-recovery-agent-v3", bundleID],
+                "ProgramArguments": [helper.path, "sound-recovery-agent-v4", bundleID, powerSettings.path],
                 "AssociatedBundleIdentifiers": [bundleID],
                 "LimitLoadToSessionType": "Aqua",
                 "ProcessType": "Background",
@@ -147,8 +148,9 @@ final class SoundRecovery {
                                                     attributes: [.posixPermissions: 0o700])
             try job.install(from: bundledHelper)
             try checkApproval()
-            for version in ["v1", "v2"] {
-                let oldHelper = location.appendingPathExtension(version).appendingPathComponent("WhoprrrSoundGuard")
+            for version in ["v1", "v2", "v3"] {
+                let oldHelper = version == "v3" ? Self.installedHelper(bundleID: job.bundleID, version: version)
+                    : location.appendingPathExtension(version).appendingPathComponent("WhoprrrSoundGuard")
                 try job.retire(version: version, domain: Self.domain, helper: oldHelper) {
                     Self.launchctl($0, $1)
                 }
@@ -381,9 +383,9 @@ final class SoundRecovery {
             .appendingPathComponent(id + ".sound-guard")
     }
 
-    private static func installedHelper(bundleID: String) -> URL {
+    private static func installedHelper(bundleID: String, version: String = "v4") -> URL {
         URL(fileURLWithPath: "/Users/Shared", isDirectory: true)
-            .appendingPathComponent("\(bundleID).sound-recovery-v3.\(getuid())", isDirectory: true)
+            .appendingPathComponent("\(bundleID).sound-recovery-\(version).\(getuid())", isDirectory: true)
             .appendingPathComponent("WhoprrrSoundGuard")
     }
 
@@ -424,9 +426,9 @@ final class SoundRecovery {
         return true
     }
 
-    static func watch(bundleID: String) {
+    static func watch(bundleID: String, powerSettings: URL) {
         guard valid(bundleID), let boot = bootSession else { return }
-        let guardJob = Guard(bundleID: bundleID, boot: boot)
+        let guardJob = Guard(bundleID: bundleID, boot: boot, powerSettings: powerSettings)
         while autoreleasepool(invoking: guardJob.tick) {
             Thread.sleep(forTimeInterval: guardJob.pollInterval)
         }
@@ -453,14 +455,27 @@ final class SoundRecovery {
         private var nextRelaunch: DispatchTime?
         private var lastFailure: String?
 
-        init(bundleID: String, boot: String) {
+        private let powerSettings: URL
+        // Created only when the guard is about to play. Starting the HAL here would
+        // delay the ready acknowledgement past the app's two second wait.
+        private var sleepPolicy: AudioSleepPolicy?
+
+        init(bundleID: String, boot: String, powerSettings: URL) {
+            self.powerSettings = powerSettings
             self.bundleID = bundleID
             self.boot = boot
             self.location = SoundRecovery.location(bundleID)
         }
 
+        private static func readKeepMacAwake(from url: URL) -> Bool {
+            guard let data = try? Data(contentsOf: url),
+                  let settings = try? JSONDecoder().decode(AudioPowerSettings.self, from: data) else { return false }
+            return settings.keepMacAwake
+        }
+
         func tick() -> Bool {
             guard let lease = read(Lease.self, from: leaseURL), lease.pid > 1 else { return false }
+            sleepPolicy?.update(keepMacAwake: Self.readKeepMacAwake(from: powerSettings))
             if isLive(lease) {
                 let reason = playback?.soundRing?.status.revoked == true ? "ring revoked" : "renderer lease renewed"
                 finishPlayback(lease, reason: reason)
@@ -469,7 +484,7 @@ final class SoundRecovery {
                     do { try write(Agent(pid: getpid(), session: lease.session), to: readyURL) }
                     catch { return false }
                     acknowledged = lease.session
-                    MixerTrace.logger.notice("sound route recovery agent ready protocol=3")
+                    MixerTrace.logger.notice("sound route recovery agent ready protocol=4")
                 }
                 return true
             }
@@ -533,6 +548,9 @@ final class SoundRecovery {
 
         private func startPlayback(_ lease: Lease) throws -> TapChain {
             guard lease.boot == boot else { throw PlaybackFailure.previousBoot }
+            if sleepPolicy == nil {
+                sleepPolicy = AudioSleepPolicy(keepMacAwake: Self.readKeepMacAwake(from: powerSettings))
+            }
             guard let output = HAL.device(uid: lease.output), SoundOutput.physical(output) else {
                 throw PlaybackFailure.outputUnavailable
             }
@@ -663,5 +681,7 @@ final class SoundRecovery {
 }
 
 public extension SoundOutput {
-    static func watchRenderer(bundleID: String) { SoundRecovery.watch(bundleID: bundleID) }
+    static func watchRenderer(bundleID: String, powerSettings: URL) {
+        SoundRecovery.watch(bundleID: bundleID, powerSettings: powerSettings)
+    }
 }

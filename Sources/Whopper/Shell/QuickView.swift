@@ -389,7 +389,7 @@ struct QuickSettingsView: View {
         case .playback:
             shortcut("Playback", detail: features.isEnabled(.audio) ? "\(audio.playbackRoute) · \(audio.playbackOutputName)" : "Audio is off",
                      action: "Open playback") {
-                nav.audioSection = AppInfo.soundEnabled ? .sound : .equalizer
+                nav.audioSection = .sound
                 nav.page = .feature(.audio)
             }
         case .microphone:

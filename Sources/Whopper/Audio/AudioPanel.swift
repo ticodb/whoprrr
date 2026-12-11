@@ -17,14 +17,19 @@ struct AudioPanel: View {
             }
             if !isMainWindow {
                 Picker("Audio section", selection: $nav.audioSection) {
-                    ForEach(AudioSection.allCases.filter { ($0 != .sound || AppInfo.soundEnabled) && ($0 != .mixer || AppInfo.mixerEnabled) }) {
+                    ForEach(AudioSection.allCases.filter { $0 != .mixer || AppInfo.mixerEnabled }) {
                         Text($0.title).tag($0)
                     }
                 }
                 .pickerStyle(.menu)
             }
             switch nav.audioSection {
-            case .sound: if AppInfo.soundEnabled { soundSection } else { eqSection }
+            case .sound:
+                if AppInfo.soundEnabled { soundSection }
+                else {
+                    PlaybackReadout()
+                    sleepControl
+                }
             case .mixer:
                 if AppInfo.mixerEnabled { MixerSection() }
                 else { Text("This build keeps per-app levels for a later build.").font(Brand.caption) }
@@ -71,6 +76,7 @@ struct AudioPanel: View {
                     .font(Brand.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            sleepControl
             ViewThatFits(in: .horizontal) {
                 HStack { playbackActions }
                 VStack(alignment: .leading, spacing: 7) { playbackActions }
@@ -198,6 +204,15 @@ struct AudioPanel: View {
         }
     }
 
+    private var sleepControl: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Keep this Mac awake", isOn: Binding(get: { m.keepMacAwake }, set: m.setKeepMacAwake))
+            Text("Stops idle sleep while Whoprrr’s audio is on. Apps that are playing keep the Mac awake either way.")
+                .font(Brand.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     // MARK: Keep-alive
 
     private var keepAliveSection: some View {
@@ -219,6 +234,11 @@ struct AudioPanel: View {
                 }
                 ForEach(offline, id: \.self) { uid in
                     KeepAliveRow(uid: uid, name: m.name(for: uid), connected: false, bluetooth: false)
+                }
+                if !m.keepMacAwake, !offline.isEmpty || outputs.contains(where: { m.keepAliveSettings($0.uid).enabled }) {
+                    Text("The tone stops while your Mac sleeps.")
+                        .font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

@@ -9,6 +9,9 @@ final class AudioModel: ObservableObject {
     static let logger = Logger(subsystem: "gg.tico.whoprrr", category: "audio")
     private let system: AudioSystem
     private let store: JSONStore<AudioSettings>
+    private let powerStore: JSONStore<AudioPowerSettings>
+    private var sleepPolicy: AudioSleepPolicy?
+    @Published private(set) var keepMacAwake: Bool
     private let pinner: InputPinner
     private let keepAlive: KeepAliveEngine
     let eqEngine: OutputEQEngine
@@ -55,6 +58,8 @@ final class AudioModel: ObservableObject {
          outputEQEngine: OutputEQEngine? = nil) {
         self.system = system
         self.store = store
+        powerStore = JSONStore(url: store.url.deletingLastPathComponent().appendingPathComponent(AudioPowerSettings.fileName))
+        keepMacAwake = powerStore.load(default: AudioPowerSettings()).keepMacAwake
         pinner = InputPinner(system: system)
         keepAlive = KeepAliveEngine(system: system)
         eqEngine = outputEQEngine ?? OutputEQEngine(system: system)
@@ -147,6 +152,21 @@ final class AudioModel: ObservableObject {
         settings.knownNames.merge(Dictionary(uniqueKeysWithValues: list.map { ($0.uid, $0.name) })) { _, name in name }
     }
     #endif
+
+    func startSleepPolicy() {
+        guard sleepPolicy == nil else { return }
+        sleepPolicy = AudioSleepPolicy(keepMacAwake: keepMacAwake)
+    }
+
+    func setKeepMacAwake(_ enabled: Bool) {
+        guard enabled != keepMacAwake else { return }
+        guard powerStore.save(AudioPowerSettings(keepMacAwake: enabled)) else {
+            Self.logger.error("Could not save the idle sleep preference")
+            return
+        }
+        keepMacAwake = enabled
+        sleepPolicy?.update(keepMacAwake: enabled)
+    }
 
     func startDevices() {
         guard cancelObserve == nil else { return }

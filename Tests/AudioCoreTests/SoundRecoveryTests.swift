@@ -21,9 +21,9 @@ final class SoundRecoveryTests: XCTestCase {
         try job.install(from: bundled)
         let plist = try Data(contentsOf: job.plist)
         let manifest = try XCTUnwrap(PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any])
-        XCTAssertEqual(manifest["Label"] as? String, "gg.tico.whopper.qa.sound.sound-recovery-v3")
+        XCTAssertEqual(manifest["Label"] as? String, "gg.tico.whopper.qa.sound.sound-recovery-v4")
         XCTAssertEqual(manifest["ProgramArguments"] as? [String],
-                       [helper.path, "sound-recovery-agent-v3", "gg.tico.whopper.qa.sound"])
+                       [helper.path, "sound-recovery-agent-v4", "gg.tico.whopper.qa.sound", job.powerSettings.path])
         XCTAssertEqual(manifest["AssociatedBundleIdentifiers"] as? [String], ["gg.tico.whopper.qa.sound"])
         XCTAssertEqual(manifest["RunAtLoad"] as? Bool, true)
         XCTAssertNil(manifest["KeepAlive"])
@@ -43,7 +43,7 @@ final class SoundRecoveryTests: XCTestCase {
         XCTAssertThrowsError(try job.install(from: bundled))
     }
 
-    func testV2FilesAreRemovedOnlyAfterTheJobIsUnloaded() throws {
+    func testV3FilesAreRemovedOnlyAfterTheJobIsUnloaded() throws {
         let files = FileManager.default
         let scratch = ProcessInfo.processInfo.environment["WHOPRRR_TEST_SCRATCH"].map { URL(fileURLWithPath: $0) }
             ?? files.temporaryDirectory
@@ -51,21 +51,21 @@ final class SoundRecoveryTests: XCTestCase {
         try files.createDirectory(at: location, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: location) }
         let id = "gg.tico.whopper.qa.sound"
-        let oldLabel = id + ".sound-recovery-v2"
+        let oldLabel = id + ".sound-recovery-v3"
         let oldHelper = location.appendingPathComponent("old guard")
         let oldPlist = location.appendingPathComponent(oldLabel + ".plist")
         let job = SoundRecovery.Job(bundleID: id, helper: location.appendingPathComponent("new guard"),
                                     launchAgents: location)
         try Data().write(to: oldHelper)
         try Data().write(to: oldPlist)
-        XCTAssertThrowsError(try job.retire(version: "v2", domain: "gui/test", helper: oldHelper) { verb, _ in
+        XCTAssertThrowsError(try job.retire(version: "v3", domain: "gui/test", helper: oldHelper) { verb, _ in
             verb == "print" ? 0 : 1
         })
         XCTAssertTrue(files.fileExists(atPath: oldHelper.path))
         XCTAssertTrue(files.fileExists(atPath: oldPlist.path))
 
         var commands: [String] = []
-        try job.retire(version: "v2", domain: "gui/test", helper: oldHelper) { verb, target in
+        try job.retire(version: "v3", domain: "gui/test", helper: oldHelper) { verb, target in
             XCTAssertEqual(target, "gui/test/" + oldLabel)
             commands.append(verb)
             return 0
@@ -73,7 +73,7 @@ final class SoundRecoveryTests: XCTestCase {
         XCTAssertEqual(commands, ["print", "bootout"])
         XCTAssertFalse(files.fileExists(atPath: oldHelper.path))
         XCTAssertFalse(files.fileExists(atPath: oldPlist.path))
-        try job.retire(version: "v2", domain: "gui/test", helper: oldHelper) { _, _ in 1 }
+        try job.retire(version: "v3", domain: "gui/test", helper: oldHelper) { _, _ in 1 }
     }
 
     func testCurrentBootLeaseExpiresAndDeadOwnerIsStaleImmediately() {
