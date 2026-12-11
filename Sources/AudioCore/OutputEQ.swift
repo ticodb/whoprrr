@@ -280,7 +280,7 @@ final class TapChain {
             whoprrr_mixer_record_callback(mixer, started, whoprrr_mixer_uptime_ns(), expectedNS,
                                           available, UInt32(outputFrames), effectRenderFailures)
         }
-        if tracksStandardHandBackIO, primed, !didRender {
+        if tracksStandardHandBackIO, !didRender {
             whoprrr_mixer_note_priming_io(mixer, frames > 0, outputChannels == 3)
         }
         if (!didRender || usesSound || (!primed && !didRenderActive)),
@@ -389,7 +389,7 @@ final class TapChain {
 public final class OutputEQEngine: @unchecked Sendable {
     public enum SoundState: Equatable, Sendable {
         case off, starting, reconnecting(output: String, uid: String), running(output: String, uid: String), failed(String)
-        case waitingToReturn(output: String, uid: String)
+        case waitingToReturn(output: String, uid: String, failure: String? = nil)
     }
 
     public enum State: Equatable, Sendable {
@@ -419,6 +419,9 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var bluetoothDirectChanged = false
     private var soundHandBack: SoundHandBack?
     private var handBackWaiting = false
+    private var standardHandBackBlocked = false
+    private var standardHandBackRenderDeadline: DispatchTime?
+    private var standardHandBackRenderTimedOut = false
     private var protectingHandBack = false
     private var lastExternalOutput: (uid: String, hold: SoundHandBack.Hold)?
     private var listeningForSoundDefault = false
@@ -518,6 +521,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                       measuresProcessedPeak: Bool = false, soundMainReadback: SoundReadback? = nil) {
         lock.lock()
         let modeChanged = self.soundMainReadback != soundMainReadback
+        let soundRequested = soundMainReadback != nil || soundWatchdog != nil
         settings = s
         self.mix = mix
         self.soundWatchdog = soundWatchdog
@@ -530,6 +534,19 @@ public final class OutputEQEngine: @unchecked Sendable {
             if modeChanged {
                 self.resetSoundRetry()
                 self.blockedSoundOutputUID = nil
+            }
+            if soundRequested {
+                self.standardHandBackRenderDeadline = nil
+                self.standardHandBackRenderTimedOut = false
+                if self.standardHandBackBlocked || self.soundHandBack?.isStandardPlayback == true {
+                    self.standardHandBackBlocked = false
+                    self.soundHandBack = nil
+                    self.handBackWaiting = false
+                    if !self.protectingHandBack { self.soundPhysical.releaseTransitionHold() }
+                    if let sound = self.sound {
+                        self.onSoundState?(.running(output: sound.output.name, uid: sound.output.uid))
+                    }
+                }
             }
             if !settings.enabled {
                 self.reconcile()
@@ -588,6 +605,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     public func restartCapture() {
         work.async { [weak self] in
             guard let self else { return }
+            self.standardHandBackRenderTimedOut = false
             self.restartRequested = true
             self.reconcile()
         }
@@ -920,7 +938,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func teardown(reason: String, keepRack: Bool = false, trace: MixerTrace? = nil) {
         fadeCheck?.cancel(); fadeCheck = nil; fadeDeadline = nil
         meter?.cancel(); meter = nil; readyDeadline = nil
-        if let c = chain, c.tracksStandardHandBackIO, c.isPrimed {
+        if let c = chain, c.tracksStandardHandBackIO, !c.renderedAfterActivation {
             c.logStandardHandBackIO(event: reason, defaultUID: SoundOutput.currentUID(), soundRendererHealthy: soundRendererHealthy)
         }
         chain?.stop(reason: reason, currentTrace: trace, currentGap: gapStart)
@@ -933,12 +951,14 @@ public final class OutputEQEngine: @unchecked Sendable {
 
     private func turnOff(settings: OutputEQSettings, mix: MixSettings, reason: String) {
         if let sound {
-            if soundHandBack?.needsPriming != false {
+            if soundHandBack?.needsPriming != false || soundHandBack?.isStandardPlayback == true {
                 giveSoundBack(to: sound.handBackOutput, reason: reason, needsPriming: false)
             }
             if advanceSoundHandBack(settings: settings, mix: mix) { return }
         }
         pendingReconcile?.cancel(); pendingReconcile = nil
+        standardHandBackRenderDeadline = nil
+        standardHandBackRenderTimedOut = false
         observeRate(on: nil)
         if protectingHandBack {
             _ = updateTransitionHold(mix: mix, arm: true)
@@ -1015,17 +1035,27 @@ public final class OutputEQEngine: @unchecked Sendable {
             bluetoothDirectChanged = false
             soundPhysical.pauseBluetoothRoutes()
         }
+        let currentSoundDefault = sound != nil ? SoundOutput.currentUID() : nil
         if let sound {
-            let current = SoundOutput.currentUID()
-            _ = protectExternalSoundChange(current: current, mix: mix)
-            if current == SoundOutput.uid, !sound.rendererHealthy, !protectingHandBack {
+            _ = protectExternalSoundChange(current: currentSoundDefault, mix: mix)
+            if currentSoundDefault == SoundOutput.uid, !sound.rendererHealthy, !protectingHandBack {
                 protectingHandBack = !mix.apps.isEmpty
                 _ = updateTransitionHold(mix: mix, arm: true)
             }
         }
         let readback = requestedMainSound()
         if soundHandBack == nil {
-            if let readback, s.permissionVerified {
+            if standardHandBackBlocked, let sound, s.permissionVerified,
+               currentSoundDefault == SoundOutput.uid || currentSoundDefault == nil {
+                // Keep maintaining the live Sound route after a failed explicit
+                // switch. A physical default change can still end the session.
+                if !sound.isMainRoute { return }
+                if reconcileMainSound(s, mix: mix, readback: sound.readback) {
+                    processChanges.didReconcile()
+                    return
+                }
+                if soundHandBack == nil { return }
+            } else if let readback, s.permissionVerified {
                 observeSoundPower(true)
                 if reconcileMainSound(s, mix: mix, readback: readback) {
                     processChanges.didReconcile()
@@ -1066,8 +1096,9 @@ public final class OutputEQEngine: @unchecked Sendable {
         let reduced = Set(adjusted.apps.flatMap(\.processes))
 
         let devices = system.devices()
+        let followingHandBackDefault = protectingHandBack || standardHandBackRenderDeadline != nil
         let handBackUID = soundHandBack.map { handBackTarget(for: $0).uid }
-            ?? (protectingHandBack ? SoundOutput.currentUID() : nil)
+            ?? (followingHandBackDefault ? SoundOutput.currentUID() : nil)
         let uid = handBackUID ?? soundMainFallbackUID ?? s.targetUID ?? system.defaultOutputUID()
         let dev = devices.first { $0.uid == uid && ($0.hasOutput || $0.transport == .bluetooth) }
         if let c = chain, uid != c.deviceUID, c.kind == "all outputs" { suspendRendering(c) }
@@ -1093,7 +1124,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             case .settling:
                 if nominal.map({ dev.isHandsFree(at: $0) }) == true, let c = chain { suspendRendering(c) }
                 // Keep the existing IO in place until the new profile's rate is stable.
-                scheduleReconcile(after: .milliseconds(100))
+                if !standardHandBackRenderTimedOut || nominal != nil { scheduleReconcile(after: .milliseconds(100)) }
                 return
             case .handsFree:
                 if let handBack = soundHandBack {
@@ -1125,6 +1156,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                     trace.log("bypass ready", reason: muted ? "app mute active" : "native playback",
                               kind: "direct", gapStart: nil)
                 }
+                standardHandBackRenderDeadline = nil
                 reportFailures(muted ? [] : Set(adjusted.apps.map(\.id)))
                 onState?(.handsFree(muted: muted))
                 return
@@ -1152,7 +1184,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                 if soundHandBack == nil {
                     _ = hold(protected, on: dev, trace: MixerTrace(device: dev.name, rate: rate, mix: mix))
                 }
-                scheduleReconcile(after: .seconds(1))
+                if !standardHandBackRenderTimedOut { scheduleReconcile(after: .seconds(1)) }
                 return
             }
         }
@@ -1268,7 +1300,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                                              trace: trace, reason: reason, gapStart: gapStart,
                                              measuresOutputPeak: measuresProcessedPeak,
                                              bypassedProcesses: route.bypassedProcesses, primed: primingHandBack,
-                                             tracksStandardHandBackIO: soundHandBack?.reason == SoundHandBack.standardPlaybackReason,
+                                             tracksStandardHandBackIO: standardHandBackRenderDeadline != nil,
                                              canOpen: canOpen)
                 do { try candidate.start(canOpen: canOpen) }
                 catch {
@@ -1312,7 +1344,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             startMeter()
         } catch {
             if !primingHandBack { rack.clear() }
-            if primingHandBack || protectingHandBack {
+            if primingHandBack || (protectingHandBack && !standardHandBackRenderTimedOut) {
                 restartRequested = true
                 scheduleReconcile(after: .seconds(1))
             }
@@ -1597,9 +1629,6 @@ public final class OutputEQEngine: @unchecked Sendable {
         let status: SoundHandBack.Hold = hold == .pending && !soundRendererHealthy ? .failed : hold
         if lastExternalOutput?.uid != current || lastExternalOutput?.hold != status {
             lastExternalOutput = (current, status)
-            if let c = chain, c.tracksStandardHandBackIO, c.isPrimed {
-                c.logStandardHandBackIO(event: "default already changed", defaultUID: current, soundRendererHealthy: soundRendererHealthy)
-            }
             logSoundHandBack(output: SoundOutput.current()?.name ?? current, hold: status,
                              reason: soundHandBack?.reason ?? "macOS changed output", outcome: "default already changed")
         }
@@ -1629,7 +1658,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         let current = SoundOutput.currentUID()
         if let current, current != SoundOutput.uid {
             let hold = protectExternalSoundChange(current: current, mix: mix)
-            if hold == .pending, soundRendererHealthy, let sound,
+            if !handBack.isStandardPlayback, hold == .pending, soundRendererHealthy, let sound,
                (try? sound.reclaimDefault(from: current)) != nil {
                 waitForHandBackHold(output: target, reason: handBack.reason)
                 return true
@@ -1653,9 +1682,24 @@ public final class OutputEQEngine: @unchecked Sendable {
         case .waitForHold:
             waitForHandBackHold(output: target, reason: handBack.reason)
             return true
+        case .keepSound:
+            return keepSoundAfterStandardHandBack(to: target, reason: handBack.reason)
         case .switchOutput(let hold):
-            soundPhysical.pauseDirectRoutes()
-            guard SoundOutput.handBack(to: target, reason: handBack.reason, log: false) else {
+            let output: AudioDeviceInfo
+            if handBack.isStandardPlayback {
+                guard DispatchTime.now() < handBack.deadline else {
+                    return keepSoundAfterStandardHandBack(to: target, reason: handBack.reason)
+                }
+                guard let live = HAL.device(uid: target.uid), SoundOutput.physical(live) else {
+                    scheduleReconcile(after: .milliseconds(100))
+                    return true
+                }
+                output = live
+            } else {
+                soundPhysical.pauseDirectRoutes()
+                output = target
+            }
+            guard SoundOutput.handBack(to: output, reason: handBack.reason, log: false) else {
                 scheduleReconcile(after: .milliseconds(100))
                 return true
             }
@@ -1665,6 +1709,23 @@ public final class OutputEQEngine: @unchecked Sendable {
             finishHandBack(primed: primed, settings: settings)
             return false
         }
+    }
+
+    private func keepSoundAfterStandardHandBack(to target: AudioDeviceInfo, reason: String) -> Bool {
+        guard let sound else { return false }
+        // A manual selection may have arrived while the hold was arming.
+        if let current = SoundOutput.currentUID(), current != SoundOutput.uid {
+            scheduleReconcile(after: .nanoseconds(0), urgent: true)
+            return true
+        }
+        soundHandBack = nil
+        handBackWaiting = false
+        standardHandBackBlocked = true
+        if !protectingHandBack { soundPhysical.releaseTransitionHold() }
+        logSoundHandBack(output: target.name, hold: .failed, reason: reason, outcome: "switch unconfirmed; staying on Sound")
+        onSoundState?(.waitingToReturn(output: sound.output.name, uid: sound.output.uid,
+                                     failure: "Whoprrr Sound stayed on to keep your apps at their saved levels."))
+        return true
     }
 
     private func showWaitingForHandBack(output: AudioDeviceInfo, reason: String, outcome: String) {
@@ -1686,8 +1747,13 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
         let restartDuringHandBack = soundRendererNeedsRestart && soundAttempt == nil
         let failure = soundHandBack?.failure
+        let standardPlayback = soundHandBack?.isStandardPlayback == true
         stopSound()
         soundPhysical.keepHandBackHold(on: current)
+        if standardPlayback {
+            soundMainFallbackUID = current
+            watchStandardHandBackRender()
+        }
         if let primed, current == primed.deviceUID {
             rack.apply(slots: settings.plugins, sampleRate: primed.sampleRate)
             primed.activate()
@@ -1698,6 +1764,23 @@ public final class OutputEQEngine: @unchecked Sendable {
         if let failure { onSoundState?(.failed(failure)) }
         if restartDuringHandBack || (soundRetry.isPending && soundRetry.attempt(at: .now()) != nil) {
             scheduleReconcile()
+        }
+    }
+
+    private func watchStandardHandBackRender() {
+        let deadline = DispatchTime.now() + .seconds(5)
+        standardHandBackRenderDeadline = deadline
+        standardHandBackRenderTimedOut = false
+        work.asyncAfter(deadline: deadline) { [weak self] in
+            guard let self, self.standardHandBackRenderDeadline == deadline else { return }
+            self.standardHandBackRenderDeadline = nil
+            self.standardHandBackRenderTimedOut = true
+            self.restartRequested = false
+            if let c = self.chain, !c.renderedAfterActivation || c.suspended || c.layoutFailed {
+                self.teardown(reason: "standard hand-back timed out", trace: self.currentTrace)
+            }
+            MixerTrace.logger.error("sound route standard mixer outcome=render coverage timed out")
+            self.onState?(.failed("Standard playback could not restore your saved app levels."))
         }
     }
 
@@ -1829,6 +1912,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         soundRendererNeedsRestart = false
         soundHandBack = nil
         handBackWaiting = false
+        standardHandBackBlocked = false
         lastExternalOutput = nil
         soundPhysical.pauseDirectRoutes()
         sound.stop()
@@ -1864,6 +1948,8 @@ public final class OutputEQEngine: @unchecked Sendable {
                                         outputMatches: SoundOutput.currentUID() == c.deviceUID,
                                         rendering: c.renderedAfterActivation) {
             protectingHandBack = false
+            standardHandBackRenderDeadline = nil
+            standardHandBackRenderTimedOut = false
             soundPhysical.releaseTransitionHold()
             MixerTrace.logger.notice("sound route transition hold released output=\(c.deviceUID, privacy: .public) reason=standard mixer rendering")
         }
@@ -1874,7 +1960,6 @@ public final class OutputEQEngine: @unchecked Sendable {
         t.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(50))
         var ticks = 0
         var saidIdle = false
-        var loggedPrimingIO = false
         t.setEventHandler { [weak self] in
             guard let self, let c = self.chain else { return }
             c.logOverloads()
@@ -1892,13 +1977,16 @@ public final class OutputEQEngine: @unchecked Sendable {
                                       adjustedAppPlaying: self.liveApps.contains { $0.isPlaying && adjusted.contains($0.id) }) {
                 case .ready:
                     if c.isPrimed {
-                        if c.tracksStandardHandBackIO, !loggedPrimingIO {
-                            loggedPrimingIO = true
-                            c.logStandardHandBackIO(event: "render confirmed", defaultUID: SoundOutput.currentUID(),
-                                                    soundRendererHealthy: self.soundRendererHealthy)
-                        }
                         self.scheduleReconcile(after: .nanoseconds(0), urgent: true)
                         return
+                    }
+                    if c.tracksStandardHandBackIO {
+                        c.logStandardHandBackIO(event: "render confirmed", defaultUID: SoundOutput.currentUID(),
+                                                soundRendererHealthy: self.soundRendererHealthy)
+                    }
+                    if !self.protectingHandBack {
+                        self.standardHandBackRenderDeadline = nil
+                        self.standardHandBackRenderTimedOut = false
                     }
                     self.currentTrace?.log("rendering", reason: "first IO", kind: c.kind, gapStart: self.gapStart, at: c.renderedAt)
                     self.gapStart = nil
@@ -1920,6 +2008,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                     // Keep the route and keep looking; a turned-down app that starts now gets a fresh deadline.
                     self.readyDeadline = .now() + .milliseconds(1500)
                     if !saidIdle {
+                        if !c.isPrimed { self.standardHandBackRenderDeadline = nil }
                         saidIdle = true
                         self.currentTrace?.log("idle", reason: "nothing to play yet", kind: c.kind, gapStart: self.gapStart)
                         self.onState?(.running(device: self.currentTrace?.device ?? "unknown", muted: c.muted))
