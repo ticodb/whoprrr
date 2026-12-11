@@ -54,6 +54,7 @@ struct WhoprrrMixer {
     atomic_bool badLayout;
     atomic_bool suspended;
     atomic_bool primed;
+    atomic_uint primingIO;
     atomic_uint readbackEvidence;
     atomic_ullong readbackLevels;
     WhoprrrReadbackLevels readbackWindow;
@@ -84,6 +85,7 @@ WhoprrrMixer *whoprrr_mixer_create(const WhoprrrTapStream *streams, uint32_t cou
     atomic_init(&mixer->badLayout, false);
     atomic_init(&mixer->suspended, false);
     atomic_init(&mixer->primed, false);
+    atomic_init(&mixer->primingIO, 0);
     atomic_init(&mixer->readbackEvidence, 0);
     atomic_init(&mixer->readbackLevels, UINT64_MAX);
     atomic_init(&mixer->firstRender, 0);
@@ -169,6 +171,30 @@ void whoprrr_mixer_set_primed(WhoprrrMixer *mixer, bool primed) {
 
 bool whoprrr_mixer_is_primed(const WhoprrrMixer *mixer) {
     return atomic_load_explicit(&mixer->primed, memory_order_relaxed);
+}
+
+enum {
+    primingCallback = 1u << 0,
+    primingInputFrames = 1u << 1,
+    primingStereoOutput = 1u << 2,
+};
+
+void whoprrr_mixer_note_priming_io(WhoprrrMixer *mixer, bool hasInputFrames, bool hasStereoOutput) {
+    // Only the IOProc writes this, and only before its first confirmed render.
+    unsigned int seen = atomic_load_explicit(&mixer->primingIO, memory_order_relaxed);
+    unsigned int updated = seen | primingCallback;
+    if (hasInputFrames) updated |= primingInputFrames;
+    if (hasStereoOutput) updated |= primingStereoOutput;
+    if (updated != seen) atomic_store_explicit(&mixer->primingIO, updated, memory_order_relaxed);
+}
+
+WhoprrrPrimingIO whoprrr_mixer_priming_io(const WhoprrrMixer *mixer) {
+    unsigned int seen = atomic_load_explicit(&mixer->primingIO, memory_order_relaxed);
+    return (WhoprrrPrimingIO){
+        .callbackSeen = (seen & primingCallback) != 0,
+        .inputFramesSeen = (seen & primingInputFrames) != 0,
+        .stereoOutputSeen = (seen & primingStereoOutput) != 0,
+    };
 }
 
 void whoprrr_mixer_verify_readback(WhoprrrMixer *mixer, const AudioBufferList *input, uint32_t first,

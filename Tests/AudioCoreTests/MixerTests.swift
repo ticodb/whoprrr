@@ -109,6 +109,40 @@ final class MixerTests: XCTestCase {
         XCTAssertEqual(MixerReadiness(rendered: false, deadlinePassed: true, adjustedAppPlaying: true), .failed)
     }
 
+    func testPrimingDiagnosticsDistinguishAnAbsentCallbackFromMissingTapInput() throws {
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 0, 4, false))
+        defer { whoprrr_mixer_destroy(mixer) }
+
+        let beforeIO = whoprrr_mixer_priming_io(mixer)
+        XCTAssertFalse(beforeIO.callbackSeen)
+        XCTAssertFalse(beforeIO.inputFramesSeen)
+        XCTAssertFalse(beforeIO.stereoOutputSeen)
+
+        whoprrr_mixer_note_priming_io(mixer, false, true)
+        let outputOnly = whoprrr_mixer_priming_io(mixer)
+        XCTAssertTrue(outputOnly.callbackSeen)
+        XCTAssertFalse(outputOnly.inputFramesSeen)
+        XCTAssertTrue(outputOnly.stereoOutputSeen)
+    }
+
+    func testPrimingDiagnosticsPreserveInputAndOutputEvidenceAcrossCallbacks() throws {
+        let mixer = try XCTUnwrap(whoprrr_mixer_create(nil, 0, 0, 4, false))
+        defer { whoprrr_mixer_destroy(mixer) }
+
+        whoprrr_mixer_note_priming_io(mixer, true, false)
+        let inputOnly = whoprrr_mixer_priming_io(mixer)
+        XCTAssertTrue(inputOnly.callbackSeen)
+        XCTAssertTrue(inputOnly.inputFramesSeen)
+        XCTAssertFalse(inputOnly.stereoOutputSeen)
+
+        whoprrr_mixer_note_priming_io(mixer, false, true)
+        let splitIO = whoprrr_mixer_priming_io(mixer)
+        XCTAssertTrue(splitIO.callbackSeen)
+        XCTAssertTrue(splitIO.inputFramesSeen)
+        XCTAssertTrue(splitIO.stereoOutputSeen)
+        XCTAssertEqual(whoprrr_mixer_first_render(mixer), 0)
+    }
+
     func testALevelSavedForSystemSoundsIsDropped() throws {
         let saved = Data(#"{"gg.tico.whopper.system-sounds":{"volume":0.2,"muted":false,"name":"System sounds"},"org.music":{"volume":0.5,"muted":false,"name":"Music"}}"#.utf8)
         let mix = try JSONDecoder().decode(MixSettings.self, from: saved)

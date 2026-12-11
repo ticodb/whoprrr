@@ -41,6 +41,16 @@ bool whoprrr_mixer_is_suspended(const WhoprrrMixer *mixer);
 void whoprrr_mixer_note_render(WhoprrrMixer *mixer, uint64_t uptime);
 void whoprrr_mixer_set_primed(WhoprrrMixer *mixer, bool primed);
 bool whoprrr_mixer_is_primed(const WhoprrrMixer *mixer);
+
+typedef struct {
+    bool callbackSeen;
+    bool inputFramesSeen;
+    bool stereoOutputSeen;
+} WhoprrrPrimingIO;
+
+void whoprrr_mixer_note_priming_io(WhoprrrMixer *mixer, bool hasInputFrames, bool hasStereoOutput);
+WhoprrrPrimingIO whoprrr_mixer_priming_io(const WhoprrrMixer *mixer);
+
 typedef struct {
     float driverPeak;
     float tapPeak;

@@ -80,6 +80,7 @@ final class TapChain {
     let deviceUID: String
     let muted: Bool
     let renders: Bool
+    let tracksStandardHandBackIO: Bool
     private var scratchL: UnsafeMutablePointer<Float>, scratchR: UnsafeMutablePointer<Float>
     private let capacity = 32768
 
@@ -111,11 +112,12 @@ final class TapChain {
          fadeIn: Bool = false, sharedGain: Float = 1, trace: MixerTrace, reason: String, gapStart: UInt64?,
          sound: (any SoundRendererRouting)? = nil, measuresOutputPeak: Bool = false, bypassedProcesses: [AudioObjectID] = [],
          onlyPlannedApps: Bool = false, bypassesEffects: Bool = false, primed: Bool = false,
-         canOpen: () -> Bool = { true }) throws {
+         tracksStandardHandBackIO: Bool = false, canOpen: () -> Bool = { true }) throws {
         guard #available(macOS 14.2, *) else { throw BuildError.unsupportedOS }
         self.deviceUID = deviceUID; self.muted = muted; self.renders = renders; self.sampleRate = sampleRate; self.rack = rack
         self.trace = trace; self.sharedGain = sharedGain
         self.bypassesEffects = bypassesEffects
+        self.tracksStandardHandBackIO = tracksStandardHandBackIO
         processor = EQProcessor(sampleRate: sampleRate, measuresPeak: false)
         processor.update(profile)
         self.dynamics = StereoDynamics(sampleRate: sampleRate); self.dynamics.update(dynamics)
@@ -278,6 +280,9 @@ final class TapChain {
             whoprrr_mixer_record_callback(mixer, started, whoprrr_mixer_uptime_ns(), expectedNS,
                                           available, UInt32(outputFrames), effectRenderFailures)
         }
+        if tracksStandardHandBackIO, primed, !didRender {
+            whoprrr_mixer_note_priming_io(mixer, frames > 0, outputChannels == 3)
+        }
         if (!didRender || usesSound || (!primed && !didRenderActive)),
            outputChannels == 3, !layoutFailed, !suspended, frames > 0 || (usesSound ? didRender : !muted) {
             didRender = true
@@ -317,6 +322,13 @@ final class TapChain {
     func suspend() { whoprrr_mixer_suspend(mixer) }
     func fadeOut() { whoprrr_mixer_fade_out(mixer) }
     var fadedOut: Bool { whoprrr_mixer_is_faded_out(mixer) }
+
+    func logStandardHandBackIO(event: String, defaultUID: String?, soundRendererHealthy: Bool) {
+        let io = whoprrr_mixer_priming_io(mixer)
+        let route = "aggregate=\(aggregateID) target_uid=\(deviceUID) default_uid=\(defaultUID ?? "unknown")"
+        let evidence = "callback_seen=\(io.callbackSeen) mixer_input_frames_seen=\(io.inputFramesSeen) stereo_output_seen=\(io.stereoOutputSeen)"
+        MixerTrace.logger.notice("sound route standard mixer event=\(event, privacy: .public) \(route, privacy: .public) \(evidence, privacy: .public) render_confirmed=\(self.renderedAt != 0) suspended=\(self.suspended) layout_failed=\(self.layoutFailed) sound_renderer_healthy=\(soundRendererHealthy)")
+    }
 
     func logOverloads() {
         let overloads = whoprrr_mixer_take_overloads(mixer)
@@ -908,6 +920,9 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func teardown(reason: String, keepRack: Bool = false, trace: MixerTrace? = nil) {
         fadeCheck?.cancel(); fadeCheck = nil; fadeDeadline = nil
         meter?.cancel(); meter = nil; readyDeadline = nil
+        if let c = chain, c.tracksStandardHandBackIO, c.isPrimed {
+            c.logStandardHandBackIO(event: reason, defaultUID: SoundOutput.currentUID(), soundRendererHealthy: soundRendererHealthy)
+        }
         chain?.stop(reason: reason, currentTrace: trace, currentGap: gapStart)
         chain = nil
         appliedProcessIdentities.removeAll()
@@ -1019,7 +1034,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             } else if let sound, sound.isMainRoute {
                 if s.permissionVerified {
                     let target = system.devices().first { $0.uid == s.targetUID && SoundOutput.physical($0) } ?? sound.output
-                    giveSoundBack(to: target, reason: "standard playback selected")
+                    giveSoundBack(to: target, reason: SoundHandBack.standardPlaybackReason)
                 } else {
                     giveSoundBack(to: sound.handBackOutput, reason: "audio permission unavailable", needsPriming: false)
                     resetMainSound()
@@ -1042,7 +1057,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             }
         }
         if soundHandBack == nil, requestedSound() == nil, let sound, !sound.isMainRoute {
-            giveSoundBack(to: sound.handBackOutput, reason: "standard playback selected")
+            giveSoundBack(to: sound.handBackOutput, reason: SoundHandBack.standardPlaybackReason)
             if advanceSoundHandBack(settings: s, mix: mix) { return }
         }
         onCallBypass?(callBypass.names)
@@ -1252,7 +1267,9 @@ public final class OutputEQEngine: @unchecked Sendable {
                                              rack: rack, mix: mix, plan: plan, fadeIn: fadeIn, sharedGain: gain,
                                              trace: trace, reason: reason, gapStart: gapStart,
                                              measuresOutputPeak: measuresProcessedPeak,
-                                             bypassedProcesses: route.bypassedProcesses, primed: primingHandBack, canOpen: canOpen)
+                                             bypassedProcesses: route.bypassedProcesses, primed: primingHandBack,
+                                             tracksStandardHandBackIO: soundHandBack?.reason == SoundHandBack.standardPlaybackReason,
+                                             canOpen: canOpen)
                 do { try candidate.start(canOpen: canOpen) }
                 catch {
                     candidate.stop(reason: "IO start failed", currentGap: gapStart)
@@ -1289,6 +1306,9 @@ public final class OutputEQEngine: @unchecked Sendable {
             appliedSettings = s
             reportFailures(failures)
             readyDeadline = .now() + .milliseconds(1500)
+            if c.tracksStandardHandBackIO {
+                c.logStandardHandBackIO(event: "started", defaultUID: SoundOutput.currentUID(), soundRendererHealthy: soundRendererHealthy)
+            }
             startMeter()
         } catch {
             if !primingHandBack { rack.clear() }
@@ -1577,6 +1597,9 @@ public final class OutputEQEngine: @unchecked Sendable {
         let status: SoundHandBack.Hold = hold == .pending && !soundRendererHealthy ? .failed : hold
         if lastExternalOutput?.uid != current || lastExternalOutput?.hold != status {
             lastExternalOutput = (current, status)
+            if let c = chain, c.tracksStandardHandBackIO, c.isPrimed {
+                c.logStandardHandBackIO(event: "default already changed", defaultUID: current, soundRendererHealthy: soundRendererHealthy)
+            }
             logSoundHandBack(output: SoundOutput.current()?.name ?? current, hold: status,
                              reason: soundHandBack?.reason ?? "macOS changed output", outcome: "default already changed")
         }
@@ -1851,6 +1874,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         t.schedule(deadline: .now() + .milliseconds(10), repeating: .milliseconds(50))
         var ticks = 0
         var saidIdle = false
+        var loggedPrimingIO = false
         t.setEventHandler { [weak self] in
             guard let self, let c = self.chain else { return }
             c.logOverloads()
@@ -1868,6 +1892,11 @@ public final class OutputEQEngine: @unchecked Sendable {
                                       adjustedAppPlaying: self.liveApps.contains { $0.isPlaying && adjusted.contains($0.id) }) {
                 case .ready:
                     if c.isPrimed {
+                        if c.tracksStandardHandBackIO, !loggedPrimingIO {
+                            loggedPrimingIO = true
+                            c.logStandardHandBackIO(event: "render confirmed", defaultUID: SoundOutput.currentUID(),
+                                                    soundRendererHealthy: self.soundRendererHealthy)
+                        }
                         self.scheduleReconcile(after: .nanoseconds(0), urgent: true)
                         return
                     }
