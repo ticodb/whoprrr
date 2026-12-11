@@ -280,8 +280,8 @@ struct PlaybackReadout: View {
                 Text(reason).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if case .waitingToReturn = audio.soundState {
-                Text("Whoprrr Sound is waiting to switch so your apps stay at their saved levels.")
+            if case .waitingToReturn(_, _, let failure) = audio.soundState {
+                Text(failure ?? "Whoprrr Sound is waiting to switch so your apps stay at their saved levels.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if audio.settings.eq.enabled && AppInfo.mixerEnabled {

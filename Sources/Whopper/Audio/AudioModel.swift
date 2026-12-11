@@ -98,6 +98,7 @@ final class AudioModel: ObservableObject {
                     }
                 }
                 self.soundState = state
+                if case .waitingToReturn(_, _, let failure?) = state { self.lastSoundTransition = failure }
                 if case .failed(let reason) = state {
                     self.lastSoundTransition = reason
                     self.soundRequested = false
@@ -452,7 +453,7 @@ final class AudioModel: ObservableObject {
 
     var playbackOutputName: String {
         switch soundState {
-        case .running(let name, _), .reconnecting(let name, _), .waitingToReturn(let name, _): return name
+        case .running(let name, _), .reconnecting(let name, _), .waitingToReturn(let name, _, _): return name
         default: return defaultOutputUID.map(name(for:)) ?? "No output selected"
         }
     }
@@ -663,7 +664,7 @@ final class AudioModel: ObservableObject {
 
     var eqDeviceUID: String? {
         switch soundState {
-        case .running(_, let uid), .waitingToReturn(_, let uid): return uid
+        case .running(_, let uid), .waitingToReturn(_, let uid, _): return uid
         default: break
         }
         return settings.eq.targetUID ?? defaultOutputUID

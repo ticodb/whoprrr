@@ -13,6 +13,7 @@ struct SoundHandBack {
     enum Action: Equatable {
         case prime
         case waitForHold
+        case keepSound
         case switchOutput(hold: Hold)
     }
 
@@ -21,18 +22,30 @@ struct SoundHandBack {
     let deadline: DispatchTime
     let failure: String?
     let needsPriming: Bool
+    var isStandardPlayback: Bool { reason == Self.standardPlaybackReason }
 
     init(device: AudioDeviceInfo, reason: String, failure: String? = nil, needsPriming: Bool = true,
          now: DispatchTime = .now(), deadline: DispatchTime? = nil) {
         self.device = device
         self.reason = reason
         self.failure = failure
-        self.needsPriming = needsPriming
+        self.needsPriming = needsPriming && reason != Self.standardPlaybackReason
         self.deadline = deadline ?? now + .seconds(2)
     }
 
     func action(now: DispatchTime, standardReady: Bool, rendererHealthy: Bool,
                 arm: () -> Hold) -> Action {
+        if isStandardPlayback {
+            // Physical mixer IO may never start while Sound owns the default.
+            guard now < deadline else { return .keepSound }
+            switch arm() {
+            case .transition: return .switchOutput(hold: .transition)
+            case .notNeeded: return .switchOutput(hold: .notNeeded)
+            case .pending: return .waitForHold
+            case .failed: return .keepSound
+            }
+        }
+
         let needsMixer = needsPriming && !standardReady
         if needsMixer && rendererHealthy { return .prime }
         // After a stall the recovery agent can move the default as soon as the

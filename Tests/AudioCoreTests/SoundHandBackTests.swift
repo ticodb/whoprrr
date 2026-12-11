@@ -4,30 +4,35 @@ import XCTest
 final class SoundHandBackTests: XCTestCase {
     private let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
 
-    func testEveryTransportPrimesThenArmsBeforeSwitching() {
+    func testStandardPlaybackArmsBeforeSwitchingWithoutPrimingOnEveryTransport() {
         for transport in [AudioTransport.bluetooth, .airplay, .usb, .builtIn, .hdmi, .displayPort] {
-            let handBack = SoundHandBack(device: device(transport), reason: "standard playback selected", now: start)
-            let prime = handBack.action(now: start, standardReady: false, rendererHealthy: true) {
-                XCTFail("The standard mixer must prime before the hold is armed")
-                return .pending
-            }
-            XCTAssertEqual(prime, .prime, transport.rawValue)
-            let waiting = handBack.action(now: start, standardReady: true, rendererHealthy: true) { .pending }
-            XCTAssertEqual(waiting, .waitForHold, transport.rawValue)
-            let covered = handBack.action(now: start, standardReady: true, rendererHealthy: true) { .transition }
-            XCTAssertEqual(covered, .switchOutput(hold: .transition), transport.rawValue)
+            let handBack = SoundHandBack(device: device(transport), reason: SoundHandBack.standardPlaybackReason, now: start)
+            XCTAssertFalse(handBack.needsPriming, transport.rawValue)
+            XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: true) { .pending },
+                           .waitForHold, transport.rawValue)
+            XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: true) { .transition },
+                           .switchOutput(hold: .transition), transport.rawValue)
+            XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: true) { .notNeeded },
+                           .switchOutput(hold: .notNeeded), transport.rawValue)
         }
     }
 
-    func testHealthyRendererNeverSwitchesWithAnUnconfirmedHold() {
-        let handBack = SoundHandBack(device: device(.bluetooth), reason: "standard playback selected", now: start)
-        let afterDeadline = start + .seconds(60)
-        XCTAssertEqual(handBack.action(now: afterDeadline, standardReady: false, rendererHealthy: true) { .pending },
-                       .prime)
-        XCTAssertEqual(handBack.action(now: afterDeadline, standardReady: true, rendererHealthy: true) { .pending },
-                       .waitForHold)
-        XCTAssertEqual(handBack.action(now: afterDeadline, standardReady: true, rendererHealthy: true) { .transition },
-                       .switchOutput(hold: .transition))
+    func testStandardPlaybackKeepsSoundWhenHoldFailsOrDeadlineExpires() {
+        let handBack = SoundHandBack(device: device(.bluetooth), reason: SoundHandBack.standardPlaybackReason, now: start)
+        XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: true) { .failed },
+                       .keepSound)
+        XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: false, rendererHealthy: true) {
+            XCTFail("The expired switch must not rearm the hold")
+            return .pending
+        }, .keepSound)
+    }
+
+    func testRendererRecoveryStillPrimesWhileSoundIsHealthy() {
+        let handBack = SoundHandBack(device: device(.bluetooth), reason: "renderer unavailable", now: start)
+        XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: false, rendererHealthy: true) {
+            XCTFail("Recovery still primes before arming while Sound is healthy")
+            return .pending
+        }, .prime)
     }
 
     func testDeadRendererTriesTheHoldBeforeFallingBackWithoutIt() {
