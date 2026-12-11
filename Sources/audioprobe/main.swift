@@ -15,6 +15,17 @@ func flag(_ n: String, _ d: Double) -> Double {
 }
 
 switch args.first {
+case "output-only", "shm-probe":
+    do {
+        if args.first == "output-only" {
+            try runOutputOnly(args.dropFirst(), system: system)
+        } else {
+            try runSharedMemoryProbe(args.dropFirst())
+        }
+    } catch {
+        print(error)
+        exit(1)
+    }
 case "sound-recovery-agent":
     guard let bundleID = args.dropFirst().first else { exit(1) }
     SoundOutput.watchRenderer(bundleID: bundleID)
@@ -135,4 +146,6 @@ case "pin":
     pinner.stop()
 default:
     print("usage: audioprobe setinput <device> | pin <device> [--seconds 10] | audioprobe list | keepalive <device> [--db -60] [--hz 40] [--pulse 0] [--seconds 10]")
+    print("       audioprobe output-only <device-uid> [--seconds 20] [--level -50]")
+    print("       audioprobe shm-probe [--seconds 40]")
 }
