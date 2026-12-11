@@ -6,17 +6,12 @@ struct DisplayVolumeLink {
     let canOpen: Bool
 
     static func match(volume: MacVolumeState, defaultOutput: AudioDeviceInfo?,
-                      soundState: OutputEQEngine.SoundState, devices: [AudioDeviceInfo],
+                      soundOutputUID: String?, devices: [AudioDeviceInfo],
                       snapshot: DisplayController.Snapshot, reportedVolumeOn: DisplayTarget?) -> Self? {
         guard volume.volume == nil, let defaultOutput, defaultOutput.objectID == volume.deviceID else { return nil }
         let output: AudioDeviceInfo
         if defaultOutput.uid == SoundOutput.uid {
-            let physicalUID: String
-            switch soundState {
-            case .running(_, let uid), .waitingToReturn(_, let uid): physicalUID = uid
-            default: return nil
-            }
-            guard let physical = devices.first(where: { $0.uid == physicalUID }) else { return nil }
+            guard let soundOutputUID, let physical = devices.first(where: { $0.uid == soundOutputUID }) else { return nil }
             output = physical
         } else {
             output = defaultOutput

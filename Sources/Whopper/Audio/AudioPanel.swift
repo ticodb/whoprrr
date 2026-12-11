@@ -132,7 +132,7 @@ struct AudioPanel: View {
     private var driverStatus: String {
         switch m.soundDriver {
         case .missing: return "Whoprrr Sound driver is not installed."
-        case .needsUpdate: return "Whoprrr Sound driver update available."
+        case .needsUpdate: return "Whoprrr Sound needs driver v\(SoundOutput.minimumDriverVersion). Update it here to use Whoprrr Sound."
         case .ready: return "Whoprrr Sound driver installed."
         }
     }

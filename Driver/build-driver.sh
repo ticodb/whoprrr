@@ -55,7 +55,7 @@ if [[ "$NAME" == WhopperSound* ]]; then
   if [[ "$NAME" == WhopperSoundExportTest ]]; then
     /usr/libexec/PlistBuddy -c 'Set :CFPlugInFactories:92701478-DBD2-44D8-8C47-0CBFB4022534 WhopperSound_Create' "$OUT/Contents/Info.plist"
   fi
-  /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 6' "$OUT/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 7' "$OUT/Contents/Info.plist"
 elif [[ "$NAME" == WhoprrrProbe ]]; then
   cp probe/Info.plist "$OUT/Contents/Info.plist"
 else

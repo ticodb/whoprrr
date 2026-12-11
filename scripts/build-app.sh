@@ -171,6 +171,11 @@ if [[ "$SOUND" == true ]]; then
     echo "Refusing to bundle a non-production Sound driver." >&2
     exit 1
   fi
+  SOUND_DRIVER_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$SOUND_DRIVER/Contents/Info.plist")"
+  if [[ "$SOUND_DRIVER_VERSION" != <-> ]] || (( SOUND_DRIVER_VERSION < 7 )); then
+    echo "Whoprrr Sound needs driver v7 or newer. Rebuild the Sound driver before bundling it." >&2
+    exit 1
+  fi
   cp -R "$SOUND_DRIVER" "$APP/Contents/Resources/"
   swift build -c "$CONFIG" --product audioprobe
   mkdir -p "$APP/Contents/Helpers"

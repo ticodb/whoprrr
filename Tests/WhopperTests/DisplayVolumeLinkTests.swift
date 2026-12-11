@@ -48,7 +48,7 @@ final class DisplayVolumeLinkTests: XCTestCase {
         let sound = output(name: "Whoprrr Sound", transport: .virtual, id: 22, uid: SoundOutput.uid)
         let physical = output(transport: .displayPort)
         let link = try XCTUnwrap(match(sound, displays: [samsung], devices: [physical],
-                                       soundState: .running(output: physical.name, uid: physical.uid),
+                                       soundOutputUID: physical.uid,
                                        reportedVolumeOn: target(for: samsung)))
         XCTAssertEqual(link.target.uuid, samsung.uuid)
         XCTAssertTrue(link.canOpen)
@@ -74,11 +74,11 @@ final class DisplayVolumeLinkTests: XCTestCase {
     }
 
     private func match(_ output: AudioDeviceInfo, displays: [DisplayDescriptor], devices: [AudioDeviceInfo] = [],
-                       soundState: OutputEQEngine.SoundState = .off, generation: UInt64 = 1,
+                       soundOutputUID: String? = nil, generation: UInt64 = 1,
                        reportedVolumeOn: DisplayTarget? = nil, volume: Double? = nil,
                        deviceID: UInt32? = nil) -> DisplayVolumeLink? {
         DisplayVolumeLink.match(volume: MacVolumeState(deviceID: deviceID ?? output.objectID, volume: volume),
-                                defaultOutput: output, soundState: soundState, devices: devices,
+                                defaultOutput: output, soundOutputUID: soundOutputUID, devices: devices,
                                 snapshot: DisplayController.Snapshot(generation: generation, displays: displays),
                                 reportedVolumeOn: reportedVolumeOn)
     }

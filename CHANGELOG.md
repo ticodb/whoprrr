@@ -5,7 +5,8 @@ All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://se
 ## Unreleased
 
 - **Mac volume in the Mixer.** A slider at the top of the Mixer moves your Mac's own volume, the same as the volume keys, with a mute button beside it. On an output whose volume is set on the device itself, it is greyed out.
-- **Whoprrr Sound needs driver v4.** If you use **Try Whoprrr Sound**, update the driver in Audio settings. Updating restarts Core Audio. Rolling back to beta 27 or 26 also requires restoring the previous driver. Whoprrr Sound reports output latency to macOS. A new client may start at the lowest saved level until Whoprrr identifies it. Audio with no saved adjustment returns to full level after identification.
+- **Volume keys with Whoprrr Sound.** With Whoprrr Sound on, your Mac's volume keys, Control Center and the Mixer's Mac volume now control the real output. This needs driver v7: update it in Audio settings. Updating restarts Core Audio.
+- Whoprrr Sound reports output latency to macOS. A new client may start at the lowest saved level until Whoprrr identifies it. Audio with no saved adjustment returns to full level after identification. Rolling back to beta 27 or 26 also requires restoring the previous driver.
 
 ## 0.9.0 beta 24
 

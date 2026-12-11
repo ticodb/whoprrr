@@ -18,16 +18,46 @@ static int failures = 0;
 static AudioServerPlugInDriverRef drv;
 static AudioServerPlugInDriverInterface* I;
 static AudioServerPlugInHostRef hostRef;
-static UInt64 lastChangeAction = 0; static int changeRequests = 0;
+static int changeRequests;
+static Boolean deferChanges;
+static unsigned controlValueNotifications, volumeRequestNotifications, topologyNotifications;
 
-static OSStatus H_PropertiesChanged(AudioServerPlugInHostRef h, AudioObjectID o, UInt32 n, const AudioObjectPropertyAddress* a) { (void)h; (void)o; (void)n; (void)a; return 0; }
+typedef struct { AudioObjectID device; UInt64 action; void* info; } PendingChange;
+static PendingChange pendingChanges[4];
+static size_t pendingChangeCount;
+
+static OSStatus H_PropertiesChanged(AudioServerPlugInHostRef h, AudioObjectID o, UInt32 n, const AudioObjectPropertyAddress* a) {
+    (void)h; (void)o;
+    for (UInt32 i = 0; i < n; i++) {
+        switch (a[i].mSelector) {
+        case kAudioObjectPropertyOwnedObjects: case kAudioObjectPropertyControlList: topologyNotifications++; break;
+        case kAudioLevelControlPropertyScalarValue: case kAudioBooleanControlPropertyValue: controlValueNotifications++; break;
+        case 'wsvc': volumeRequestNotifications++; break;
+        }
+    }
+    return noErr;
+}
 static OSStatus H_CopyFromStorage(AudioServerPlugInHostRef h, CFStringRef k, CFPropertyListRef* d) { (void)h; (void)k; *d = NULL; return 0; }
 static OSStatus H_WriteToStorage(AudioServerPlugInHostRef h, CFStringRef k, CFPropertyListRef d) { (void)h; (void)k; (void)d; return 0; }
 static OSStatus H_DeleteFromStorage(AudioServerPlugInHostRef h, CFStringRef k) { (void)h; (void)k; return 0; }
 static OSStatus H_RequestChange(AudioServerPlugInHostRef h, AudioObjectID o, UInt64 a, void* i) {
-    (void)h; lastChangeAction = a; changeRequests++; return I->PerformDeviceConfigurationChange(drv, o, a, i);
+    (void)h;
+    changeRequests++;
+    if (!deferChanges) return I->PerformDeviceConfigurationChange(drv, o, a, i);
+    if (pendingChangeCount == sizeof pendingChanges / sizeof pendingChanges[0]) return kAudioHardwareIllegalOperationError;
+    pendingChanges[pendingChangeCount++] = (PendingChange){ o, a, i };
+    return noErr;
 }
 static AudioServerPlugInHostInterface hostIface = { H_PropertiesChanged, H_CopyFromStorage, H_WriteToStorage, H_DeleteFromStorage, H_RequestChange };
+
+static OSStatus finishChange(size_t index, Boolean abort) {
+    if (index >= pendingChangeCount) return kAudioHardwareIllegalOperationError;
+    PendingChange change = pendingChanges[index];
+    pendingChangeCount--;
+    memmove(&pendingChanges[index], &pendingChanges[index + 1], (pendingChangeCount - index) * sizeof change);
+    return abort ? I->AbortDeviceConfigurationChange(drv, change.device, change.action, change.info)
+                 : I->PerformDeviceConfigurationChange(drv, change.device, change.action, change.info);
+}
 
 static OSStatus get(AudioObjectID o, AudioObjectPropertySelector sel, AudioObjectPropertyScope scope, UInt32 qs, const void* q, void* out, UInt32 cap, UInt32* got) {
     AudioObjectPropertyAddress a = { sel, scope, kAudioObjectPropertyElementMain };
@@ -93,6 +123,89 @@ static void checkVolumeState(AudioObjectID device, Float32 scalar, SInt64 mute, 
     if (state) CFRelease(state);
 }
 
+static Boolean listsControl(AudioObjectID device, AudioObjectPropertySelector selector,
+                            AudioObjectPropertyScope scope, AudioObjectID control) {
+    AudioObjectID ids[5] = {0};
+    UInt32 size = 0;
+    if (get(device, selector, scope, 0, NULL, ids, sizeof ids, &size) != noErr) return false;
+    for (size_t i = 0; i < size / sizeof ids[0]; i++) if (ids[i] == control) return true;
+    return false;
+}
+
+static Boolean controlAvailability(AudioObjectID device, AudioObjectID control,
+                                   AudioObjectPropertySelector valueSelector, Boolean expected) {
+    AudioObjectPropertyAddress value = { valueSelector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+    Boolean present = I->HasProperty(drv, control, 0, &value);
+    return present == expected &&
+        listsControl(device, kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, control) == expected &&
+        listsControl(device, kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeOutput, control) == expected &&
+        listsControl(device, kAudioObjectPropertyControlList, kAudioObjectPropertyScopeGlobal, control) == expected &&
+        listsControl(device, kAudioObjectPropertyControlList, kAudioObjectPropertyScopeOutput, control) == expected;
+}
+
+static void checkNativeAvailability(AudioObjectID device, Boolean volume, Boolean mute, const char* message) {
+    CHECK(controlAvailability(device, 5, kAudioLevelControlPropertyScalarValue, volume) &&
+          controlAvailability(device, 6, kAudioBooleanControlPropertyValue, mute), message);
+}
+
+static void testSoundControlConfiguration(AudioObjectID device) {
+    deferChanges = true;
+    unsigned topologyBefore = topologyNotifications;
+    unsigned valueBefore = controlValueNotifications;
+    CHECK(mirrorVolume(device, 0.45f, 1, 0, 0) == noErr && pendingChangeCount == 1,
+          "availability requests a host configuration change");
+    checkNativeAvailability(device, false, false, "controls stay absent until the host performs the change");
+    checkVolumeState(device, 0.45f, 1, 0, 0, "the bridge can read its latest mirror while configuration is pending");
+    CHECK(mirrorVolume(device, 0.4f, 0, 0, 0) == noErr && pendingChangeCount == 1 &&
+          controlValueNotifications == valueBefore, "a value mirror while pending sends no notification for unpublished controls");
+    Float64 rate = 44100;
+    CHECK(setProperty(device, kAudioDevicePropertyNominalSampleRate, sizeof rate, &rate) == noErr &&
+          pendingChangeCount == 2 && pendingChanges[0].action != pendingChanges[1].action,
+          "controls and rate can be pending with distinct host actions");
+    CHECK(finishChange(1, false) == noErr, "performs the pending rate before the controls");
+    rate = 0;
+    CHECK(get(device, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal,
+              0, NULL, &rate, sizeof rate, NULL) == noErr && rate == 44100, "the rate change still updates sample rate");
+    checkNativeAvailability(device, false, false, "rate change does not publish pending controls");
+    CHECK(finishChange(0, false) == noErr, "performs the pending control change");
+    checkNativeAvailability(device, true, true, "perform publishes both native control objects");
+    Float32 level = 0;
+    CHECK(get(5, kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal,
+              0, NULL, &level, sizeof level, NULL) == noErr && level == 0.4f,
+          "a deferred perform publishes the latest mirrored value");
+
+    CHECK(mirrorVolume(device, -1, 0, 0, 0) == noErr && pendingChangeCount == 1, "requests removal of volume only");
+    checkNativeAvailability(device, true, true, "pending removal keeps both existing controls callable");
+    UInt64 aborted = pendingChanges[0].action;
+    CHECK(finishChange(0, true) == noErr, "host can abort a pending control change");
+    checkNativeAvailability(device, true, true, "abort keeps the old control set");
+    CHECK(mirrorVolume(device, -1, 1, 0, 0) == noErr && pendingChangeCount == 0,
+          "value-only mute changes do not retry an aborted topology change");
+
+    CHECK(mirrorVolume(device, 0.4f, 1, 0, 0) == noErr && pendingChangeCount == 0,
+          "a mirror matching the published set needs no configuration change");
+    CHECK(mirrorVolume(device, -1, -1, 0, 0) == noErr && pendingChangeCount == 1 &&
+          mirrorVolume(device, 0.5f, 0, 0, 0) == noErr && pendingChangeCount == 1,
+          "a rapid detach and reattach coalesce into the pending change");
+    CHECK(I->PerformDeviceConfigurationChange(drv, device, aborted, NULL) != noErr &&
+          finishChange(0, false) == noErr, "a stale perform cannot consume a newer request");
+    checkNativeAvailability(device, true, true, "the coalesced change keeps the controls from the newer mirror");
+
+    CHECK(mirrorVolume(device, -1, -1, 0, 0) == noErr &&
+          mirrorVolume(device, -1, 0, 0, 0) == noErr && pendingChangeCount == 1,
+          "a newer availability mirror can retain one of the controls");
+    rate = 48000;
+    CHECK(setProperty(device, kAudioDevicePropertyNominalSampleRate, sizeof rate, &rate) == noErr &&
+          pendingChangeCount == 2 && finishChange(0, false) == noErr, "controls can also perform before a pending rate");
+    checkNativeAvailability(device, false, true, "only the final mute control remains");
+    CHECK(finishChange(0, false) == noErr && pendingChangeCount == 0, "the pending rate can still perform afterward");
+    CHECK(mirrorVolume(device, -1, -1, 0, 0) == noErr && finishChange(0, false) == noErr,
+          "host can remove the last control");
+    checkNativeAvailability(device, false, false, "the fixed output exposes neither control");
+    CHECK(topologyNotifications == topologyBefore, "control topology changes never use PropertiesChanged");
+    deferChanges = false;
+}
+
 static void testNativeControls(AudioObjectID device, AudioObjectID output) {
     AudioObjectID controls[2] = {0};
     UInt32 size = 0;
@@ -122,6 +235,8 @@ static void testNativeControls(AudioObjectID device, AudioObjectID output) {
     I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, samples, NULL);
     CHECK(samples[0] == 0.8f && samples[1] == -0.8f, "virtual master volume and mute never apply digital gain");
 
+    int configurations = changeRequests;
+    unsigned valueNotifies = controlValueNotifications, requests = volumeRequestNotifications;
     scalar = 0.2f;
     CHECK(setProperty(controls[0], kAudioLevelControlPropertyScalarValue, sizeof scalar, &scalar) == noErr, "accepts a native volume change");
     checkVolumeState(device, 0.2f, 1, 1, 0, "volume changes leave mute alone");
@@ -131,6 +246,8 @@ static void testNativeControls(AudioObjectID device, AudioObjectID output) {
     checkVolumeState(device, 0.2f, 0, 1, 1, "mute changes leave volume alone");
     CHECK(mirrorVolume(device, 0.19f, 0, 1, 1) == noErr, "accepts physical readback for the latest request");
     checkVolumeState(device, 0.19f, 0, 1, 1, "hardware adjustments are displayed without creating a feedback loop");
+    CHECK(changeRequests == configurations && controlValueNotifications == valueNotifies + 3 &&
+          volumeRequestNotifications == requests + 2, "ordinary values and revisions notify without reconfiguring");
     CHECK(mirrorVolume(device, -1, -1, 1, 1) == noErr, "can return to a fixed-output device");
     status = get(device, list, kAudioObjectPropertyScopeGlobal, 0, NULL, controls, sizeof controls, &size);
     CHECK(status == noErr && size == 0, "removes controls when the physical device has none");
@@ -208,6 +325,7 @@ static void testSound(AudioObjectID device, AudioObjectID input, AudioObjectID c
     CFRelease(timing);
     CFRelease(timingValues[0]);
     CFRelease(timingValues[1]);
+    testSoundControlConfiguration(device);
     testNativeControls(device, output);
     CHECK(setGain(device, 0.25) == noErr, "saved gains can be armed before any player joins");
     CHECK(setGain(device, 2) != noErr, "rejects out-of-range settings");
@@ -516,6 +634,26 @@ static void testSoundExport(AudioObjectID device, AudioObjectID output) {
     CHECK(atomic_load(&h->epoch) > epoch && atomic_load(&h->validStart) == 20000 && atomic_load(&h->writeEnd) == 20002,
           "a sample-time jump invalidates older audio");
     epoch = atomic_load(&h->epoch);
+    uint64_t oldRate = atomic_load(&h->sampleRate);
+    deferChanges = true;
+    CHECK(mirrorVolume(device, 0.5f, 0, 1, 1) == noErr && pendingChangeCount == 1 && atomic_load(&h->ioRunning),
+          "a control change can be requested during IO");
+    CHECK(I->StopIO(drv, device, 1) == noErr && finishChange(0, false) == noErr &&
+          !atomic_load(&h->ioRunning) && !atomic_load(&h->revoked) && atomic_load(&h->epoch) == epoch &&
+          atomic_load(&h->sampleRate) == oldRate && atomic_load(&h->writeEnd) == 20002,
+          "control perform leaves the stopped IO and shared-ring mapping intact");
+    deferChanges = false;
+    CHECK(I->StartIO(drv, device, 1) == noErr && atomic_load(&h->ioRunning) && atomic_load(&h->epoch) > epoch,
+          "normal IO restart reprimes the same export mapping");
+    cycle.mOutputTime.mSampleTime = 22000;
+    Float32 resumedMix[] = { 0.5f, -0.5f };
+    Float32 resumedCall[] = { 0.5f, -0.5f };
+    I->DoIOOperation(drv, device, output, player.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, resumedMix, NULL);
+    I->DoIOOperation(drv, device, output, call.mClientID, kAudioServerPlugInIOOperationProcessOutput, 1, &cycle, resumedCall, NULL);
+    I->DoIOOperation(drv, device, output, 1, kAudioServerPlugInIOOperationWriteMix, 1, &cycle, resumedMix, NULL);
+    CHECK(exportSample(region->main, 22000) == 0.125f && exportSample(region->call, 22000) == 0.125f &&
+          atomic_load(&h->callActive), "clients, per-app gains and call membership survive a control change");
+    epoch = atomic_load(&h->epoch);
     CHECK(I->StopIO(drv, device, 1) == noErr && !atomic_load(&h->ioRunning), "last StopIO marks the writer idle");
     CHECK(I->PerformDeviceConfigurationChange(drv, device, 44100, NULL) == noErr && atomic_load(&h->epoch) > epoch &&
           atomic_load(&h->sampleRate) == 44100 && atomic_load(&h->writeEnd) == 0, "rate change clears exported bounds");
@@ -713,11 +851,12 @@ int main(int argc, char** argv) {
     if (bench && !export) benchmarkLoopback(dev, in[0], out[0], sound, false);
 
     // Sample rate change.
+    int configurations = changeRequests;
     Float64 want = 96000.0;
     AudioObjectPropertyAddress ra = { kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
     st = I->SetPropertyData(drv, dev, 0, &ra, 0, NULL, sizeof want, &want);
     Float64 now = 0; get(dev, kAudioDevicePropertyNominalSampleRate, kAudioObjectPropertyScopeGlobal, 0, NULL, &now, sizeof now, NULL);
-    CHECK(st == 0 && changeRequests == 1 && now == 96000.0, "sample rate change goes through the host and applies");
+    CHECK(st == 0 && changeRequests == configurations + 1 && now == 96000.0, "sample rate change goes through the host and applies");
     want = 12345.0;
     st = I->SetPropertyData(drv, dev, 0, &ra, 0, NULL, sizeof want, &want);
     CHECK(st != 0, "unsupported rate is rejected");

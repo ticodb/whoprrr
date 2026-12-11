@@ -18,8 +18,13 @@ struct MacVolumeControl: View {
 
     private var displayLink: DisplayVolumeLink? {
         guard features.isEnabled(.display), displays.registry.snapshotIsCurrent else { return nil }
+        let soundOutputUID: String?
+        switch audio.soundState {
+        case .running, .waitingToReturn: soundOutputUID = audio.eqDeviceUID
+        default: soundOutputUID = nil
+        }
         return DisplayVolumeLink.match(volume: model.state, defaultOutput: defaultOutput,
-                                       soundState: audio.soundState, devices: audio.devices,
+                                       soundOutputUID: soundOutputUID, devices: audio.devices,
                                        snapshot: displays.registry.snapshot, reportedVolumeOn: reportedVolumeOn)
     }
 
