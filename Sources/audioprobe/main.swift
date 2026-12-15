@@ -26,7 +26,7 @@ case "output-only", "shm-probe":
         print(error)
         exit(1)
     }
-case "sound-recovery-agent-v4":
+case "sound-recovery-agent-v5", "sound-recovery-agent-v4":
     let parameters = Array(args.dropFirst())
     guard parameters.count == 2, parameters[1].hasPrefix("/") else { exit(1) }
     SoundOutput.watchRenderer(bundleID: parameters[0], powerSettings: URL(fileURLWithPath: parameters[1]))
