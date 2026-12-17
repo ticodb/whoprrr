@@ -615,6 +615,34 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
     }
 
+    /// Called only from applicationWillTerminate, after cancellation is impossible.
+    /// The work queue can be blocked inside HAL. Publish before dispatching to it.
+    public func stopForQuit() {
+        let deadline = DispatchTime.now() + .seconds(3)
+        let session = SoundRecovery.beginQuit()
+        lock.lock(); settings.enabled = false; soundWatchdog = nil; soundMainReadback = nil; lock.unlock()
+        if !Self.waitForQuit(on: work, until: deadline, stop: {
+            self.pendingReconcile?.cancel()
+            self.resetSoundRetry()
+            SoundRecovery.finishQuit(session: session, preferred: self.sound?.handBackOutput.uid ?? self.pausedOutputUID)
+            self.protectingHandBack = false
+            self.stopSound()
+            self.soundPhysical.releaseTransitionHold()
+            self.soundPhysical.releaseHolds()
+            self.teardown(reason: "quit", trace: self.currentTrace)
+            self.releaseMuteCoverage()
+        }) {
+            MixerTrace.logger.notice("Sound quit deadline reached")
+        }
+    }
+
+    static func waitForQuit(on queue: DispatchQueue, until deadline: DispatchTime,
+                            stop: @escaping @Sendable () -> Void) -> Bool {
+        let finished = DispatchSemaphore(value: 0)
+        queue.async { stop(); finished.signal() }
+        return finished.wait(timeout: deadline) == .success
+    }
+
     public func stop(completion: (@Sendable () -> Void)? = nil) {
         lock.lock(); settings.enabled = false; soundWatchdog = nil; soundMainReadback = nil; lock.unlock()
         work.async {
@@ -703,7 +731,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     private func recoverUnownedSound(preferredUID: String?) {
-        guard sound == nil, !SoundOutput.otherCopyIsRunning else { return }
+        guard !SoundRecovery.isQuitting, sound == nil, !SoundOutput.otherCopyIsRunning else { return }
         guard system.defaultOutputUID() == SoundOutput.uid else {
             if pausedOutputUID != nil, system.defaultOutputUID() != nil {
                 pausedOutputUID = nil
@@ -1004,7 +1032,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             }
             if advanceSoundHandBack(settings: settings, mix: mix) {
                 guard stoppingEngine, pausedOutputUID != nil else { return }
-                // Quit must complete even when no safe physical route exists.
+                // A permission pause or feature stop keeps the protected fallback.
                 stopSound()
             }
         }
@@ -1053,6 +1081,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     private func reconcile(startTimedOut: Bool = false) {
+        guard !SoundRecovery.isQuitting else { return }
         let (s, mix, measuresProcessedPeak) = configuration()
         if soundServiceRestarted {
             soundServiceRestarted = false

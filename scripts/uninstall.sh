@@ -113,7 +113,7 @@ if yes_no "Stop Whoprrr Sound recovery and remove its login jobs?"; then
     done
   fi
   if yes_no "Delete saved Sound recovery state for this account?"; then
-    for suffix in lease ready lock; do remove_file "$state.$suffix"; done
+    for suffix in lease ready lock quit; do remove_file "$state.$suffix"; done
   fi
 else
   echo "Recovery can reopen Whoprrr. Stopping here."

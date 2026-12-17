@@ -467,7 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let didStart = ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1"
         LicenseController.shared.refreshTrial(persist: true)
         Shared.audio.flushMixerSettings()
-        if didStart { Shared.audio.stopEQ() }
+        if didStart { Shared.audio.eqEngine.stopForQuit() }
         Shared.saveBar.noteLeaving()
         Shared.backups.endEditingVisit()
         UpdateController.shared.backUpBeforeQuit()

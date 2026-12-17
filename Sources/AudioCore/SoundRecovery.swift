@@ -107,6 +107,88 @@ final class SoundRecovery {
         }
     }
 
+    // Never wait on the route lock or HAL to record a committed quit. Serialize
+    // only with this process's lease publications, including a startup in flight.
+    final class QuitGate {
+        private let lock = NSLock()
+        private var quitting = false
+
+        var started: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return quitting
+        }
+
+        func publish(_ lease: Lease, at location: URL) throws {
+            lock.lock(); defer { lock.unlock() }
+            guard !quitting else { throw SoundSession.Problem.changedOutput }
+            try write(lease, to: location.appendingPathExtension("lease"))
+        }
+
+        func begin(at location: URL, boot: String) throws -> UUID? {
+            lock.lock(); defer { lock.unlock() }
+            quitting = true
+            guard let lease = read(Lease.self, from: location.appendingPathExtension("lease")),
+                  lease.pid == getpid() || !lease.ownerAlive(boot: boot) else { return nil }
+            try write(QuitIntent(session: lease.session), to: location.appendingPathExtension("quit"))
+            return lease.session
+        }
+    }
+
+    private struct QuitIntent: Codable { let session: UUID }
+    private static let quitGate = QuitGate()
+
+    static func quitting(_ lease: Lease, at location: URL) -> Bool {
+        read(QuitIntent.self, from: location.appendingPathExtension("quit"))?.session == lease.session
+    }
+
+    static var isQuitting: Bool { quitGate.started }
+
+    static func beginQuit() -> UUID? {
+        guard let id = Bundle.main.bundleIdentifier, valid(id), let boot = bootSession else { return nil }
+        do { return try quitGate.begin(at: location(id), boot: boot) }
+        catch {
+            MixerTrace.logger.error("Sound could not record quit intent")
+            return nil
+        }
+    }
+
+    // Shared by the app and the guard. The guard retries an interrupted switch
+    // without opening the ring, launching the app or applying per-app gains.
+    static func finishQuit(at location: URL, session: UUID, preferred: String? = nil,
+                           blocking: Bool = false, switchOutput: (String) -> Bool = returnToMac,
+                           restore: (OriginalVolume) -> Bool = restoreAfterQuit) -> Bool {
+        guard let lock = routeLock(at: location, blocking: blocking) else { return false }
+        defer { try? lock.close() }
+        let url = location.appendingPathExtension("lease")
+        guard let lease = read(Lease.self, from: url), lease.session == session,
+              quitting(lease, at: location), switchOutput(preferred ?? lease.output) else { return false }
+        if let saved = lease.originalVolume, !restore(saved) { return false }
+        do { try FileManager.default.removeItem(at: url) } catch { return false }
+        try? FileManager.default.removeItem(at: location.appendingPathExtension("quit"))
+        return true
+    }
+
+    private static func returnToMac(_ preferred: String) -> Bool {
+        guard let current = SoundOutput.currentUID() else { return false }
+        return current != SoundOutput.uid || SoundOutput.recover(previousUID: preferred, reason: "quit") != nil
+    }
+
+    private static func restoreAfterQuit(_ saved: OriginalVolume) -> Bool {
+        guard let output = HAL.device(uid: saved.output), SoundOutput.physical(output),
+              HAL.string(output.objectID, kAudioDevicePropertyDeviceUID) == saved.output else { return false }
+        return SoundHardwareVolume(id: output.objectID).restore(saved.controls)
+    }
+
+    static func finishQuit(session: UUID?, preferred: String?) {
+        guard let id = Bundle.main.bundleIdentifier, valid(id) else { return }
+        if let session {
+            _ = finishQuit(at: location(id), session: session, preferred: preferred, blocking: true)
+        } else if !SoundOutput.otherCopyIsRunning {
+            // An inherited Sound default can predate any lease.
+            _ = returnToMac(preferred ?? "")
+        }
+    }
+
     struct LeaseWriter {
         let heartbeat: Heartbeat
         let output: String
@@ -441,7 +523,7 @@ final class SoundRecovery {
             let write = { [unowned self] in
                 try writer.refresh(floor: self.levelFloor, renderedAt: renderedAt(), now: Self.now,
                                    previous: Self.read(Lease.self, from: url)) { lease in
-                    try Self.write(lease, to: url)
+                    try Self.quitGate.publish(lease, at: self.location)
                 }
             }
             try write()
@@ -544,7 +626,7 @@ final class SoundRecovery {
     // The guard already owns the lock when calling limitedHandBack. The app
     // must also serialize with it, including when adopting a stale default.
     static func handBack(to output: AudioDeviceInfo, floor: LevelFloor, reason: String) -> Bool {
-        guard let id = Bundle.main.bundleIdentifier, valid(id),
+        guard !isQuitting, let id = Bundle.main.bundleIdentifier, valid(id),
               HAL.string(output.objectID, kAudioDevicePropertyDeviceUID) == output.uid else { return false }
         let location = location(id)
         let url = location.appendingPathExtension("lease")
@@ -641,6 +723,11 @@ final class SoundRecovery {
             if lease.version == nil || lease.version == 5,
                let old = runningAgent(at: location, helper: installedHelper(bundleID: bundleID, version: lease.version == 5 ? "v5" : "v4")),
                old.pid != getpid(), old.session == lease.session { return false }
+            if quitting(lease, at: location) {
+                finishPlayback(lease, reason: "quit")
+                guard !lease.ownerAlive(boot: boot) else { return true }
+                return !finishQuit(at: location, session: lease.session)
+            }
             sleepPolicy?.update(keepMacAwake: Self.readKeepMacAwake(from: powerSettings))
             if isLive(lease) {
                 let reason = playback?.soundRing?.status.revoked == true ? "ring revoked" : "renderer lease renewed"
@@ -661,6 +748,10 @@ final class SoundRecovery {
                 defer { try? lock.close() }
                 guard lease == read(Lease.self, from: leaseURL), !isLive(lease),
                       let current = SoundOutput.currentUID(), current != SoundOutput.uid else { return true }
+                // A live app may quit later while the physical output is still lowered.
+                if quitting(lease, at: location) || (lease.originalVolume != nil && lease.ownerAlive(boot: boot)) {
+                    return true
+                }
                 if recovering != nil { decision("ended", lease: lease, reason: "default changed", output: current) }
                 removeExpired(lease)
                 return false
@@ -680,7 +771,7 @@ final class SoundRecovery {
             guard let lock = routeLock(at: location) else { return true }
             defer { try? lock.close() }
             guard var latest = read(Lease.self, from: leaseURL), !isLive(latest),
-                  SoundOutput.currentUID() == SoundOutput.uid else { return true }
+                  SoundOutput.currentUID() == SoundOutput.uid, !quitting(latest, at: location) else { return true }
             if recovering != latest.session {
                 finishPlayback(latest, reason: "lease changed")
                 recovering = latest.session
@@ -777,6 +868,8 @@ final class SoundRecovery {
 
         private func requestRelaunch(_ lease: Lease) -> String {
             guard !lease.ownerAlive(boot: boot) else { return "owner-alive" }
+            guard !quitting(lease, at: location),
+                  read(Lease.self, from: leaseURL)?.session == lease.session else { return "session-ended" }
             guard let path = lease.appPath, path.hasPrefix("/"),
                   Bundle(url: URL(fileURLWithPath: path))?.bundleIdentifier == bundleID else { return "app-path-unavailable" }
             let openApp = Process()
@@ -800,7 +893,7 @@ final class SoundRecovery {
             // While the owner is alive it has the latest settings and owns
             // the fallback decision. A stale heartbeat isn't permission to
             // override a newer mute or a pending user choice.
-            guard !lease.ownerAlive(boot: boot) else { return false }
+            guard !lease.ownerAlive(boot: boot), !quitting(lease, at: location) else { return false }
             guard lease.version == protocolVersion, let floor = lease.levelFloor,
                   limitedHandBack(to: output, floor: floor, reason: "renderer lease expired",
                                   lease: &lease, url: leaseURL) else {

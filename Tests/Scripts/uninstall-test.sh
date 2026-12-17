@@ -46,7 +46,7 @@ state="$base/Application Support/Whoprrr Sound Recovery/gg.tico.whopper.sound-gu
 keys="$base/Application Support/Whopper/hid-recovery.json"
 drivers="$sandbox/Library/Audio/Plug-Ins/HAL"
 mkdir -p "$sandbox/empty" "$base/LaunchAgents" "${keys:h}" "${state:h}" "$drivers"/Whopper{Sound,Mic}.driver
-touch "$state".{lease,lock,ready} "$state.keep" "$sandbox/fail"
+touch "$state".{lease,lock,ready,quit} "$state.keep" "$sandbox/fail"
 for v in {1..6}; do
   label="gg.tico.whopper.sound-recovery-v$v"
   touch "$base/LaunchAgents/$label.plist" "$sandbox/$label"
@@ -64,7 +64,7 @@ if run_fake y; then exit 1; fi
 rm "$sandbox/fail"
 run_fake $'y\ny\ny\nn\ny\ny\nn\nn'
 [[ -f "$keys" && ! -f "$sandbox/writes" && -f "$dir/unrelated" && -f "$state.keep" ]]
-[[ ! -e "$state.lease" && ! -e "$state.lock" && ! -e "$state.ready" && ! -d "$drivers/WhopperSound.driver" && ! -d "$drivers/WhopperMic.driver" ]]
+[[ ! -e "$state.lease" && ! -e "$state.lock" && ! -e "$state.ready" && ! -e "$state.quit" && ! -d "$drivers/WhopperSound.driver" && ! -d "$drivers/WhopperMic.driver" ]]
 [[ "$(grep -c '^bootout ' "$sandbox/log")" == 7 ]]
 [[ -z "$(find "$base" "$sandbox/Users" \( -name '*.plist' -o -name WhoprrrSoundGuard \) -print)" ]]
 echo '2 UserKeyMapping (null)' >> "$sandbox/live"

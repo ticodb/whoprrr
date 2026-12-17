@@ -3,6 +3,59 @@ import XCTest
 @testable import AudioCore
 
 final class SoundRecoveryTests: XCTestCase {
+    func testCommittedQuitSurvivesBlockedQueueAndRestoresAfterInterruptedSwitch() throws {
+        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            for ext in ["lease", "quit", "lock"] { try? FileManager.default.removeItem(at: location.appendingPathExtension(ext)) }
+        }
+        let gate = SoundRecovery.QuitGate()
+        let saved = SoundRecovery.OriginalVolume(output: "speakers", controls: .init(levels: [1: 0.75], mutes: [1: 0]))
+        let lease = SoundRecovery.Lease(pid: getpid(), session: UUID(), output: "headphones", renderedAt: 0,
+                                        boot: "boot", levelFloor: .init(gain: 0, muted: true), originalVolume: saved, version: 6)
+        try gate.publish(lease, at: location)
+        XCTAssertFalse(SoundRecovery.quitting(lease, at: location))
+        let queue = DispatchQueue(label: "test.quit")
+        queue.suspend()
+        defer { queue.resume() }
+        let id = try XCTUnwrap(gate.begin(at: location, boot: "boot"))
+        XCTAssertFalse(OutputEQEngine.waitForQuit(on: queue, until: .now() + .milliseconds(10), stop: {}))
+        XCTAssertTrue(SoundRecovery.quitting(lease, at: location))
+        XCTAssertThrowsError(try gate.publish(lease, at: location))
+        XCTAssertFalse(SoundRecovery.finishQuit(at: location, session: id, switchOutput: { _ in false },
+                                                restore: { _ in XCTFail("Still on Sound"); return true }))
+        var events: [String] = []
+        for succeeds in [false, true] {
+            XCTAssertEqual(SoundRecovery.finishQuit(at: location, session: id, switchOutput: {
+                events.append($0); return true
+            }, restore: {
+                XCTAssertEqual($0, saved)
+                events.append($0.output)
+                return succeeds
+            }), succeeds)
+        }
+        XCTAssertEqual(events, ["headphones", "speakers", "headphones", "speakers"])
+        XCTAssertFalse(SoundRecovery.quitting(lease, at: location))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: location.appendingPathExtension("lease").path))
+    }
+
+    func testPreviousQuitCannotSuppressCrashRecoveryOrSwitchANewerSession() throws {
+        let location = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            for ext in ["lease", "quit", "lock"] { try? FileManager.default.removeItem(at: location.appendingPathExtension(ext)) }
+        }
+        let first = SoundRecovery.QuitGate()
+        let old = SoundRecovery.Lease(pid: getpid(), session: UUID(), output: "speakers", renderedAt: 0, boot: "boot")
+        try first.publish(old, at: location)
+        XCTAssertEqual(try first.begin(at: location, boot: "boot"), old.session)
+        let next = SoundRecovery.Lease(pid: getpid(), session: UUID(), output: "speakers", renderedAt: 0, boot: "boot")
+        try SoundRecovery.QuitGate().publish(next, at: location)
+        XCTAssertFalse(SoundRecovery.quitting(next, at: location))
+        XCTAssertFalse(SoundRecovery.finishQuit(at: location, session: old.session, switchOutput: {
+            _ in XCTFail("Stale quit"); return true
+        }))
+        XCTAssertTrue(OutputEQEngine.waitForQuit(on: .global(), until: .now() + .seconds(5), stop: {}))
+    }
+
     func testLateAcknowledgementSucceedsAfterOneKickstart() {
         let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
         var time = start
