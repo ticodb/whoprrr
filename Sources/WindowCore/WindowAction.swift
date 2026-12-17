@@ -187,3 +187,16 @@ public enum SnapZones {
         return nil   // bottom edge alone does nothing: the Dock lives there
     }
 }
+
+extension WindowGeometry {
+    /// Keep an expanded tile against its outside edges, including the configured gap.
+    /// If even the display is too small, keep the top left and title bar in reach.
+    static func anchoredOrigin(size: CGSize, target: CGRect, visible: CGRect) -> CGPoint {
+        func offset(_ start: CGFloat, _ end: CGFloat, _ length: CGFloat, _ low: CGFloat, _ high: CGFloat) -> CGFloat {
+            let anchor = start - low > high - end ? end - length : start
+            return max(low, min(anchor, high - length))
+        }
+        return CGPoint(x: offset(target.minX, target.maxX, size.width, visible.minX, visible.maxX),
+                       y: offset(target.minY, target.maxY, size.height, visible.minY, visible.maxY))
+    }
+}

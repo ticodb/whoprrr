@@ -105,3 +105,28 @@ public enum ScreenMap {
 extension CGRect {
     var area: CGFloat { isNull || isEmpty ? 0 : width * height }
 }
+
+protocol ManagedWindow {
+    var frame: CGRect? { get }
+    var appName: String? { get }
+    var canResize: Bool { get }
+    var isFullScreen: Bool { get }
+    func matches(_ other: ManagedWindow) -> Bool
+    func setFrame(_ frame: CGRect) -> Bool
+    func move(to origin: CGPoint) -> Bool
+}
+
+extension AXWindow: ManagedWindow {
+    var appName: String? { NSRunningApplication(processIdentifier: pid)?.localizedName }
+
+    func matches(_ other: ManagedWindow) -> Bool {
+        guard let window = other as? AXWindow else { return false }
+        return isSame(as: window)
+    }
+
+    func move(to origin: CGPoint) -> Bool {
+        var point = origin
+        guard let value = AXValueCreate(.cgPoint, &point) else { return false }
+        return AXUIElementSetAttributeValue(element, kAXPositionAttribute as CFString, value) == .success
+    }
+}
