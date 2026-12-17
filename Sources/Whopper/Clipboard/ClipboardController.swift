@@ -11,8 +11,7 @@ final class ClipboardController: ObservableObject {
     private var hotkeyToken: UInt32?
     private var panel: PickerPanel?
     private var pasteTarget: NSRunningApplication?
-    private var outcomePanel: NSPanel?
-    private var outcomeTimer: Task<Void, Never>?
+    private let outcome = OutcomePanel()
 
     var pickerDestination: String {
         if settings.autoPaste, let name = pasteTarget?.localizedName { return "Paste into \(name)" }
@@ -80,7 +79,7 @@ final class ClipboardController: ObservableObject {
     func togglePicker() {
         guard let store else { return }
         if let p = panel, p.isVisible { p.close(); return }
-        dismissPasteOutcome()
+        outcome.dismiss()
         let front = NSWorkspace.shared.frontmostApplication
         pasteTarget = front.flatMap { $0.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : $0 }
         let p = PickerPanel(store: store, controller: self)
@@ -122,48 +121,7 @@ final class ClipboardController: ObservableObject {
 
     private func reportPasteOutcome(_ message: String) {
         lastNotice = message
-        dismissPasteOutcome()
-        let pointer = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else { return }
-        let label = NSTextField(wrappingLabelWithString: message)
-        label.textColor = .labelColor
-        label.font = .systemFont(ofSize: 13)
-        label.preferredMaxLayoutWidth = 300
-        let size = label.fittingSize
-        let width = min(max(size.width, 156), 300)
-        let height = size.height + 24
-        let frame = NSRect(x: screen.visibleFrame.maxX - width - 44, y: screen.visibleFrame.minY + 26,
-                           width: width + 24, height: height)
-        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.level = .floating
-        panel.hidesOnDeactivate = false
-        panel.ignoresMouseEvents = true
-        panel.isReleasedWhenClosed = false
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.hasShadow = true
-        let content = NSView(frame: NSRect(origin: .zero, size: frame.size))
-        content.wantsLayer = true
-        content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        content.layer?.cornerRadius = 10
-        label.frame = content.bounds.insetBy(dx: 12, dy: 12)
-        content.addSubview(label)
-        panel.contentView = content
-        panel.orderFrontRegardless()
-        outcomePanel = panel
-        NSAccessibility.post(element: content, notification: .announcementRequested,
-                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
-        outcomeTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(4)) } catch { return }
-            self?.dismissPasteOutcome()
-        }
-    }
-
-    private func dismissPasteOutcome() {
-        outcomeTimer?.cancel()
-        outcomeTimer = nil
-        outcomePanel?.orderOut(nil)
-        outcomePanel = nil
+        outcome.show(message)
     }
 
     func addSnippet(title: String, text: String) { _ = store?.addSnippet(title: title, text: text); refreshCount() }

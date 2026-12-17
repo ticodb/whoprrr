@@ -6,12 +6,15 @@ import WhopperKit
 final class WindowModel: ObservableObject {
     private let store = JSONStore<WindowSettings>(name: "windows")
     let manager = WindowManager()
+    let notice = WindowManagerNotice()
+    private let outcome = OutcomePanel()
     private var reloadingBackup = false
     @Published var settings: WindowSettings {
         didSet {
             guard settings != oldValue else { return }
             if !reloadingBackup { store.save(settings) }
             manager.apply(settings: settings)
+            notice.update(enabled: active && settings.shortcutsEnabled)
             updateConflicts()
         }
     }
@@ -23,6 +26,7 @@ final class WindowModel: ObservableObject {
     init() {
         settings = store.load(default: WindowSettings())
         manager.settings = settings
+        manager.onOutcome = { [weak self] result, name in self?.report(result, name: name) }
         manager.onRegistrations = { [weak self] r in self?.registrations = r }
         updateConflicts()
     }
@@ -36,7 +40,19 @@ final class WindowModel: ObservableObject {
     func setActive(_ on: Bool) {
         guard on != active else { return }
         active = on
-        if on { manager.apply(settings: settings); manager.start(); trackFrontApp() } else { manager.stop(); registrations = [:] }
+        notice.update(enabled: on && settings.shortcutsEnabled)
+        if on {
+            manager.apply(settings: settings)
+            manager.start()
+            trackFrontApp()
+        } else {
+            manager.stop()
+            registrations = [:]
+            outcome.dismiss()
+            if let appObserver { NSWorkspace.shared.notificationCenter.removeObserver(appObserver) }
+            appObserver = nil
+            lastExternalApp = nil
+        }
     }
 
     func updateTrust(_ status: PermissionStatus?) {
@@ -62,7 +78,32 @@ final class WindowModel: ObservableObject {
         settings.drawerActions = set
     }
     func run(_ a: WindowAction) {
-        if manager.perform(a) == .noAccess { updateTrust(.denied) }
+        manager.perform(a)
+    }
+
+    private func report(_ result: WindowManager.Outcome, name: String?) {
+        if result == .noAccess {
+            updateTrust(.denied)
+            // GrantGuide activates the app. Only do that on an explicit click, never on key repeat.
+            outcome.show("Whoprrr needs Accessibility to move windows.", action: ("Open Accessibility guide", {
+                SetupController.shared.guideGrant(.accessibility)
+            }))
+        } else if let message = Self.message(for: result, name: name) {
+            outcome.show(message)
+        } else if result == .done {
+            outcome.dismiss()
+        }
+    }
+
+    static func message(for result: WindowManager.Outcome, name: String?) -> String? {
+        let app = name ?? "This app"
+        switch result {
+        case .fullScreen: return "\(app) is in full screen. Leave full screen to move it."
+        case .notResizable: return "\(app) won’t let you resize this window."
+        case .failed: return "Whoprrr couldn’t move this window in \(name ?? "the current app"). Try again."
+        case .limited: return "\(app) can’t get that small, so it may cover the window next to it."
+        case .noWindow, .done, .noAccess, .pending: return nil
+        }
     }
 
     /// The app the user was in before our panel opened.
@@ -81,7 +122,8 @@ final class WindowModel: ObservableObject {
 
     /// Run from our menu-bar panel or window: acts on the last app you were in, not on Whoprrr itself.
     func runOnPreviousApp(_ a: WindowAction) {
-        guard let win = AXWindow.focused(of: lastExternalApp) else { return }
-        _ = manager.perform(a, on: win)
+        if manager.perform(a, in: lastExternalApp) == .noWindow {
+            outcome.show(a == .restore ? "There’s no window to restore." : "Choose a window first.")
+        }
     }
 }
