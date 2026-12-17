@@ -57,6 +57,11 @@ static pthread_mutex_t gMutex = PTHREAD_MUTEX_INITIALIZER;
 static UInt32 gRefCount = 0;
 static AudioServerPlugInHostRef gHost = NULL;
 static Float64 gSampleRate = 48000.0;
+
+static OSStatus RequestDeviceChange(UInt64 action) {
+    return gHost ? gHost->RequestDeviceConfigurationChange(gHost, kObjectID_Device, action, NULL) : noErr;
+}
+
 #ifdef WHOPRRR_SOUND
 // HAL lifecycle callbacks can wait for each other during start/stop. Keep that
 // lock independent of gain publication, client registration and diagnostics.
@@ -294,6 +299,9 @@ static OSStatus Q_RemoveDeviceClient(AudioServerPlugInDriverRef d, AudioObjectID
 static OSStatus Q_PerformConfigChange(AudioServerPlugInDriverRef d, AudioObjectID o, UInt64 action, void* info) {
     (void)d; (void)info;
     if (o != kObjectID_Device) return kAudioHardwareBadObjectError;
+#ifdef WHOPRRR_SOUND
+    if (IsSoundVolumeConfigChange(action)) return PerformSoundVolumeConfigChange(action);
+#endif
     pthread_mutex_lock(&gMutex);
 #ifdef WHOPRRR_SOUND
     UInt32 locked = atomic_load_explicit(&gSoundRateLock, memory_order_relaxed);
@@ -318,7 +326,13 @@ static OSStatus Q_PerformConfigChange(AudioServerPlugInDriverRef d, AudioObjectI
     pthread_mutex_unlock(&gMutex);
     return kAudioHardwareNoError;
 }
-static OSStatus Q_AbortConfigChange(AudioServerPlugInDriverRef d, AudioObjectID o, UInt64 a, void* i) { (void)d; (void)o; (void)a; (void)i; return kAudioHardwareNoError; }
+static OSStatus Q_AbortConfigChange(AudioServerPlugInDriverRef d, AudioObjectID o, UInt64 action, void* info) {
+    (void)d; (void)o; (void)action; (void)info;
+#ifdef WHOPRRR_SOUND
+    if (o == kObjectID_Device && IsSoundVolumeConfigChange(action)) AbortSoundVolumeConfigChange(action);
+#endif
+    return noErr;
+}
 
 // MARK: - Property helpers
 
@@ -370,7 +384,7 @@ static Boolean HasProp(AudioObjectID obj, const AudioObjectPropertyAddress* a) {
         return false;
 #ifdef WHOPRRR_SOUND
     case kObjectID_Volume:
-        if (ReadSoundVolume().volume < 0) return false;
+        if (ReadSoundVolumeControls().volume < 0) return false;
         if (HasCommon(a)) return true;
         switch (a->mSelector) {
             case kAudioControlPropertyScope: case kAudioControlPropertyElement:
@@ -380,7 +394,7 @@ static Boolean HasProp(AudioObjectID obj, const AudioObjectPropertyAddress* a) {
         }
         return false;
     case kObjectID_Mute:
-        return ReadSoundVolume().mute >= 0 && (HasCommon(a) || a->mSelector == kAudioControlPropertyScope ||
+        return ReadSoundVolumeControls().mute >= 0 && (HasCommon(a) || a->mSelector == kAudioControlPropertyScope ||
             a->mSelector == kAudioControlPropertyElement || a->mSelector == kAudioBooleanControlPropertyValue);
 #endif
 #ifndef WHOPRRR_SOUND
@@ -463,9 +477,17 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         PUT(CFPropertyListRef, CopySoundVolume(), 1);
     case kAudioControlPropertyScope: PUT(AudioObjectPropertyScope, kAudioObjectPropertyScopeOutput, 1);
     case kAudioControlPropertyElement: PUT(AudioObjectPropertyElement, kAudioObjectPropertyElementMain, 1);
-    case kAudioBooleanControlPropertyValue: PUT(UInt32, ReadSoundVolume().mute > 0, 1);
-    case kAudioLevelControlPropertyScalarValue: PUT(Float32, ReadSoundVolume().volume, 1);
-    case kAudioLevelControlPropertyDecibelValue: PUT(Float32, SoundScalarToDB(ReadSoundVolume().volume), 1);
+    case kAudioBooleanControlPropertyValue: {
+        SInt64 mute = ReadSoundVolumeControls().mute;
+        if (mute < 0) return kAudioHardwareUnknownPropertyError;
+        PUT(UInt32, mute > 0, 1);
+    }
+    case kAudioLevelControlPropertyScalarValue:
+    case kAudioLevelControlPropertyDecibelValue: {
+        Float32 volume = ReadSoundVolumeControls().volume;
+        if (volume < 0) return kAudioHardwareUnknownPropertyError;
+        PUT(Float32, a->mSelector == kAudioLevelControlPropertyScalarValue ? volume : SoundScalarToDB(volume), 1);
+    }
     case kAudioLevelControlPropertyDecibelRange: {
         AudioValueRange range = { kMinControlDB, 0 };
         PUT(AudioValueRange, range, 1);
@@ -547,9 +569,9 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
             if (a->mScope != kAudioObjectPropertyScopeInput) {
                 ids[count++] = kObjectID_Stream_Output;
 #ifdef WHOPRRR_SOUND
-                SoundVolumeState state = ReadSoundVolume();
-                if (state.volume >= 0) ids[count++] = kObjectID_Volume;
-                if (state.mute >= 0) ids[count++] = kObjectID_Mute;
+                SoundVolumeControls controls = ReadSoundVolumeControls();
+                if (controls.volume >= 0) ids[count++] = kObjectID_Volume;
+                if (controls.mute >= 0) ids[count++] = kObjectID_Mute;
 #endif
             }
             PUT_IDS(ids, count);
@@ -615,9 +637,9 @@ static OSStatus Property(AudioObjectID obj, const AudioObjectPropertyAddress* a,
         if (a->mScope != kAudioObjectPropertyScopeInput) {
             AudioObjectID ids[2];
             UInt32 count = 0;
-            SoundVolumeState state = ReadSoundVolume();
-            if (state.volume >= 0) ids[count++] = kObjectID_Volume;
-            if (state.mute >= 0) ids[count++] = kObjectID_Mute;
+            SoundVolumeControls controls = ReadSoundVolumeControls();
+            if (controls.volume >= 0) ids[count++] = kObjectID_Volume;
+            if (controls.mute >= 0) ids[count++] = kObjectID_Mute;
             PUT_IDS(ids, count);
         }
 #endif
@@ -779,8 +801,7 @@ static OSStatus Q_SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o,
     UInt32 locked = atomic_load_explicit(&gSoundRateLock, memory_order_relaxed);
     if (locked && want != locked) return kAudioDeviceUnsupportedFormatError;
 #endif
-    if (gHost) return gHost->RequestDeviceConfigurationChange(gHost, kObjectID_Device, (UInt64)want, NULL);
-    return kAudioHardwareNoError;
+    return RequestDeviceChange((UInt64)want);
 }
 
 // MARK: - IO
