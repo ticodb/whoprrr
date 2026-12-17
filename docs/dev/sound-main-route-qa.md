@@ -54,16 +54,16 @@ Remove the probe at the next driver install, before that install's Core Audio re
 sudo rm -r /Library/Audio/Plug-Ins/HAL/WhoprrrProbe.driver
 ```
 
-## Stage 2 shared ring, driver 6
+## Stage 2 shared ring, driver 7
 
-1. Start with driver 5 and an app build that supports the ring. Leave the QA override unset. Start Sound and verify normal playback, `readback=driverInput`, and this line in the Sound panel.
+1. Start with beta 27’s Sound driver v3. Verify beta 28 asks for an update in **Playback → Driver settings** and leaves standard playback available. After step 0, force the QA driver-input path as in step 1. Verify playback, `readback=driverInput` and this line in Playback.
 
    > macOS shows the microphone light while Sound uses its backup path. Whoprrr isn't recording.
 
-2. Install driver 6 using step 0. Keep Whoprrr Mic off, use the app’s normal identity, and play media. Check Control Center for microphone attribution to Whoprrr on Mac speakers, the Xiaomi speaker and a duplex USB output such as the RØDE PodMic USB. In the duplex case confirm audible output as well. Record whether any separate System Audio Recording attribution remains when an app is turned down and a mute hold is armed.
+2. Clear the override and restart QA with driver 7. Keep Whoprrr Mic off, use the app’s normal identity, and play media. Check Control Center for microphone attribution to Whoprrr on Mac speakers, the Xiaomi speaker and a duplex USB output such as the RØDE PodMic USB. In the duplex case confirm audible output as well. Record whether any separate System Audio Recording attribution remains when an app is turned down and a mute hold is armed.
 3. Confirm the panel line clears and logs show `readback=sharedRing`. Play the 100%, 8% and muted tones, including onset. Repeat on each physical output. Start and quit other media apps over five minutes, and start and end a call. Check for continuous playback, no renderer rebuild on client or call changes, and no new `sound route glitch` lines. Verify call audio bypasses effects while the main mix still uses them. Apply the driver-input renderer log in step 8 when explicitly testing the backup.
 4. Repeat output switches, the restart and the crash check below. The PM runs these scenarios with the administrator approvals described above. A move to an eligible physical output keeps the ring attachment, even if the device rate changes. A Core Audio restart should log a fresh attachment and a gain-table write.
-5. Compare driver 5 with driver 6 using the same output, rate, buffer size, media, effects and adjusted apps. Record CPU for the app, coreaudiod and the Core Audio driver service hosting WhopperSound. Compare measured click latency and advertised `latency_frames` and `safety_frames`. Capture `ring_delay_frames`, ring fill, epoch changes, underflow, overrun, writer gaps and resampler average and maximum nanoseconds. Take several steady-state samples on wired and Bluetooth outputs.
+5. Compare driver input with the shared ring on driver 7 using the same output, rate, buffer size, media, effects and adjusted apps. Record CPU for the app, coreaudiod and the Core Audio driver service hosting WhopperSound. Compare measured click latency and advertised `latency_frames` and `safety_frames`. Capture `ring_delay_frames`, ring fill, epoch changes, underflow, overrun, writer gaps and resampler average and maximum nanoseconds. Take several steady-state samples on wired and Bluetooth outputs.
 
 Use the app and driver log together. The driver emits export events from the Core Audio driver-service process.
 
@@ -73,20 +73,20 @@ log stream --style compact --info --predicate 'eventMessage BEGINSWITH "sound ro
 
 An attach should produce `sound route export attach`, `sound route export acknowledged`, `sound route ring attached` and a shared-ring renderer line. On replacement or stop, look for `sound route export revoked` and its reason. `sound route ring` samples a one-second window about every ten seconds during healthy playback. `sound route glitch` reports short reads, overruns, callback timing and effect failures as they occur. The `ring_fill_frames` sample is taken before rendering. With 512-frame driver and output buffers, the target is 1,280 frames plus eight frames of resampler delay. Judge the fill over several cycles.
 
-A distribution driver checks the console user and valid signing identity against the app/helper allowlist and the compiled Apple Team ID. Set `WHOPRRR_TEAM_ID` explicitly when using a certificate hash. A named Developer ID Application identity supplies it automatically. Local and ad hoc builds check the console user and listed identifier. A process of the same user can sign itself with that identifier, and the check receives a PID without an audit token. Driver 6 already allows the helper's `gg.tico.whopper.sound-guard` signing identifier and the QA variants. Repeat the production attach and indicator checks on the oldest supported macOS available.
+A distribution driver checks the console user and valid signing identity against the app/helper allowlist and the compiled Apple Team ID. Set `WHOPRRR_TEAM_ID` explicitly when using a certificate hash. A named Developer ID Application identity supplies it automatically. Local and ad hoc builds check the console user and listed identifier. A process of the same user can sign itself with that identifier, and the check receives a PID without an audit token. Driver 7 already allows the helper's `gg.tico.whopper.sound-guard` signing identifier and the QA variants. Repeat the production attach and indicator checks on the oldest supported macOS available.
 
-## 0. Prepare and install Sound v6
+## 0. Prepare and install Sound v7
 
-1. Select a physical stereo output in macOS Sound settings. Note the current input and alert output. Quit beta 27 and any QA copies. Keep the physical listening volume low. The owner runs this block with administrator access. It saves the installed Sound v5 and installs the QA app's embedded Sound v6. Leave Whoprrr Mic v2 in place.
+1. Select a physical stereo output in macOS Sound settings. Note the current input and alert output. Quit beta 27 and any QA copies. Keep the physical listening volume low. The owner runs this block with administrator access. It saves the installed Sound v3 and installs the QA app's embedded Sound v7. Leave Whoprrr Mic v3 in place.
 
    ```sh
    (
      set -e
      installed="/Library/Audio/Plug-Ins/HAL/WhopperSound.driver"
-     backup="$HOME/.t3/scratch/whoprrr-sound-v5-live-backup/WhopperSound.driver"
+     backup="$HOME/.t3/scratch/whoprrr-sound-v3-live-backup/WhopperSound.driver"
      source_driver="$HOME/Applications/Whoprrr Sound QA.app/Contents/Resources/WhopperSound.driver"
-     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Contents/Info.plist")" = 5
-     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$source_driver/Contents/Info.plist")" = 6
+     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Contents/Info.plist")" = 3
+     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$source_driver/Contents/Info.plist")" = 7
      test ! -e "$backup"
      mkdir -p "$(dirname "$backup")"
      sudo ditto "$installed" "$backup"
@@ -119,10 +119,10 @@ Stop and record the time, device, capture and relevant log lines before recoveri
 | --- | --- |
 | A peak above the saved level, or an audible muted app | Turn the Sound setting off. If it repeats, quit QA. |
 | The default changes more than twice within 10 seconds without input, or Sound remains the default and silent for more than 5 seconds | Select a physical output in Control Center, then turn the Sound setting off. |
-| Control Center's output list or Sound settings hangs for more than 5 seconds | With the owner's approval, run `sudo killall -9 coreaudiod`. End Bluetooth testing. If it repeats, restore v5. |
+| Control Center's output list or Sound settings hangs for more than 5 seconds | With the owner's approval, run `sudo killall -9 coreaudiod`. End Bluetooth testing. If it repeats, restore v3. |
 | The microphone selection changes or Whoprrr Mic stops metering RØDE | End the call and stop the calls step. |
 | QA or coreaudiod stays above 20% CPU for more than 30 seconds | Stop and report the CPU readings with the route and process count. |
-| Any unplanned coreaudiod crash or restart | End the session and restore v5. |
+| Any unplanned coreaudiod crash or restart | End the session and restore v3. |
 
 ## 1. Verify driver input, then compare the QA tap
 
@@ -214,16 +214,16 @@ Expected logs include `call bypass started`, `sound route call lane active=true`
 
 ## 9. Restore beta 27
 
-1. If QA still runs, turn off **Use Whoprrr Sound by default**. Select the original physical output and confirm playback. Quit QA and beta 27. Disable `gg.tico.whopper.qa.sound.sound-guard` in **System Settings → General → Login Items & Extensions**. Clear the override with `defaults delete gg.tico.whopper.qa.sound WhoprrrSoundReadback`.
-2. The owner runs the following block to restore Sound v5. Leave Whoprrr Mic v2 in place.
+1. If QA still runs, turn off **Use Whoprrr Sound by default**. Select the original physical output and confirm playback. Quit QA and beta 27. Disable `gg.tico.whopper.qa.sound.sound-recovery-v5` in **System Settings → General → Login Items & Extensions**. Clear the override with `defaults delete gg.tico.whopper.qa.sound WhoprrrSoundReadback`.
+2. The owner runs the following block to restore Sound v3. Leave Whoprrr Mic v3 in place.
 
    ```sh
    (
      set -e
      installed="/Library/Audio/Plug-Ins/HAL/WhopperSound.driver"
-     backup="$HOME/.t3/scratch/whoprrr-sound-v5-live-backup/WhopperSound.driver"
-     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$backup/Contents/Info.plist")" = 5
-     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Contents/Info.plist")" = 6
+     backup="$HOME/.t3/scratch/whoprrr-sound-v3-live-backup/WhopperSound.driver"
+     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$backup/Contents/Info.plist")" = 3
+     test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Contents/Info.plist")" = 7
      sudo rm -r "$installed"
      sudo ditto "$backup" "$installed"
      sudo chown -R root:wheel "$installed"

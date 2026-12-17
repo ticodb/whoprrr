@@ -26,6 +26,9 @@ All in `~/Library/Application Support/Whopper/` (the folder keeps the project's 
 
 | File | Contents |
 |---|---|
+| `audio-power.json` | Keep this Mac awake, saved only on this Mac |
+| `hid-recovery.json` | Key replacements before and during a remap, so Whoprrr can undo its changes after a crash |
+| `~/Library/Application Support/Whoprrr Sound Recovery/` | Playback recovery state, including the output, volume limits, app path and session identifiers |
 | `input.json` | Your key and mouse rules and key replacements |
 | `audio.json` | Equalizer, app volumes and mutes, effects, plugin chains and their saved plugin settings, mic and routing settings, device names last seen |
 | `windows.json`, `clipboard.json` | Settings for those modules |
@@ -52,7 +55,8 @@ Whoprrr asks only for what your enabled features need and explains each one on t
 
 ## System changes it can make
 
-- Installs `Whoprrr Mic` into `/Library/Audio/Plug-Ins/HAL/` only when you press Install (administrator password; audio restarts briefly). Remove it from the same page or with `scripts/uninstall.sh`.
+- Installs the optional Whoprrr Mic and Whoprrr Sound drivers in `/Library/Audio/Plug-Ins/HAL/` with administrator approval. Audio restarts briefly. Remove each driver from its settings page.
+- Starting Whoprrr Sound sets up a background item in `~/Library/LaunchAgents/` and a per-user copy of the recovery program in `/Users/Shared/`. It can play audio and reopen Whoprrr after a crash. See [uninstall instructions](docs/uninstall.md).
 - Sets key replacements with `hidutil` while running (Caps Lock etc.) and removes them on quit.
 - Temporarily takes over Logitech buttons that have a rule, and releases them on quit.
 - Creates private audio devices while the equalizer or microphone engine runs.
