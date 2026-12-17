@@ -2054,7 +2054,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         self.sound = nil
         if !protectingHandBack { soundPhysical.releaseTransitionHold() }
         if chain == nil { rack.clear() }
-        onSoundState?(.off)
+        if pausedOutputUID == nil { onSoundState?(.off) }
     }
 
     private func failSound(_ error: Error) {

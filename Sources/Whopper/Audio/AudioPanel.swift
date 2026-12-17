@@ -120,7 +120,7 @@ struct AudioPanel: View {
         case .starting, .running, .reconnecting:
             Button("Return to standard playback") { m.stopSound() }.buttonStyle(.brandQuiet)
         case .paused:
-            Button("Continue at Mac volume") { m.eqEngine.continueAtMacVolume() }.buttonStyle(.brandQuiet)
+            Button(PlaybackPause.action) { m.eqEngine.continueAtMacVolume() }.buttonStyle(.brandQuiet)
         case .waitingToReturn:
             EmptyView()
         case .off, .failed:
@@ -277,7 +277,7 @@ struct PlaybackReadout: View {
             Label(audio.playbackRoute, systemImage: "speaker.wave.2").font(Brand.headline)
             Text("Physical output: \(audio.playbackOutputName)").font(Brand.callout)
             if case .paused = audio.soundState {
-                Text("Whoprrr couldn’t keep your saved app levels. Pause your apps before continuing. Muted apps may play at Mac volume.")
+                Text(PlaybackPause.warning)
                     .font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text).fixedSize(horizontal: false, vertical: true)
             }
             if case .failed(let reason) = audio.soundState {

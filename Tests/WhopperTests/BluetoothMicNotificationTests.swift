@@ -13,6 +13,36 @@ final class BluetoothMicNotificationTests: XCTestCase {
         return BluetoothMicNotification.request(for: use, microphoneChoice: "Choose RØDE PodMic as the microphone")
     }
 
+    func testPlaybackPauseNotifiesOncePerPauseAndOpensPlayback() async throws {
+        let warning = try XCTUnwrap(PlaybackPause.request(from: .off, to: .paused))
+        XCTAssertEqual(warning.content.title, "Playback paused")
+        XCTAssertEqual(warning.content.body, PlaybackPause.warning)
+        XCTAssertEqual(PlaybackPause.action, "Continue at Mac volume")
+        XCTAssertNil(PlaybackPause.request(from: .paused, to: .paused))
+        XCTAssertNil(PlaybackPause.request(from: .paused, to: .off))
+        XCTAssertNotNil(PlaybackPause.request(from: .off, to: .paused))
+        let center = FakeNotificationCenter(status: .authorized)
+        await BluetoothMicNotification.post(warning, center: center, isEnabled: { true })
+        XCTAssertEqual(center.posted, [warning.identifier])
+        var opens = 0
+        for action in [UNNotificationDismissActionIdentifier, UNNotificationDefaultActionIdentifier] {
+            BluetoothMicNotification.handleResponse(action: action, userInfo: warning.content.userInfo,
+                                                    openPlayback: { opens += 1 })
+        }
+        XCTAssertEqual(opens, 1)
+    }
+
+    func testPlaybackPauseNeverAsksForPermissionOrPostsAfterResuming() async throws {
+        let warning = try XCTUnwrap(PlaybackPause.request(from: .starting, to: .paused))
+        for status in [UNAuthorizationStatus.notDetermined, .denied, .authorized] {
+            let center = FakeNotificationCenter(status: status)
+            await BluetoothMicNotification.post(warning, center: center, isEnabled: { status != .authorized })
+            XCTAssertTrue(center.authorizationRequests.isEmpty)
+            XCTAssertTrue(center.posted.isEmpty)
+            XCTAssertEqual(center.statusReads, [status])
+        }
+    }
+
     func testDefaultClickRoundTripsAppIdentityAndActivatesIt() async {
         let content = request(bundleID: appID).content
         XCTAssertEqual(content.title, "WhatsApp is using the speaker’s microphone")

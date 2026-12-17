@@ -101,7 +101,11 @@ final class AudioModel: ObservableObject {
                     self.lastSoundTransition = "You returned to standard playback."
                 }
                 if case .paused = state { self.soundRequested = false }
+                let warning = PlaybackPause.request(from: self.soundState, to: state)
                 self.soundState = state
+                if let warning, let center = BluetoothMicNotification.center {
+                    await BluetoothMicNotification.post(warning, center: center, isEnabled: { self.soundState == .paused })
+                }
                 if case .waitingToReturn(_, _, let failure?) = state { self.lastSoundTransition = failure }
                 if case .failed(let reason) = state {
                     self.lastSoundTransition = reason

@@ -10,7 +10,8 @@ You can adjust your Mac’s volume alongside individual apps and choose Whoprrr 
 
 - Pause playback, then open Audio → Playback → Driver settings and choose Update driver. Sound needs driver v7, and audio stops briefly during the update.
 - With Equalizer on, turn on Use Whoprrr Sound by default to start Sound each time you open Whoprrr. Leave it off and choose Try Whoprrr Sound for one session.
-- If Sound stops, Whoprrr may lower your Mac volume until it can restore your app levels. If playback pauses, stop audio in your apps before choosing Continue at Mac volume. Muted apps may play again.
+- If Sound stops, Whoprrr may turn down your Mac until it can restore your app levels. If playback pauses, stop audio in your apps. Choose Continue at Mac volume in the menu bar or in Audio → Playback. Muted apps may play again.
+- When you quit Whoprrr, it stays closed and playback returns to your Mac volume. Pause muted or quiet apps before quitting or updating.
 
 ### Playback
 
