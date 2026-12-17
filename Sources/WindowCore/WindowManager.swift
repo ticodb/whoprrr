@@ -167,9 +167,9 @@ public final class WindowManager {
     private func finish(_ win: ManagedWindow, action: WindowAction, actual: CGRect, target: CGRect, visible: CGRect) -> Outcome {
         // Allow about a column and a row for apps that resize on a character grid.
         let tolerance = CGSize(width: 12, height: 22)
-        let limited = actual.width > target.width + tolerance.width || actual.height > target.height + tolerance.height
+        let oversized = actual.width > target.width + tolerance.width || actual.height > target.height + tolerance.height
         var landed = actual
-        if limited {
+        if oversized {
             let origin = WindowGeometry.anchoredOrigin(size: actual.size, target: target, visible: visible)
             if origin != actual.origin {
                 guard !win.isFullScreen, win.move(to: origin) else { return report(trusted() ? .failed : .noAccess, win) }
@@ -183,6 +183,8 @@ public final class WindowManager {
         } else if action.isSnap, let index = history.lastIndex(where: { $0.window.matches(win) }) {
             history[index].snapped = landed
         }
+        let limited = oversized || target.width - actual.width > tolerance.width
+            || target.height - actual.height > tolerance.height
         return report(limited ? .limited : .done, win)
     }
 

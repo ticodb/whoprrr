@@ -50,6 +50,27 @@ final class WindowOperationTests: XCTestCase {
         XCTAssertEqual(reports, [.noAccess, .fullScreen, .notResizable, .failed])
     }
 
+    func testIgnoredResizeAtTargetOriginIsLimitedWithoutRepositioning() async {
+        let original = window.rect
+        window.delayed = true
+        manager.perform(.rightHalf)
+        window.rect = CGRect(x: 600, y: 30, width: 450, height: 500)
+        try? await Task.sleep(for: .milliseconds(550))
+        XCTAssertEqual(reports, [.limited])
+        XCTAssertEqual(window.rect.origin, CGPoint(x: 600, y: 30))
+        window.delayed = false
+        manager.perform(.restore)
+        XCTAssertEqual(window.rect, original)
+    }
+
+    func testSmallerTerminalGridWithinToleranceIsAccepted() async {
+        window.delayed = true
+        manager.perform(.leftHalf)
+        window.rect = CGRect(x: 0, y: 30, width: 588, height: 878)
+        try? await Task.sleep(for: .milliseconds(550))
+        XCTAssertEqual(reports, [.done])
+    }
+
     func testMinimumSizeHonorsOuterEdges() async {
         window.minimum = CGSize(width: 750, height: 600)
         manager.perform(.bottomRight)
