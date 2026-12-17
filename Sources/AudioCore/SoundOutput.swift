@@ -285,7 +285,7 @@ struct SoundDriverIOCounters: Equatable {
 /// Owns one explicitly started Sound session. All lifecycle calls run on the EQ control queue.
 final class SoundSession {
     enum Problem: LocalizedError {
-        case missingDriver, missingOutput, defaultOutputUnavailable, handsFreeOutput, gainTable(OSStatus), volumeControl, watchdog, loginGuard,
+        case missingDriver, missingOutput, defaultOutputUnavailable, handsFreeOutput, gainTable(OSStatus), volumeControl, watchdog, recoveryTimeout, loginGuard,
              changedOutput, switchFailed, stoppedRendering, rateChange, callLane, protection(Error), processesUnavailable
 
         var errorDescription: String? {
@@ -296,6 +296,7 @@ final class SoundSession {
             case .defaultOutputUnavailable: "macOS hasn’t made the playback output available yet."
             case .gainTable(let status): "Could not set the app levels in Whoprrr Sound (OSStatus \(status))."
             case .volumeControl: "Could not connect Whoprrr Sound to this output’s macOS volume controls."
+            case .recoveryTimeout: "Whoprrr Sound took too long to start. Try again when your Mac is less busy."
             case .watchdog: "Playback recovery is unavailable. Whoprrr Sound can’t run safely."
             case .loginGuard: "Allow Whoprrr under System Settings → General → Login Items & Extensions, then retry Whoprrr Sound."
             case .changedOutput: "Your output changed in macOS. Whoprrr Sound stopped."
@@ -352,7 +353,8 @@ final class SoundSession {
 
     init(settings: OutputEQSettings, mix: MixSettings, apps: [MixApp] = [], rack: PluginRack,
          watchdog: URL?, preferredReadback: SoundReadback? = nil, target: AudioDeviceInfo? = nil,
-         callPIDs: [pid_t] = [], processes: MixProcessSnapshot? = nil, primed: Bool = false) throws {
+         callPIDs: [pid_t] = [], processes: MixProcessSnapshot? = nil, primed: Bool = false,
+         stillRequested: () -> Bool = { true }) throws {
         guard let current = SoundOutput.current() else { throw Problem.defaultOutputUnavailable }
         let adopting = current.uid == SoundOutput.uid && preferredReadback != nil && !SoundOutput.otherCopyIsRunning
         let previous = try Self.previousOutput(current: current, target: target, canAdoptSound: adopting)
@@ -418,6 +420,8 @@ final class SoundSession {
             // Callback timestamps keep the lease alive while the primed renderer stays silent.
             try recovery.start()
             try checkHeartbeat()
+            guard stillRequested() else { throw Problem.changedOutput }
+            guard rendererHealthy else { throw Problem.stoppedRendering }
             try takeDefault(expected: current.uid, restoredUID: adopting ? previous.uid : nil)
             if SoundRecovery.restoreVolume(on: output) { volumeBridge.synchronize(output: output) }
             if !primed { activateRenderer() }

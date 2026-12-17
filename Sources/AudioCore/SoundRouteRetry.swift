@@ -9,6 +9,8 @@ struct SoundRouteRetry {
     }
 
     private static let delaysMS = [500, 1_000, 2_000]
+    // Give a delayed launch time to finish before starting a fresh session.
+    private static let recoveryDelaysMS = [2_000, 5_000, 10_000]
     private var deadline: DispatchTime?
     private var retryNumber = 0
     private var blocked = false
@@ -34,11 +36,14 @@ struct SoundRouteRetry {
             blocked = true
             return .blocked
         }
-        guard retryNumber < Self.delaysMS.count else {
+        let delays: [Int]
+        if case .recoveryTimeout = error as? SoundSession.Problem { delays = Self.recoveryDelaysMS }
+        else { delays = Self.delaysMS }
+        guard retryNumber < delays.count else {
             blocked = true
             return .exhausted
         }
-        let delay = Self.delaysMS[retryNumber]
+        let delay = delays[retryNumber]
         retryNumber += 1
         deadline = now + .milliseconds(delay)
         return .scheduled(attempt: retryNumber, delayMS: delay)
@@ -49,7 +54,7 @@ struct SoundRouteRetry {
             switch problem {
             case .protection(let cause): return isTransient(cause, serviceRestarted: serviceRestarted)
             case .gainTable(let status): return isDeviceUnavailable(status)
-            case .missingOutput, .defaultOutputUnavailable, .processesUnavailable: return true
+            case .missingOutput, .defaultOutputUnavailable, .processesUnavailable, .recoveryTimeout: return true
             case .missingDriver, .volumeControl, .switchFailed, .stoppedRendering, .rateChange, .callLane:
                 return serviceRestarted
             case .handsFreeOutput, .watchdog, .loginGuard, .changedOutput: return false

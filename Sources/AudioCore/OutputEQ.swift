@@ -435,6 +435,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
     private var soundAttempt: SoundAttempt?
     private var soundRetry = SoundRouteRetry()
+    private var recoveryDefaultUID: String?
     private var soundRetryWork: DispatchWorkItem?
     private var blockedSoundOutputUID: String?
     private var measuresProcessedPeak = false
@@ -520,7 +521,8 @@ public final class OutputEQEngine: @unchecked Sendable {
     public func apply(_ s: OutputEQSettings, mix: MixSettings = MixSettings(), soundWatchdog: URL? = nil,
                       measuresProcessedPeak: Bool = false, soundMainReadback: SoundReadback? = nil) {
         lock.lock()
-        let modeChanged = self.soundMainReadback != soundMainReadback
+        let modeChanged = self.soundMainReadback != soundMainReadback || self.soundWatchdog != soundWatchdog
+            || settings.targetUID != s.targetUID || settings.permissionVerified != s.permissionVerified
         let soundRequested = soundMainReadback != nil || soundWatchdog != nil
         settings = s
         self.mix = mix
@@ -1043,6 +1045,15 @@ public final class OutputEQEngine: @unchecked Sendable {
                 _ = updateTransitionHold(mix: mix, arm: true)
             }
         }
+        if let recoveryDefaultUID, let current = SoundOutput.currentUID(), current != recoveryDefaultUID {
+            resetSoundRetry()
+            if requestedSound() != nil {
+                failSound(SoundSession.Problem.changedOutput)
+            } else {
+                blockedSoundOutputUID = current
+                onSoundState?(.failed(SoundSession.Problem.changedOutput.localizedDescription))
+            }
+        }
         let readback = requestedMainSound()
         if soundHandBack == nil {
             if standardHandBackBlocked, let sound, s.permissionVerified,
@@ -1069,7 +1080,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                     giveSoundBack(to: sound.handBackOutput, reason: "audio permission unavailable", needsPriming: false)
                     resetMainSound()
                 }
-            } else {
+            } else if requestedSound() == nil {
                 resetMainSound()
             }
         }
@@ -1165,13 +1176,17 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
 
         handsFreeDevice = nil
-        if let watchdog = requestedSound(), soundHandBack == nil {
+        if let watchdog = requestedSound(), soundHandBack == nil, soundRetry.attempt(at: .now()) != nil {
             onCallBypass?([])
             do {
                 try runSound(s, mix: mix, watchdog: watchdog)
                 releaseMuteCoverage()
                 return
-            } catch { failSound(error) }
+            } catch {
+                if case .recoveryTimeout = error as? SoundSession.Problem {
+                    _ = recordSoundFailure(error, target: dev)
+                } else { failSound(error) }
+            }
         }
         if s.permissionVerified {
             let unresolved = unresolvedAdjusted(adjusted, mix: mix)
@@ -1367,6 +1382,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     private func resetSoundRetry(serviceRestarted: Bool = false) {
+        recoveryDefaultUID = nil
         soundAttempt = nil
         soundRetryWork?.cancel()
         soundRetryWork = nil
@@ -1378,7 +1394,12 @@ public final class OutputEQEngine: @unchecked Sendable {
         let retry = soundRetry.recordFailure(error, at: .now())
         let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         let keepInheritedDefault = sound == nil && soundRetry.isPending && SoundOutput.currentUID() == SoundOutput.uid
-        if keepInheritedDefault {
+        if case .recoveryTimeout = error as? SoundSession.Problem, soundRetry.isPending {
+            // Keep a one-session request alive. Publishing .failed clears it in AudioModel.
+            observeSoundDefault(false)
+        } else if requestedSound() != nil, sound == nil {
+            failSound(error)
+        } else if keepInheritedDefault {
             MixerTrace.logger.notice("sound route inherited default waiting reason=\(message, privacy: .public)")
         } else {
             if sound == nil {
@@ -1568,7 +1589,9 @@ public final class OutputEQEngine: @unchecked Sendable {
                 observeSoundDefault(true)
                 let session = try SoundSession(settings: settings, mix: mix, apps: liveApps, rack: rack,
                                                watchdog: nil, preferredReadback: readback, target: target,
-                                               callPIDs: pids, processes: processes, primed: primed)
+                                               callPIDs: pids, processes: processes, primed: primed) {
+                    self.startStillRequested(settings, mix: mix, readback: readback, watchdog: nil)
+                }
                 teardown(reason: "switch to Whoprrr Sound", keepRack: true, trace: currentTrace)
                 attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
                 gapStart = nil; currentTrace = nil
@@ -1593,6 +1616,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             onCallBypass?(callBypass.names)
             return true
         } catch {
+            if case .recoveryTimeout = error as? SoundSession.Problem { recoveryDefaultUID = current }
             return recordSoundFailure(error, target: target)
         }
     }
@@ -1799,6 +1823,14 @@ public final class OutputEQEngine: @unchecked Sendable {
         MixerTrace.logger.notice("sound route fallback output=\(target.name, privacy: .public) reason=\(reason, privacy: .public)")
     }
 
+    private func startStillRequested(_ original: OutputEQSettings, mix: MixSettings,
+                                     readback: SoundReadback?, watchdog: URL?) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return settings.enabled && settings.targetUID == original.targetUID
+            && settings.permissionVerified == original.permissionVerified && self.mix == mix
+            && soundMainReadback == readback && soundWatchdog == watchdog
+    }
+
     private func runSound(_ settings: OutputEQSettings, mix: MixSettings, watchdog: URL) throws {
         if let sound {
             guard sound.settings.targetUID == settings.targetUID else { throw SoundSession.Problem.changedOutput }
@@ -1808,13 +1840,28 @@ public final class OutputEQEngine: @unchecked Sendable {
             return
         }
         onSoundState?(.starting)
-        teardown(reason: "switch to Whoprrr Sound", trace: currentTrace)
-        attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
-        gapStart = nil; currentTrace = nil
+        let primed = chain != nil
+        let current = SoundOutput.currentUID()
+        if recoveryDefaultUID != nil, !mix.apps.isEmpty, processChanges.observed == nil {
+            throw SoundSession.Problem.processesUnavailable
+        }
         _ = updateTransitionHold(mix: mix, arm: false)
         observeSoundDefault(true)
-        let session = try SoundSession(settings: settings, mix: mix, apps: liveApps, rack: rack, watchdog: watchdog,
-                                       processes: processChanges.observed)
+        let session: SoundSession
+        do {
+            session = try SoundSession(settings: settings, mix: mix, apps: liveApps, rack: rack, watchdog: watchdog,
+                                       processes: processChanges.observed, primed: primed) {
+                self.startStillRequested(settings, mix: mix, readback: nil, watchdog: watchdog)
+            }
+        } catch {
+            if case .recoveryTimeout = error as? SoundSession.Problem { recoveryDefaultUID = current }
+            throw error
+        }
+        resetSoundRetry()
+        teardown(reason: "switch to Whoprrr Sound", keepRack: true, trace: currentTrace)
+        attemptedRoute = nil; fallback = nil; attemptedFallback = nil; restartRequested = false
+        gapStart = nil; currentTrace = nil
+        if primed { session.activateRenderer() }
         attachSound(session)
     }
 
@@ -1925,13 +1972,14 @@ public final class OutputEQEngine: @unchecked Sendable {
     private func failSound(_ error: Error) {
         let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         MixerTrace.logger.error("Sound stopped: \(message, privacy: .public)")
+        resetSoundRetry()
         lock.lock(); soundWatchdog = nil; lock.unlock()
         if let sound {
             giveSoundBack(to: sound.handBackOutput, reason: "renderer unavailable", failure: message)
         } else {
             observeSoundDefault(false)
             recoverUnownedSound(preferredUID: configuration().settings.targetUID)
-            rack.clear()
+            if chain == nil { rack.clear() }
             onSoundState?(.failed(message))
         }
     }

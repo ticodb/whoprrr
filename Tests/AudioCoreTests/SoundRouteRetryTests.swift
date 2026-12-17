@@ -81,6 +81,33 @@ final class SoundRouteRetryTests: XCTestCase {
         XCTAssertNil(retry.attempt(at: now + .seconds(10)))
     }
 
+    func testOnlySuccessfulLaunchWithoutAnInvalidIdentityCanRetry() {
+        for (status, matching, verified, retry) in [(Int32(0), false, false, true), (0, true, true, true),
+                                                    (0, true, false, false), (1, false, false, false),
+                                                    (-1, false, false, false)] {
+            let problem = SoundRecovery.startFailure(status: status, matchingReply: matching, verified: verified)
+            XCTAssertEqual(SoundRouteRetry.isTransient(problem), retry)
+        }
+    }
+
+    func testLateRecoveryBacksOffAndManualRetryGetsAFreshBudget() {
+        var retry = SoundRouteRetry()
+        var now = start
+        for (index, delay) in [2_000, 5_000, 10_000].enumerated() {
+            XCTAssertEqual(retry.recordFailure(SoundSession.Problem.recoveryTimeout, at: now),
+                           .scheduled(attempt: index + 1, delayMS: delay))
+            XCTAssertNil(retry.attempt(at: now + .milliseconds(delay - 1)))
+            now = now + .milliseconds(delay)
+            XCTAssertEqual(retry.attempt(at: now), index + 1)
+        }
+        XCTAssertEqual(retry.recordFailure(SoundSession.Problem.recoveryTimeout, at: now), .exhausted)
+        XCTAssertNil(retry.attempt(at: now + .seconds(30)))
+        retry = SoundRouteRetry()
+        XCTAssertEqual(retry.attempt(at: now), 0)
+        _ = retry.recordFailure(SoundSession.Problem.recoveryTimeout, at: now)
+        XCTAssertEqual(retry.recordFailure(SoundSession.Problem.watchdog, at: now), .blocked)
+    }
+
     func testLoginGuardStopsAStartedRetrySequence() {
         var retry = SoundRouteRetry(serviceRestarted: true)
         let error = SoundSession.Problem.loginGuard

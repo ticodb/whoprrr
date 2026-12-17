@@ -28,7 +28,7 @@ final class SoundRecovery {
         let controls: SoundHardwareVolume.Snapshot
     }
 
-    static let protocolVersion = 5
+    static let protocolVersion = 6
 
     // Only the app publishes. The per-user name lives while either process holds
     // a token. A new session cannot inherit a previous renderer's timestamp.
@@ -208,8 +208,8 @@ final class SoundRecovery {
                                                     attributes: [.posixPermissions: 0o700])
             try job.install(from: bundledHelper)
             try checkApproval()
-            for version in ["v1", "v2", "v3", "v4"] {
-                let oldHelper = ["v3", "v4"].contains(version)
+            for version in ["v1", "v2", "v3", "v4", "v5"] {
+                let oldHelper = ["v3", "v4", "v5"].contains(version)
                     ? Self.installedHelper(bundleID: job.bundleID, version: version)
                     : location.appendingPathExtension(version).appendingPathComponent("WhoprrrSoundGuard")
                 try job.retire(version: version, domain: Self.domain, helper: oldHelper) {
@@ -246,7 +246,14 @@ final class SoundRecovery {
         ) { return }
         try checkApproval()
         MixerTrace.logger.error("sound route recovery did not acknowledge the lease, launchctl status=\(result)")
-        throw SoundSession.Problem.watchdog
+        let reply = Self.read(Agent.self, from: location.appendingPathExtension("ready"))
+        // A matching reply from an unverified executable is a validation failure.
+        throw Self.startFailure(status: result, matchingReply: reply?.session == session, verified: isRunning)
+    }
+
+    static func startFailure(status: Int32, matchingReply: Bool, verified: Bool) -> SoundSession.Problem {
+        // A valid reply just past the deadline still needs a fresh attempt.
+        status == 0 && (!matchingReply || verified) ? .recoveryTimeout : .watchdog
     }
 
     static func waitForAcknowledgement(now: () -> DispatchTime, sleepUntil: (DispatchTime) -> Void,
@@ -570,8 +577,8 @@ final class SoundRecovery {
         func tick() -> Bool {
             guard let lease = read(Lease.self, from: leaseURL), lease.pid > 1 else { return false }
             // On downgrade, leave the old app's ready file and recovery to its own guard.
-            if lease.version == nil,
-               let old = runningAgent(at: location, helper: installedHelper(bundleID: bundleID, version: "v4")),
+            if lease.version == nil || lease.version == 5,
+               let old = runningAgent(at: location, helper: installedHelper(bundleID: bundleID, version: lease.version == 5 ? "v5" : "v4")),
                old.pid != getpid(), old.session == lease.session { return false }
             sleepPolicy?.update(keepMacAwake: Self.readKeepMacAwake(from: powerSettings))
             if isLive(lease) {
