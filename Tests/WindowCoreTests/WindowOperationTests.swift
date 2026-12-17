@@ -3,7 +3,14 @@ import XCTest
 
 private final class FakeWindow: ManagedWindow {
     var rect = CGRect(x: 80, y: 90, width: 840, height: 540)
-    var frame: CGRect? { rect }
+    var afterNextRead: (() -> Void)?
+    var frame: CGRect? {
+        let read = rect
+        let callback = afterNextRead
+        afterNextRead = nil
+        callback?()
+        return read
+    }
     var appName: String? { "Test app" }
     var isFullScreen = false, canResize = true, fails = false
     var minimum = CGSize.zero
@@ -26,12 +33,25 @@ final class WindowOperationTests: XCTestCase {
     private let visible = CGRect(x: 0, y: 30, width: 1200, height: 900)
     private let window = FakeWindow()
     private var reports: [WindowManager.Outcome] = []
+    private var nextReport: XCTestExpectation?
+    private func waitForReport(count: Int = 1) async {
+        guard reports.count < count else { return }
+        let report = expectation(description: "Window outcome #\(count)")
+        report.expectedFulfillmentCount = count - reports.count
+        nextReport = report
+        await fulfillment(of: [report], timeout: 5)
+        nextReport = nil
+    }
+
     private lazy var manager: WindowManager = {
         let manager = WindowManager()
         manager.trusted = { true }
         manager.focused = { [window] in window }
         manager.displays = { [visible] in [ScreenRect(frame: visible, visible: visible)] }
-        manager.onOutcome = { [weak self] outcome, _ in self?.reports.append(outcome) }
+        manager.onOutcome = { [weak self] outcome, _ in
+            self?.reports.append(outcome)
+            self?.nextReport?.fulfill()
+        }
         return manager
     }()
 
@@ -55,7 +75,7 @@ final class WindowOperationTests: XCTestCase {
         window.delayed = true
         manager.perform(.rightHalf)
         window.rect = CGRect(x: 600, y: 30, width: 450, height: 500)
-        try? await Task.sleep(for: .milliseconds(550))
+        await waitForReport()
         XCTAssertEqual(reports, [.limited])
         XCTAssertEqual(window.rect.origin, CGPoint(x: 600, y: 30))
         window.delayed = false
@@ -67,14 +87,14 @@ final class WindowOperationTests: XCTestCase {
         window.delayed = true
         manager.perform(.leftHalf)
         window.rect = CGRect(x: 0, y: 30, width: 588, height: 878)
-        try? await Task.sleep(for: .milliseconds(550))
+        await waitForReport()
         XCTAssertEqual(reports, [.done])
     }
 
     func testMinimumSizeHonorsOuterEdges() async {
         window.minimum = CGSize(width: 750, height: 600)
         manager.perform(.bottomRight)
-        try? await Task.sleep(for: .milliseconds(500))
+        await waitForReport()
         XCTAssertEqual(window.rect, CGRect(x: 450, y: 330, width: 750, height: 600))
         XCTAssertEqual(reports, [.limited])
     }
@@ -92,10 +112,12 @@ final class WindowOperationTests: XCTestCase {
     func testLateFrameDoesNotTriggerAMinimumSizeWarning() async {
         window.delayed = true
         manager.perform(.rightHalf)
-        try? await Task.sleep(for: .milliseconds(110))
-        XCTAssertTrue(reports.isEmpty)
-        window.rect = CGRect(x: 600, y: 30, width: 600, height: 900)
-        try? await Task.sleep(for: .milliseconds(400))
+        // Deliver the late frame only after the first asynchronous check saw the old one.
+        window.afterNextRead = { [unowned self] in
+            XCTAssertTrue(reports.isEmpty)
+            window.rect = CGRect(x: 600, y: 30, width: 600, height: 900)
+        }
+        await waitForReport()
         XCTAssertEqual(reports, [.done])
     }
 
@@ -148,7 +170,7 @@ final class WindowOperationTests: XCTestCase {
         let other = CGRect(x: -1200, y: -300, width: 1200, height: 800)
         window.minimum = CGSize(width: 1500, height: 1200)
         manager.drop(window, action: .bottomRight, screen: ScreenRect(frame: other, visible: other), original: window.rect)
-        try? await Task.sleep(for: .milliseconds(550))
+        await waitForReport()
         XCTAssertEqual(window.rect.origin, other.origin)
         XCTAssertEqual(reports, [.limited])
     }
@@ -156,13 +178,19 @@ final class WindowOperationTests: XCTestCase {
     func testTerminalRoundingStillCyclesAndNewActionCancelsCheck() async {
         window.minimum = CGSize(width: 610, height: 0)
         manager.perform(.leftHalf)
-        try? await Task.sleep(for: .milliseconds(550))
+        await waitForReport()
         XCTAssertEqual(reports, [.done])
         manager.perform(.leftHalf)
         XCTAssertEqual(window.rect.width, 800)
         manager.perform(.rightHalf)
         manager.perform(.maximize)
-        try? await Task.sleep(for: .milliseconds(550))
+        await waitForReport(count: 3)
+        // The cancelled right-half check must stay silent past its settling interval.
+        let extra = expectation(description: "No superseded window outcome")
+        extra.isInverted = true
+        nextReport = extra
+        await fulfillment(of: [extra], timeout: 0.55)
+        nextReport = nil
         XCTAssertEqual(window.rect, visible)
         XCTAssertEqual(reports, [.done, .done, .done])
     }
