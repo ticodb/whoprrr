@@ -3,7 +3,11 @@
 First: **About → Copy diagnostics** gives a safe summary to paste into an issue.
 
 ## A key stays remapped / Caps Lock does something odd after a crash
-Remaps made with `hidutil` are removed on quit, but a crash can skip that. Clear them:
+Reopen Whoprrr. It checks for key changes it left behind and keeps other mappings in place. Rules that are still on will apply again. To stop one, remove its mapping in **Keys and mouse** and quit Whoprrr.
+
+If the key still acts oddly, quit any other copies of Whoprrr and restart your Mac. If Whoprrr can’t read its recovery record, it leaves the keys alone.
+
+As a last resort, the command below clears **all** `hidutil` key mappings, including ones from other apps. Use it only if you can set them all up again.
 ```sh
 hidutil property --set '{"UserKeyMapping":[]}'
 ```
