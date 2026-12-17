@@ -1,14 +1,16 @@
 # Uninstall
 
-Use the steps below if you use Whoprrr Sound or have key replacements from other apps. The current `scripts/uninstall.sh` clears all key replacements without asking and leaves Sound installed.
+1. Pause playback. In **Audio → Playback**, choose **Return to standard playback** if Sound is running. Check that macOS shows your speakers or headphones as the output. If Playback is paused, stop audio in each app before choosing **Continue at Mac volume**.
+2. Turn off **Open Whoprrr at login** if you enabled it. Quit Whoprrr normally so it can restore your keys.
+3. From the Whoprrr source folder, run `zsh scripts/uninstall.sh` in Terminal as your Mac account. Type **y** and press Return to approve a step. Press Return to skip it. The script stops if you decline to remove the login jobs or if a job won’t stop.
+4. Remove Whoprrr from **System Settings → General → Login Items & Extensions** and **Privacy & Security**. Check Accessibility, Input Monitoring, System Audio Recording, Microphone and Camera.
 
-1. Pause audio. In **Audio → Playback**, choose **Return to standard playback** if Sound is running. Confirm your speakers or headphones are selected in macOS. Under **Driver settings**, choose **Remove driver**. If you installed Whoprrr Mic, choose **Remove driver** in **Microphone** too. Each removal briefly interrupts audio.
-2. Quit Whoprrr normally so it can restore your keys. If a key stays remapped, see [troubleshooting](troubleshooting.md).
-3. If you used Sound, remove its background item for your account. In Terminal, run `launchctl bootout "gui/$(id -u)/gg.tico.whopper.sound-recovery-v5"` if the job is loaded. After it stops, move these items to the Trash if present. Replace `<uid>` with the number printed by `id -u`. Leave other users’ folders alone.
-   - `~/Library/LaunchAgents/gg.tico.whopper.sound-recovery-v5.plist`
-   - `/Users/Shared/gg.tico.whopper.sound-recovery-v5.<uid>/`
-   - Files beginning with `gg.tico.whopper.sound-guard` in `~/Library/Application Support/Whoprrr Sound Recovery/`
-4. Delete `/Applications/Whoprrr.app`.
-5. Delete your data: `~/Library/Application Support/Whopper` and `~/Library/Application Support/SamsungDisplayControl`.
-6. Remove the *Open at login* entry if you enabled it (System Settings → General → Login Items).
-7. Remove Whoprrr from Accessibility, Input Monitoring, System Audio Recording, Microphone and Camera in System Settings → Privacy & Security.
+The script asks about the following items.
+
+- Sound login jobs and their files in `~/Library/LaunchAgents`. It checks the original Sound job and versions 1 through 6 before deleting any files.
+- Recovery programs for your account in `/Users/Shared` and older copies in `~/Library/Application Support/Whoprrr Sound Recovery`. A separate prompt covers the saved output and volume information in that folder.
+- Key replacements left after a crash. The script uses Whoprrr’s saved record to undo matching replacements and restore the keys they displaced. It leaves other replacements alone. If the record is missing or the keyboards disagree, it leaves your keys unchanged. Keep your app data if you need the record for [troubleshooting](troubleshooting.md).
+- The Sound and Mic drivers in `/Library/Audio/Plug-Ins/HAL`. Each removal asks separately and briefly interrupts audio for the whole Mac.
+- The app in Applications, your rules, recipes and clipboard history in `~/Library/Application Support/Whopper`, display presets in `~/Library/Application Support/SamsungDisplayControl`, and preferences.
+
+If you don’t have the source folder, you can remove the drivers before quitting. Choose **Remove driver** in **Audio → Playback → Driver settings** and in **Microphone**. Moving the app to the Trash alone leaves the background item and your saved data in place.
