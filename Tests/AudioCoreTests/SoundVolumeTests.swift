@@ -2,6 +2,14 @@ import XCTest
 @testable import AudioCore
 
 final class SoundVolumeTests: XCTestCase {
+    func testControlAvailabilityIgnoresVolumeLevelAndMuteState() {
+        let silent = SoundVolumeValues(volume: 0, muted: false)
+        XCTAssertTrue(silent.hasSameControls(as: SoundVolumeValues(volume: 0.4, muted: true)))
+        XCTAssertFalse(silent.hasSameControls(as: SoundVolumeValues(volume: 0, muted: nil)))
+        XCTAssertFalse(silent.hasSameControls(as: SoundVolumeValues(volume: nil, muted: false)))
+        XCTAssertTrue(SoundVolumeValues().hasSameControls(as: SoundVolumeValues()))
+    }
+
     func testStartupAndHardwareReadbackDoNotBecomeRequests() {
         let stale = SoundVolumeState(values: SoundVolumeValues(volume: 0.9, muted: false), volumeRevision: 4, muteRevision: 6)
         let initial = stale.replacingValues(SoundVolumeValues(volume: 0.25, muted: true))

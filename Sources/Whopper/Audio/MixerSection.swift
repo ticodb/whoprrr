@@ -33,6 +33,7 @@ struct MixerSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             PlaybackReadout()
+            MacVolumeControl()
             SectionLabel("App levels")
             SectionControls("audio.mix")
             content

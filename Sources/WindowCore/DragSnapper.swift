@@ -8,7 +8,8 @@ final class DragSnapper {
     private var monitors: [Any] = []
     private var tracked: AXWindow?
     private var startFrame: CGRect?
-    private var dragging = false
+    private var downPoint = CGPoint.zero
+    private var original: CGRect?
     private var zone: (action: WindowAction, screen: ScreenRect)?
     private var lastCheck = Date.distantPast
     private let preview = PreviewWindow()
@@ -41,7 +42,8 @@ final class DragSnapper {
 
     private func down() {
         reset()
-        guard AXWindow.isTrusted, let w = AXWindow.at(cursor()), let f = w.frame, !w.isFullScreen else { return }
+        downPoint = cursor()
+        guard AXWindow.isTrusted, let w = AXWindow.at(downPoint), let f = w.frame, !w.isFullScreen else { return }
         guard w.pid != ProcessInfo.processInfo.processIdentifier else { return }
         tracked = w; startFrame = f
     }
@@ -51,17 +53,23 @@ final class DragSnapper {
         let now = Date()
         guard now.timeIntervalSince(lastCheck) > 0.03 else { return }
         lastCheck = now
-        if !dragging {
-            // A window drag moves the origin without changing the size; selecting text or resizing does not.
-            guard let f = w.frame, f.size == start.size, f.origin != start.origin else { return }
-            dragging = true
-        }
         guard w.pid != ProcessInfo.processInfo.processIdentifier, !w.isFullScreen else { reset(); return }
         let c = cursor()
+        if original == nil {
+            // A window drag moves the origin without changing the size; selecting text or resizing does not.
+            guard let f = w.frame else { return }
+            if f.size != start.size {
+                manager.cancelCheck(for: w)
+                reset()
+                return
+            }
+            guard f.origin != start.origin else { return }
+            original = manager.beginDrag(w, start: start, down: downPoint, cursor: c)
+        }
         let screens = ScreenMap.current()
         guard let screen = screens.first(where: { $0.frame.contains(c) }),
               let a = SnapZones.action(cursor: c, screen: screen.frame),
-              let f = manager.frame(for: a, on: screen, current: startFrame ?? .zero) else {
+              let f = manager.frame(for: a, on: screen, current: start) else {
             zone = nil; preview.hide(); return
         }
         zone = (a, screen)
@@ -70,15 +78,12 @@ final class DragSnapper {
 
     private func up() {
         defer { reset() }
-        guard dragging, let w = tracked, let z = zone, let start = startFrame else { return }
-        if let f = manager.frame(for: z.action, on: z.screen, current: start) {
-            manager.remember(w, start)
-            w.setFrame(f)
-        }
+        guard let original, let w = tracked, let z = zone else { return }
+        manager.drop(w, action: z.action, screen: z.screen, original: original)
     }
 
     private func reset() {
-        tracked = nil; startFrame = nil; dragging = false; zone = nil
+        tracked = nil; startFrame = nil; original = nil; zone = nil; lastCheck = .distantPast
         preview.hide()
     }
 }
