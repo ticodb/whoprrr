@@ -389,6 +389,7 @@ final class TapChain {
 public final class OutputEQEngine: @unchecked Sendable {
     public enum SoundState: Equatable, Sendable {
         case off, starting, reconnecting(output: String, uid: String), running(output: String, uid: String), failed(String)
+        case paused
         case waitingToReturn(output: String, uid: String, failure: String? = nil)
     }
 
@@ -419,6 +420,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     private var bluetoothDirectChanged = false
     private var soundHandBack: SoundHandBack?
     private var handBackWaiting = false
+    private var pausedOutputUID: String?
     private var standardHandBackBlocked = false
     private var standardHandBackRenderDeadline: DispatchTime?
     private var standardHandBackRenderTimedOut = false
@@ -652,8 +654,11 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     /// Leave an inherited Sound default in place when startup will open its renderer.
-    public func recoverSoundAtStartup(expectingMainSound: Bool = false) {
+    public func recoverSoundAtStartup(expectingMainSound: Bool = false, savedMix: MixSettings) {
         guard !expectingMainSound else { return }
+        lock.lock()
+        if !settings.enabled { mix = savedMix }
+        lock.unlock()
         work.async { [weak self] in
             guard let self else { return }
             let settings = self.configuration().settings
@@ -666,21 +671,62 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
     }
 
+    private func pauseHandBack(to uid: String) {
+        pausedOutputUID = uid
+        onSoundState?(.paused)
+        if !stoppingEngine { scheduleReconcile(after: .seconds(1)) }
+    }
+
+    /// This explicit choice applies only to the pending switch. Never carry
+    /// authorization over to a different output or a later Sound session.
+    public func continueAtMacVolume() {
+        work.async { [weak self] in
+            guard let self, let uid = self.pausedOutputUID, !SoundOutput.otherCopyIsRunning else { return }
+            guard let output = HAL.device(uid: uid), SoundOutput.physical(output),
+                  SoundOutput.currentUID() == SoundOutput.uid,
+                  SoundRecovery.handBack(to: output, floor: .unity, reason: "user chose Mac volume") else {
+                self.reconcile()
+                return
+            }
+            self.pausedOutputUID = nil
+            self.resetSoundRetry()
+            self.blockedSoundOutputUID = uid
+            self.soundMainFallbackUID = uid
+            self.lock.lock(); self.soundWatchdog = nil; self.lock.unlock()
+            self.protectingHandBack = false
+            self.stopSound()
+            self.soundPhysical.releaseTransitionHold()
+            SoundRecovery.restoreVolume(on: output)
+            self.onSoundState?(.off)
+            self.reconcile()
+        }
+    }
+
     private func recoverUnownedSound(preferredUID: String?) {
-        guard sound == nil, system.defaultOutputUID() == SoundOutput.uid, !SoundOutput.otherCopyIsRunning
-        else { return }
+        guard sound == nil, !SoundOutput.otherCopyIsRunning else { return }
+        guard system.defaultOutputUID() == SoundOutput.uid else {
+            if pausedOutputUID != nil, system.defaultOutputUID() != nil {
+                pausedOutputUID = nil
+                onSoundState?(.off)
+            }
+            return
+        }
         let mix = configuration().mix
         if !mix.apps.isEmpty { observeProcessesIfNeeded() }
         let reason = "stale Sound default"
         let hold = updateTransitionHold(mix: mix, arm: true)
         protectingHandBack = !mix.apps.isEmpty
-        guard hold != .pending else {
-            scheduleReconcile(after: .milliseconds(100))
+        guard let output = SoundOutput.recoveryOutputs(previousUID: preferredUID ?? "").first else {
+            pauseHandBack(to: preferredUID ?? "")
             return
         }
-        if let output = SoundOutput.recover(previousUID: preferredUID ?? "", reason: reason, log: false) {
-            logSoundHandBack(output: output.name, hold: hold, reason: reason, outcome: "default confirmed")
+        let floor: SoundRecovery.LevelFloor = hold == .transition ? .unity : .init(mix: mix)
+        guard configuration().mix == mix, SoundRecovery.handBack(to: output, floor: floor, reason: reason) else {
+            pauseHandBack(to: output.uid)
+            return
         }
+        if pausedOutputUID != nil { pausedOutputUID = nil; onSoundState?(.off) }
+        logSoundHandBack(output: output.name, hold: floor == .unity ? hold : .limited, reason: reason, outcome: "default confirmed")
     }
 
     private func soundWoke() {
@@ -956,7 +1002,11 @@ public final class OutputEQEngine: @unchecked Sendable {
             if soundHandBack?.needsPriming != false || soundHandBack?.isStandardPlayback == true {
                 giveSoundBack(to: sound.handBackOutput, reason: reason, needsPriming: false)
             }
-            if advanceSoundHandBack(settings: settings, mix: mix) { return }
+            if advanceSoundHandBack(settings: settings, mix: mix) {
+                guard stoppingEngine, pausedOutputUID != nil else { return }
+                // Quit must complete even when no safe physical route exists.
+                stopSound()
+            }
         }
         pendingReconcile?.cancel(); pendingReconcile = nil
         standardHandBackRenderDeadline = nil
@@ -1086,6 +1136,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
         // Recover a stale default only when reconciliation continues to another route.
         recoverUnownedSound(preferredUID: s.targetUID)
+        if sound == nil && pausedOutputUID != nil { return }
         if advanceSoundHandBack(settings: s, mix: mix) { return }
         if let watchdog = requestedSound(), sound?.isMainRoute == false, soundHandBack == nil {
             onCallBypass?([])
@@ -1248,7 +1299,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                 if !c.isPrimed, old.plugins != s.plugins { rack.apply(slots: s.plugins, sampleRate: rate) }
                 appliedSettings = s
                 currentTrace = trace
-                if c.isPrimed { _ = advanceSoundHandBack(settings: s, mix: mix, standardReady: c.renderedAt != 0) }
+                if c.isPrimed { _ = advanceSoundHandBack(settings: s, mix: mix) }
             }
             if soundHandBack == nil, s.permissionVerified, !hold(reduced, on: dev, trace: trace) {
                 scheduleReconcile(after: .seconds(1))
@@ -1412,7 +1463,7 @@ public final class OutputEQEngine: @unchecked Sendable {
             if let output = target ?? sound?.output {
                 giveSoundBack(to: output, reason: reason, failure: message)
             }
-            onSoundState?(.failed(message))
+            if pausedOutputUID == nil { onSoundState?(.failed(message)) }
         }
         soundRetryWork?.cancel()
         soundRetryWork = nil
@@ -1671,32 +1722,33 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     /// True while a hand-back is waiting for protection or the default switch.
-    private func advanceSoundHandBack(settings: OutputEQSettings, mix: MixSettings, standardReady: Bool = false) -> Bool {
+    private func advanceSoundHandBack(settings: OutputEQSettings, mix: MixSettings) -> Bool {
         guard let handBack = soundHandBack else { return false }
-        let retrying = soundRetry.isPending || (soundRendererNeedsRestart && soundAttempt == nil)
         let target = handBackTarget(for: handBack)
         let primed = chain.flatMap { c in
-            standardReady && c.isPrimed && c.deviceUID == target.uid && c.renderedAt != 0 && !c.suspended
-                && c.muted && !c.layoutFailed && c.failedApps.isEmpty ? c : nil
+            c.isPrimed && c.deviceUID == target.uid && c.renderedAt != 0 && !c.suspended
+                && c.muted && !c.layoutFailed && c.failedApps.isEmpty && fallback == nil
+                && processChanges.observed != nil && appliedSettings?.permissionVerified == true
+                && unresolvedAdjusted(tapPlan(for: mix).adjusted(by: mix), mix: mix).isEmpty
+                && Set(tapPlan(for: mix).adjusted(by: mix).apps.map(\.id)).isSubset(of: c.appIDs) ? c : nil
         }
         let current = SoundOutput.currentUID()
         if let current, current != SoundOutput.uid {
-            let hold = protectExternalSoundChange(current: current, mix: mix)
-            if !handBack.isStandardPlayback, hold == .pending, soundRendererHealthy, let sound,
-               (try? sound.reclaimDefault(from: current)) != nil {
-                waitForHandBackHold(output: target, reason: handBack.reason)
-                return true
-            }
+            _ = protectExternalSoundChange(current: current, mix: mix)
+            pausedOutputUID = nil
             soundMainFallbackUID = current
-            if !retrying { blockedSoundOutputUID = current }
+            resetSoundRetry()
+            blockedSoundOutputUID = current
             finishHandBack(primed: target.uid == current ? primed : nil, settings: settings)
             return false
         }
 
         let action = handBack.action(now: .now(), standardReady: primed != nil,
                                      rendererHealthy: soundRendererHealthy) {
-            updateTransitionHold(mix: mix, arm: true)
+            let hold = updateTransitionHold(mix: mix, arm: true)
+            return hold == .notNeeded && !mix.apps.isEmpty ? .failed : hold
         }
+        let hold: SoundHandBack.Hold
         switch action {
         case .prime:
             if DispatchTime.now() >= handBack.deadline {
@@ -1707,32 +1759,39 @@ public final class OutputEQEngine: @unchecked Sendable {
             waitForHandBackHold(output: target, reason: handBack.reason)
             return true
         case .keepSound:
+            if !soundRendererHealthy { pauseHandBack(to: target.uid); return true }
             return keepSoundAfterStandardHandBack(to: target, reason: handBack.reason)
-        case .switchOutput(let hold):
-            let output: AudioDeviceInfo
-            if handBack.isStandardPlayback {
-                guard DispatchTime.now() < handBack.deadline else {
-                    return keepSoundAfterStandardHandBack(to: target, reason: handBack.reason)
-                }
-                guard let live = HAL.device(uid: target.uid), SoundOutput.physical(live) else {
-                    scheduleReconcile(after: .milliseconds(100))
-                    return true
-                }
-                output = live
-            } else {
-                soundPhysical.pauseDirectRoutes()
-                output = target
+        case .verifyVolume: hold = .limited
+        case .switchOutput(let confirmed): hold = confirmed
+        }
+        let output: AudioDeviceInfo
+        if handBack.isStandardPlayback {
+            guard DispatchTime.now() < handBack.deadline else {
+                return keepSoundAfterStandardHandBack(to: target, reason: handBack.reason)
             }
-            guard SoundOutput.handBack(to: output, reason: handBack.reason, log: false) else {
+            guard let live = HAL.device(uid: target.uid), SoundOutput.physical(live) else {
                 scheduleReconcile(after: .milliseconds(100))
                 return true
             }
-            protectingHandBack = !mix.apps.isEmpty
-            soundMainFallbackUID = target.uid
-            logSoundHandBack(output: target.name, hold: hold, reason: handBack.reason, outcome: "default confirmed")
-            finishHandBack(primed: primed, settings: settings)
-            return false
+            output = live
+        } else {
+            soundPhysical.pauseDirectRoutes()
+            output = target
         }
+        let floor: SoundRecovery.LevelFloor = hold == .limited ? .init(mix: mix) : .unity
+        guard configuration().mix == mix,
+              SoundRecovery.handBack(to: output, floor: floor, reason: handBack.reason) else {
+            if !handBack.isStandardPlayback && (hold == .limited || DispatchTime.now() >= handBack.deadline) {
+                pauseHandBack(to: output.uid)
+            } else { scheduleReconcile(after: .milliseconds(100)) }
+            return true
+        }
+        pausedOutputUID = nil
+        protectingHandBack = !mix.apps.isEmpty
+        soundMainFallbackUID = target.uid
+        logSoundHandBack(output: target.name, hold: hold, reason: handBack.reason, outcome: "default confirmed")
+        finishHandBack(primed: primed, settings: settings)
+        return false
     }
 
     private func keepSoundAfterStandardHandBack(to target: AudioDeviceInfo, reason: String) -> Bool {
@@ -1879,6 +1938,7 @@ public final class OutputEQEngine: @unchecked Sendable {
     }
 
     private func attachSound(_ session: SoundSession) {
+        pausedOutputUID = nil
         sound = session
         _ = protectExternalSoundChange(current: SoundOutput.currentUID(), mix: configuration().mix)
         observeSoundVolume(session)
@@ -1948,8 +2008,7 @@ public final class OutputEQEngine: @unchecked Sendable {
         }
     }
 
-    /// Only dispose the session after the default has moved. All app-owned
-    /// switches are performed by advanceSoundHandBack.
+    /// On quit we can leave Sound selected when no safe switch exists.
     private func stopSound() {
         guard let sound else { return }
         soundMeter?.cancel(); soundMeter = nil
@@ -1975,12 +2034,15 @@ public final class OutputEQEngine: @unchecked Sendable {
         resetSoundRetry()
         lock.lock(); soundWatchdog = nil; lock.unlock()
         if let sound {
-            giveSoundBack(to: sound.handBackOutput, reason: "renderer unavailable", failure: message)
+            // A recurring meter error must not keep pushing the deadline out.
+            if soundHandBack == nil {
+                giveSoundBack(to: sound.handBackOutput, reason: "renderer unavailable", failure: message)
+            }
         } else {
             observeSoundDefault(false)
             recoverUnownedSound(preferredUID: configuration().settings.targetUID)
             if chain == nil { rack.clear() }
-            onSoundState?(.failed(message))
+            if pausedOutputUID == nil { onSoundState?(.failed(message)) }
         }
     }
 
@@ -2045,6 +2107,7 @@ public final class OutputEQEngine: @unchecked Sendable {
                         // Restore the crash floor only once the physical mixer
                         // covers the live adjusted apps on that output.
                         if self.processChanges.observed != nil, self.fallback == nil, c.failedApps.isEmpty,
+                           c.renderedAfterActivation, self.unresolvedAdjusted(self.tapPlan(for: mix).adjusted(by: mix), mix: mix).isEmpty,
                            adjusted.isSubset(of: c.appIDs), SoundOutput.currentUID() == c.deviceUID,
                            let output = HAL.device(uid: c.deviceUID) {
                             SoundRecovery.restoreVolume(on: output)

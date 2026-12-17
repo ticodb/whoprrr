@@ -415,7 +415,7 @@ final class SoundSession {
             publishTiming(for: chain, output: output)
             guard volumeBridge.attach(to: output, beforeTakeover: SoundOutput.currentUID() != SoundOutput.uid)
             else { throw Problem.volumeControl }
-            try trackRecoveryRenderer(floor: .init(mix: mix, apps: apps))
+            try trackRecoveryRenderer(floor: .init(mix: mix))
             try routeLock.close()
             // Callback timestamps keep the lease alive while the primed renderer stays silent.
             try recovery.start()
@@ -617,7 +617,7 @@ final class SoundSession {
         let gains = gainTable(mix, apps: apps, processes: processes)
         let calls = driverState.callPIDs
         try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: calls, rebuilding: false)
-        recovery.updateFloor(.init(mix: mix, apps: apps))
+        recovery.updateFloor(.init(mix: mix))
         let evidence = chain.readbackEvidence
         if evidence != lastReadbackEvidence {
             if evidence & 1 != 0 && lastReadbackEvidence & 1 == 0 {
@@ -771,12 +771,12 @@ final class SoundSession {
             settings = next
             hasCallLane = wantsCalls
             guard volumeBridge.attach(to: target) else { throw Problem.volumeControl }
-            try trackRecoveryRenderer(floor: .init(mix: mix, apps: apps))
+            try trackRecoveryRenderer(floor: .init(mix: mix))
             try checkHeartbeat()
             publishTiming(for: chain, output: target)
         } else {
             try Self.applyDriverState(&driverState, sound: sound, gains: gains, calls: callPIDs, rebuilding: false)
-            recovery.updateFloor(.init(mix: mix, apps: apps))
+            recovery.updateFloor(.init(mix: mix))
             hasCallLane = wantsCalls
             updateEffects(next)
             try checkHeartbeat()
@@ -852,7 +852,7 @@ final class SoundSession {
             guard volumeBridge.attach(to: currentOutput) else { throw Problem.volumeControl }
             chain = replacement
             output = currentOutput
-            try trackRecoveryRenderer(floor: .init(mix: mix, apps: apps))
+            try trackRecoveryRenderer(floor: .init(mix: mix))
             try checkHeartbeat()
             publishTiming(for: replacement, output: currentOutput)
             MixerTrace.logger.notice("Sound renderer reconnected")

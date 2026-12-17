@@ -7,7 +7,7 @@ final class SoundStartupTests: XCTestCase {
         recoveryRead.isInverted = true
         let system = InheritedSoundSystem(recoveryRead: recoveryRead)
         let engine = OutputEQEngine(system: system)
-        engine.recoverSoundAtStartup(expectingMainSound: true)
+        engine.recoverSoundAtStartup(expectingMainSound: true, savedMix: MixSettings())
         await fulfillment(of: [recoveryRead], timeout: 0.2)
 
         let output = AudioDeviceInfo(objectID: 12, uid: "speakers", name: "Speakers",

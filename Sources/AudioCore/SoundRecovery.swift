@@ -17,8 +17,9 @@ final class SoundRecovery {
             self.muted = muted
         }
 
-        init(mix: MixSettings, apps: [MixApp]) {
-            let levels = apps.compactMap { mix.apps[$0.id] }
+        init(mix: MixSettings) {
+            // A process snapshot can be incomplete or already stale at hand-back.
+            let levels = mix.apps.values
             self.init(gain: levels.map(\.gain).min() ?? 1, muted: levels.contains(where: \.muted))
         }
     }
@@ -67,6 +68,33 @@ final class SoundRecovery {
         var originalVolume: OriginalVolume? = nil
         var version: Int? = nil
 
+        // Both processes call this under the route lock. Save before touching
+        // hardware, and never compound a reduction after an interrupted switch.
+        mutating func protect(output: String, floor: LevelFloor, observed: SoundHardwareVolume.Snapshot?,
+                              persist: (Lease) throws -> Void,
+                              limit: (SoundHardwareVolume.Snapshot) -> Bool) -> Bool {
+            if floor == .unity { return true }
+            guard let observed, observed.canLimit(to: floor),
+                  originalVolume == nil || originalVolume?.output == output else { return false }
+            let original = originalVolume?.controls ?? observed
+            guard original.canLimit(to: floor), original.levels.keys == observed.levels.keys else { return false }
+            if originalVolume == nil && original.changes(for: floor) {
+                var saved = self
+                saved.originalVolume = OriginalVolume(output: output, controls: original)
+                do { try persist(saved) } catch { return false }
+                self = saved
+            }
+            return limit(original)
+        }
+
+        mutating func restore(output: String, apply: (SoundHardwareVolume.Snapshot) -> Bool,
+                              persist: (Lease) throws -> Void) -> Bool {
+            guard let saved = originalVolume, saved.output == output, apply(saved.controls) else { return false }
+            originalVolume = nil
+            do { try persist(self) } catch { originalVolume = saved; return false }
+            return true
+        }
+
         func ownerAlive(boot currentBoot: String) -> Bool {
             pid > 1 && boot == currentBoot && kill(pid, 0) == 0
         }
@@ -89,7 +117,15 @@ final class SoundRecovery {
         // any change in protection before advertising a fresh callback.
         func refresh(floor: LevelFloor, renderedAt: UInt64, now: UInt64, previous: Lease?,
                      persist: (Lease) throws -> Void) throws {
-            guard SoundRecovery.recent(renderedAt, at: now) else { throw SoundSession.Problem.stoppedRendering }
+            guard SoundRecovery.recent(renderedAt, at: now) else {
+                // A mute saved during a stall must survive a subsequent crash.
+                // Never renew a stale heartbeat or replace a different session.
+                if var old = previous, old.session == heartbeat.session, old.levelFloor != floor {
+                    old.levelFloor = floor
+                    try persist(old)
+                }
+                throw SoundSession.Problem.stoppedRendering
+            }
             // Zero makes a v4 reader take its expired-lease path with the same floor.
             let lease = Lease(pid: getpid(), session: heartbeat.session, output: output, renderedAt: 0, boot: boot,
                               levelFloor: floor, appPath: appPath, originalVolume: previous?.originalVolume,
@@ -505,6 +541,36 @@ final class SoundRecovery {
         try PropertyListEncoder().encode(value).write(to: url, options: .atomic)
     }
 
+    // The guard already owns the lock when calling limitedHandBack. The app
+    // must also serialize with it, including when adopting a stale default.
+    static func handBack(to output: AudioDeviceInfo, floor: LevelFloor, reason: String) -> Bool {
+        guard let id = Bundle.main.bundleIdentifier, valid(id),
+              HAL.string(output.objectID, kAudioDevicePropertyDeviceUID) == output.uid else { return false }
+        let location = location(id)
+        let url = location.appendingPathExtension("lease")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return floor == .unity && SoundOutput.handBack(to: output, reason: reason, log: false)
+        }
+        guard let lock = routeLock(at: location) else { return false }
+        defer { try? lock.close() }
+        if floor == .unity { return SoundOutput.handBack(to: output, reason: reason, log: false) }
+        guard var lease = read(Lease.self, from: url) else { return false }
+        return limitedHandBack(to: output, floor: floor, reason: reason, lease: &lease, url: url)
+    }
+
+    private static func limitedHandBack(to output: AudioDeviceInfo, floor: LevelFloor, reason: String,
+                                        lease: inout Lease, url: URL) -> Bool {
+        guard SoundOutput.currentUID() == SoundOutput.uid,
+              HAL.string(output.objectID, kAudioDevicePropertyDeviceUID) == output.uid else { return false }
+        if floor != .unity {
+            let hardware = SoundHardwareVolume(id: output.objectID)
+            guard lease.protect(output: output.uid, floor: floor, observed: hardware.snapshot(),
+                                persist: { try write($0, to: url) },
+                                limit: { hardware.limit(to: floor, original: $0) }) else { return false }
+        }
+        return SoundOutput.handBack(to: output, reason: reason, log: false)
+    }
+
     @discardableResult
     static func restoreVolume(on output: AudioDeviceInfo, bundle: Bundle = .main) -> Bool {
         guard let id = bundle.bundleIdentifier, valid(id) else { return false }
@@ -515,13 +581,8 @@ final class SoundRecovery {
         defer { try? lock.close() }
         guard var lease = read(Lease.self, from: url), let saved = lease.originalVolume, saved.output == output.uid,
               HAL.string(output.objectID, kAudioDevicePropertyDeviceUID) == output.uid,
-              SoundHardwareVolume(id: output.objectID).restore(saved.controls) else { return false }
-        lease.originalVolume = nil
-        do { try write(lease, to: url) }
-        catch {
-            MixerTrace.logger.error("sound route recovery could not clear saved volume")
-            return false
-        }
+              lease.restore(output: output.uid, apply: SoundHardwareVolume(id: output.objectID).restore,
+                            persist: { try write($0, to: url) }) else { return false }
         MixerTrace.logger.notice("sound route recovery volume restored output=\(output.uid, privacy: .public) original_volume=\(Self.volumeText(saved.controls.volume), privacy: .public)")
         return true
     }
@@ -736,34 +797,17 @@ final class SoundRecovery {
             guard let output = SoundOutput.recoveryOutputs(previousUID: lease.output).first else {
                 return handBackPending(lease, reason: "no physical output")
             }
-            let floor = lease.levelFloor ?? .unity
-            let hardware = SoundHardwareVolume(id: output.objectID)
-            guard let observed = hardware.snapshot() else {
-                return handBackPending(lease, reason: "hardware volume unreadable")
+            // While the owner is alive it has the latest settings and owns
+            // the fallback decision. A stale heartbeat isn't permission to
+            // override a newer mute or a pending user choice.
+            guard !lease.ownerAlive(boot: boot) else { return false }
+            guard lease.version == protocolVersion, let floor = lease.levelFloor,
+                  limitedHandBack(to: output, floor: floor, reason: "renderer lease expired",
+                                  lease: &lease, url: leaseURL) else {
+                return handBackPending(lease, reason: "safe switch unconfirmed", output: output.uid)
             }
-            let saved = lease.originalVolume.flatMap { $0.output == output.uid ? $0.controls : nil }
-            let original = saved ?? observed
-            guard observed.canLimit(to: floor), original.canLimit(to: floor) else {
-                return handBackPending(lease, reason: "no-volume-control", output: output.uid)
-            }
-            if original.changes(for: floor), saved == nil {
-                guard lease.originalVolume == nil else {
-                    return handBackPending(lease, reason: "saved volume awaits restoration", output: output.uid)
-                }
-                // Save before changing hardware so a crash between writes can still be recovered.
-                lease.originalVolume = OriginalVolume(output: output.uid, controls: original)
-                do { try write(lease, to: leaseURL) }
-                catch { return handBackPending(lease, reason: "could not save original volume") }
-            }
-            guard hardware.limit(to: floor, original: original) else {
-                return handBackPending(lease, reason: "hardware volume limit unconfirmed")
-            }
-            guard SoundOutput.handBack(to: output, reason: "renderer lease expired", log: false) else {
-                return handBackPending(lease, reason: "default switch unconfirmed")
-            }
-            let control = original.levels.isEmpty ? "mute-only" : "volume-control"
-            decision("handed back", lease: lease, reason: control, output: output.uid, original: original.volume,
-                     effective: hardware.snapshot()?.volume)
+            decision("handed back", lease: lease, reason: "safe level confirmed", output: output.uid,
+                     effective: SoundHardwareVolume(id: output.objectID).snapshot()?.volume)
             removeExpired(lease)
             return true
         }

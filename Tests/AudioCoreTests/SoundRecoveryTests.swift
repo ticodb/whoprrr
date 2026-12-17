@@ -171,6 +171,10 @@ final class SoundRecoveryTests: XCTestCase {
         XCTAssertThrowsError(try writer.refresh(floor: reduced, renderedAt: 40, now: 2_500_000_040, previous: saved) { _ in
             XCTFail("Stale callback")
         })
+        let muted = SoundRecovery.LevelFloor(gain: 0, muted: true)
+        XCTAssertThrowsError(try writer.refresh(floor: muted, renderedAt: 40, now: 2_500_000_040,
+                                                previous: saved) { saved = $0 })
+        XCTAssertEqual(saved.levelFloor, muted)
         XCTAssertEqual(heartbeat.timestamp, 40)
     }
 
@@ -239,20 +243,53 @@ final class SoundRecoveryTests: XCTestCase {
         XCTAssertFalse(lease.isLive(boot: "current", now: 200, ownerAlive: true))
     }
 
-    func testFloorUsesLiveAppsAndKeepsMuteSeparateFromZeroVolume() {
+    func testFloorIncludesSavedAppsEvenWhenTheProcessSnapshotIsEmpty() {
         var mix = MixSettings()
+        XCTAssertEqual(SoundRecovery.LevelFloor(mix: mix), .unity)
         mix.set("radio", volume: 0.35, muted: false, name: "Radio")
         mix.set("music", volume: 0.42, muted: false, name: "Music")
+        XCTAssertEqual(SoundRecovery.LevelFloor(mix: mix), .init(gain: 0.35, muted: false))
         mix.set("browser", volume: 0.08, muted: true, name: "Browser")
-        mix.set("player", volume: 0, muted: false, name: "Player")
-        let radio = MixApp(id: "radio", name: "Radio", isPlaying: true)
-        let music = MixApp(id: "music", name: "Music", isPlaying: false)
-        let browser = MixApp(id: "browser", name: "Browser", isPlaying: false)
-        let player = MixApp(id: "player", name: "Player", isPlaying: true)
-        XCTAssertEqual(SoundRecovery.LevelFloor(mix: mix, apps: []), .unity)
-        XCTAssertEqual(SoundRecovery.LevelFloor(mix: mix, apps: [radio, music]), .init(gain: 0.35, muted: false))
-        XCTAssertEqual(SoundRecovery.LevelFloor(mix: mix, apps: [radio, music, browser]), .init(gain: 0, muted: true))
-        XCTAssertEqual(SoundRecovery.LevelFloor(mix: mix, apps: [player]), .init(gain: 0, muted: false))
+        XCTAssertEqual(SoundRecovery.LevelFloor(mix: mix), .init(gain: 0, muted: true))
+    }
+
+    func testNoAutomaticFallbackWithoutConfirmedProtection() {
+        var lease = SoundRecovery.Lease(pid: 42, session: UUID(), output: "speakers", renderedAt: 0, boot: "boot")
+        let controls = SoundHardwareVolume.Snapshot(levels: [0: 0.6], mutes: [0: 0])
+        let reduced = SoundRecovery.LevelFloor(gain: 0.25, muted: false)
+        for floor in [SoundRecovery.LevelFloor(gain: 0, muted: true), .init(gain: 0, muted: false)] {
+            XCTAssertFalse(lease.protect(output: "speakers", floor: floor, observed: controls,
+                                         persist: { _ in XCTFail() }, limit: { _ in XCTFail(); return true }))
+        }
+        XCTAssertTrue(lease.protect(output: "speakers", floor: .unity, observed: nil,
+                                    persist: { _ in XCTFail() }, limit: { _ in XCTFail(); return false }))
+        XCTAssertFalse(lease.protect(output: "speakers", floor: reduced, observed: nil,
+                                     persist: { _ in XCTFail() }, limit: { _ in XCTFail(); return true }))
+        XCTAssertFalse(lease.protect(output: "speakers", floor: reduced, observed: controls,
+                                     persist: { _ in throw CocoaError(.fileWriteOutOfSpace) },
+                                     limit: { _ in XCTFail(); return true }))
+        XCTAssertNil(lease.originalVolume)
+    }
+
+    func testFailedReadbackAndRelaunchKeepOneOriginalUntilCovered() throws {
+        var lease = SoundRecovery.Lease(pid: 42, session: UUID(), output: "speakers", renderedAt: 0, boot: "boot")
+        let controls = SoundHardwareVolume.Snapshot(levels: [0: 0.6], mutes: [:])
+        let reduced = SoundRecovery.LevelFloor(gain: 0.25, muted: false)
+        var data = Data()
+        XCTAssertFalse(lease.protect(output: "speakers", floor: reduced, observed: controls,
+                                     persist: { data = try PropertyListEncoder().encode($0) },
+                                     limit: { _ in XCTAssertFalse(data.isEmpty); return false }))
+        var next = try PropertyListDecoder().decode(SoundRecovery.Lease.self, from: data)
+        XCTAssertFalse(next.protect(output: "other", floor: reduced, observed: controls,
+                                    persist: { _ in XCTFail() }, limit: { _ in XCTFail(); return true }))
+        XCTAssertTrue(next.protect(output: "speakers", floor: reduced, observed: .init(levels: [0: 0.15], mutes: [:]),
+                                   persist: { _ in XCTFail() }, limit: { $0 == controls }))
+        XCTAssertFalse(next.restore(output: "other", apply: { _ in XCTFail(); return true }, persist: { _ in XCTFail() }))
+        XCTAssertFalse(next.restore(output: "speakers", apply: { _ in false }, persist: { _ in XCTFail() }))
+        XCTAssertTrue(next.restore(output: "speakers", apply: { $0 == controls },
+                                   persist: { data = try PropertyListEncoder().encode($0) }))
+        var restored = try PropertyListDecoder().decode(SoundRecovery.Lease.self, from: data)
+        XCTAssertFalse(restored.restore(output: "speakers", apply: { _ in XCTFail(); return true }, persist: { _ in XCTFail() }))
     }
 
     func testHandBackRequiresHardwareControlForTheLeaseFloor() {
@@ -265,7 +302,7 @@ final class SoundRecoveryTests: XCTestCase {
         XCTAssertFalse(noControls.canLimit(to: reduced))
         XCTAssertFalse(noControls.canLimit(to: .unity))
         XCTAssertFalse(muteOnly.canLimit(to: reduced))
-        XCTAssertTrue(muteOnly.canLimit(to: muted))
+        XCTAssertFalse(muteOnly.canLimit(to: muted))
         XCTAssertTrue(volumeOnly.canLimit(to: reduced))
         XCTAssertFalse(volumeOnly.canLimit(to: muted))
     }

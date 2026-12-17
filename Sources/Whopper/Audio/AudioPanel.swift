@@ -96,7 +96,7 @@ struct AudioPanel: View {
                         Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
                     }
                     switch m.soundState {
-                    case .running, .reconnecting, .starting, .waitingToReturn:
+                    case .running, .reconnecting, .starting, .waitingToReturn, .paused:
                         Text("Return to standard playback to change the driver.").font(Brand.caption).foregroundStyle(.secondary)
                     case .off, .failed:
                         HStack {
@@ -119,6 +119,8 @@ struct AudioPanel: View {
         switch m.soundState {
         case .starting, .running, .reconnecting:
             Button("Return to standard playback") { m.stopSound() }.buttonStyle(.brandQuiet)
+        case .paused:
+            Button("Continue at Mac volume") { m.eqEngine.continueAtMacVolume() }.buttonStyle(.brandQuiet)
         case .waitingToReturn:
             EmptyView()
         case .off, .failed:
@@ -274,6 +276,10 @@ struct PlaybackReadout: View {
         BrandCard {
             Label(audio.playbackRoute, systemImage: "speaker.wave.2").font(Brand.headline)
             Text("Physical output: \(audio.playbackOutputName)").font(Brand.callout)
+            if case .paused = audio.soundState {
+                Text("Whoprrr couldn’t keep your saved app levels. Pause your apps before continuing. Muted apps may play at Mac volume.")
+                    .font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text).fixedSize(horizontal: false, vertical: true)
+            }
             if case .failed(let reason) = audio.soundState {
                 Text(reason).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
                     .fixedSize(horizontal: false, vertical: true)

@@ -46,7 +46,7 @@ final class SoundHardwareVolume {
         var volume: Float? { levels.values.max() }
 
         func canLimit(to floor: SoundRecovery.LevelFloor) -> Bool {
-            floor.muted ? !mutes.isEmpty : !levels.isEmpty
+            !floor.muted && floor.gain > 0 && floor.gain <= 1 && !levels.isEmpty
         }
 
         func changes(for floor: SoundRecovery.LevelFloor) -> Bool {
@@ -91,14 +91,7 @@ final class SoundHardwareVolume {
 
     func limit(to floor: SoundRecovery.LevelFloor, original: Snapshot) -> Bool {
         guard original.canLimit(to: floor) else { return false }
-        let muteSelector = kAudioDevicePropertyMute
         let volumeSelector = kAudioDevicePropertyVolumeScalar
-        if floor.muted {
-            for channel in original.mutes.keys where read(muteSelector, channel, UInt32(0)) == 0 {
-                guard write(muteSelector, channel, UInt32(1)) else { return false }
-            }
-            return original.mutes.keys.allSatisfy { read(muteSelector, $0, UInt32(0)) == 1 }
-        }
         guard floor.gain < 1 else { return true }
         let targets = original.levels.map { channel, level in
             (channel, recoveryLevel(level, gain: floor.gain, channel: channel))
@@ -127,16 +120,26 @@ final class SoundHardwareVolume {
     }
 
     func restore(_ saved: Snapshot) -> Bool {
-        for (channel, value) in saved.mutes where value != 0 {
+        // Replaying an interrupted restore must not write a channel twice.
+        guard let current = snapshot(), current.levels.keys == saved.levels.keys,
+              current.mutes.keys == saved.mutes.keys else { return false }
+        for (channel, value) in saved.mutes where value != 0 && current.mutes[channel] != value {
             guard write(kAudioDevicePropertyMute, channel, value) else { return false }
         }
-        for (channel, level) in saved.levels {
+        for (channel, level) in saved.levels where current.levels[channel] != level {
             guard write(kAudioDevicePropertyVolumeScalar, channel, level) else { return false }
         }
-        for (channel, value) in saved.mutes where value == 0 {
+        for (channel, value) in saved.mutes where value == 0 && current.mutes[channel] != value {
             guard write(kAudioDevicePropertyMute, channel, value) else { return false }
         }
-        return true
+        // HAL writes can be asynchronous. Confirm before consuming the saved
+        // record so an interrupted restore can be resumed on the next launch.
+        let deadline = DispatchTime.now() + .milliseconds(250)
+        repeat {
+            if snapshot() == saved { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        } while DispatchTime.now() < deadline
+        return false
     }
 
     // Keep hardware mute engaged while changing a muted output's level.

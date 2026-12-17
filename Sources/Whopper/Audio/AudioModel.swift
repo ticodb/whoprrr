@@ -100,6 +100,7 @@ final class AudioModel: ObservableObject {
                 if case .off = state, case .waitingToReturn = self.soundState {
                     self.lastSoundTransition = "You returned to standard playback."
                 }
+                if case .paused = state { self.soundRequested = false }
                 self.soundState = state
                 if case .waitingToReturn(_, _, let failure?) = state { self.lastSoundTransition = failure }
                 if case .failed(let reason) = state {
@@ -176,7 +177,7 @@ final class AudioModel: ObservableObject {
         guard cancelObserve == nil else { return }
         let expectingMainSound = audioActive && !eqPausedForPermission && settings.eq.permissionVerified
             && soundReadback(for: settings.eq) != nil
-        eqEngine.recoverSoundAtStartup(expectingMainSound: expectingMainSound)
+        eqEngine.recoverSoundAtStartup(expectingMainSound: expectingMainSound, savedMix: settings.mix)
         refreshDevices()
         cancelObserve = system.observe { [weak self] in Task { @MainActor in self?.refreshDevices() } }
     }
@@ -463,6 +464,7 @@ final class AudioModel: ObservableObject {
 
     var playbackRoute: String {
         switch soundState {
+        case .paused: return "Playback paused"
         case .starting: return "Starting Whoprrr Sound"
         case .reconnecting: return "Reconnecting Whoprrr Sound"
         case .running, .waitingToReturn: return "Whoprrr Sound"
@@ -473,6 +475,7 @@ final class AudioModel: ObservableObject {
     var appLevelsAreActive: Bool {
         guard settings.eq.enabled else { return false }
         if case .reconnecting = soundState { return false }
+        if case .paused = soundState { return false }
         if case .starting = soundState { return false }
         if case .running(_, true) = eqState { return true }
         return false
@@ -511,7 +514,7 @@ final class AudioModel: ObservableObject {
         soundRequested = false
         lastSoundTransition = nil
         settings.useSoundByDefault = enabled
-        if !enabled && !eqRunning { eqEngine.recoverSoundAtStartup() }
+        if !enabled && !eqRunning { eqEngine.recoverSoundAtStartup(savedMix: settings.mix) }
         if enabled, otherWhoprrrIsRunning {
             lastSoundTransition = "Close the other copy of Whoprrr, then try again."
         }
@@ -568,7 +571,7 @@ final class AudioModel: ObservableObject {
     func changeSoundDriver(install: Bool) {
         guard AppInfo.soundEnabled, !soundRequested else { return }
         switch soundState {
-        case .starting, .running, .reconnecting, .waitingToReturn: return
+        case .starting, .running, .reconnecting, .waitingToReturn, .paused: return
         case .off, .failed: break
         }
         let message = install

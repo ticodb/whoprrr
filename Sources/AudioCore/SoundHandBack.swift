@@ -6,6 +6,8 @@ struct SoundHandBack {
     enum Hold: String {
         case notNeeded = "not-needed"
         case transition
+        case standard
+        case limited
         case pending
         case failed
     }
@@ -14,6 +16,7 @@ struct SoundHandBack {
         case prime
         case waitForHold
         case keepSound
+        case verifyVolume
         case switchOutput(hold: Hold)
     }
 
@@ -42,19 +45,18 @@ struct SoundHandBack {
             case .transition: return .switchOutput(hold: .transition)
             case .notNeeded: return .switchOutput(hold: .notNeeded)
             case .pending: return .waitForHold
-            case .failed: return .keepSound
+            case .failed, .standard, .limited: return .keepSound
             }
         }
 
         let needsMixer = needsPriming && !standardReady
         if needsMixer && rendererHealthy { return .prime }
-        // After a stall the recovery agent can move the default as soon as the
-        // renderer lease expires. Arm while the standard mixer is still priming.
+        // Arm while the standard mixer is still priming.
         let hold = arm()
         if needsMixer && now < deadline { return .prime }
-        if hold != .pending { return .switchOutput(hold: hold) }
-        if rendererHealthy || now < deadline { return .waitForHold }
-        return .switchOutput(hold: .failed)
+        if hold == .transition || hold == .notNeeded { return .switchOutput(hold: hold) }
+        if hold == .pending && now < deadline { return .waitForHold }
+        return standardReady ? .switchOutput(hold: .standard) : .verifyVolume
     }
 
     /// macOS can change the default before our listener runs. Arm before

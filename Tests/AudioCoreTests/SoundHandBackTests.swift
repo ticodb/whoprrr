@@ -50,7 +50,11 @@ final class SoundHandBackTests: XCTestCase {
         XCTAssertEqual(handBack.action(now: start, standardReady: true, rendererHealthy: false) { .pending },
                        .waitForHold)
         XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: false, rendererHealthy: false) { .pending },
-                       .switchOutput(hold: .failed))
+                       .verifyVolume)
+        XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: false, rendererHealthy: false) { .failed },
+                       .verifyVolume)
+        XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: true, rendererHealthy: false) { .failed },
+                       .switchOutput(hold: .standard))
         XCTAssertEqual(handBack.action(now: handBack.deadline, standardReady: false, rendererHealthy: false) { .transition },
                        .switchOutput(hold: .transition))
     }
@@ -58,6 +62,8 @@ final class SoundHandBackTests: XCTestCase {
     func testHandsFreeArmsWithoutPrimingAStandardRenderer() {
         let handBack = SoundHandBack(device: device(.bluetooth), reason: "Bluetooth hands-free",
                                      needsPriming: false, now: start)
+        XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: true) { .failed },
+                       .verifyVolume)
         XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: true) { .transition },
                        .switchOutput(hold: .transition))
         XCTAssertEqual(handBack.action(now: start, standardReady: false, rendererHealthy: true) { .notNeeded },
