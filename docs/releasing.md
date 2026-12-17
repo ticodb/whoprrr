@@ -2,7 +2,7 @@
 
 ## Beta build (ad-hoc signed, what the first public beta uses)
 
-1. Update `VERSION`, `CHANGELOG.md` and the `RELEASE_LABEL` defaults in `scripts/build-app.sh`, `scripts/release.sh` and `scripts/publish-mac-update.sh`. Set `BUILD_NUMBER` explicitly for a reserved build such as beta 28 (296).
+1. Update `VERSION`, `CHANGELOG.md` and the `RELEASE_LABEL` defaults in `scripts/build-app.sh`, `scripts/release.sh` and `scripts/publish-mac-update.sh`. Set `BUILD_NUMBER` explicitly for a reserved build such as beta 28 (297).
 2. Run `swift test` and all three offline driver tests (Mic, Sound and Sound export) from `.github/workflows/ci.yml`. Run `docs/dev/manual-checklist.md` on real hardware and check Sound upgrades using `docs/dev/sound-main-route-qa.md`.
 3. `scripts/release.sh` replaces `dist/` with `Whoprrr-<version>-<label>.dmg`, `.zip` and `SHA256SUMS`. Extract the ZIP with `ditto -x -k` and check the app with `codesign --verify --deep --strict`. Verify the build, label, public feed and driver versions before staging.
 4. Tag (`git tag v0.9.0-beta1 && git push --tags`) and create a GitHub release marked **pre-release**; attach the three files and paste the changelog section. The release workflow does this for tags.

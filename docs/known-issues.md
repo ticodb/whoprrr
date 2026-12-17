@@ -13,7 +13,9 @@
 - Quit Logi Options+ and Karabiner-Elements when you use the same buttons or keys in Whoprrr.
 
 ## Audio
-- **Sound can stay off after a driver update on a busy Mac.** In **Audio → Playback**, choose **Retry Whoprrr Sound**. If it still won’t start, quit and reopen Whoprrr. Choose **Try Whoprrr Sound** again if you use it for one session.
+- While Whoprrr Sound is running, another program already running in your Mac account could pose as Whoprrr and listen to what’s playing without macOS asking you. Sound is optional and off by default. This gap will close when Whoprrr is signed with an Apple Developer ID.
+- **Sound may take longer to start on a busy Mac.** Whoprrr tries again up to three times if startup takes too long. If Sound stays off, wait until your Mac is less busy, then choose **Audio → Playback → Retry Whoprrr Sound**.
+- **Playback may get quieter or pause.** If Sound stops, Whoprrr may turn down the whole output until it can apply your saved app levels again. If it can’t switch safely, stop playback in your apps before choosing **Continue at Mac volume** in **Audio → Playback**. Muted apps may play and quiet apps may get louder.
 - **Going back to beta 27 or 26** also requires restoring the matching Sound driver. Pause playback, return to standard playback and remove driver v7 in **Playback → Driver settings** before installing the older version and its driver.
 - **Brief dip in all sound.** When apps start or stop playing, Whoprrr may reconnect the mixer. You may hear a brief dip across all apps.
 - **A turned-down app can play at its normal volume.** This can happen briefly when another app has its own mixer route or when you switch outputs. It can also happen if Whoprrr loses access to audio or while Whoprrr quits or updates. The mixer can apply your saved level again once capture resumes.

@@ -49,6 +49,10 @@ These are plain, unencrypted files readable by your user account. Anyone with ac
 - You can ignore specific apps, turn off images and files, cap the number of items, set an expiry, and clear history at any time.
 - If you copy a secret from an app that does not mark it as concealed, Whoprrr will store it until it expires or you clear it. Turn history off, or add the app to the ignore list, if that matters to you.
 
+## Whoprrr Sound in this beta
+
+While Whoprrr Sound is running, another program already running in your Mac account could pose as Whoprrr and listen to what’s playing without macOS asking you. Sound is optional and off by default. This gap will close when Whoprrr is signed with an Apple Developer ID.
+
 ## Permissions
 
 Whoprrr asks only for what your enabled features need and explains each one on the Permissions page and in [docs/permissions.md](docs/permissions.md). Granting a permission lets the app do the thing; it does not send anything anywhere.

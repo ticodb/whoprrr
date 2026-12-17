@@ -18,6 +18,7 @@ if [[ "${1:-}" == sound || "${1:-}" == sound-export-test ]]; then
     NAME=WhopperSoundExportTest
     DEFINES+=(-DWHOPRRR_SOUND_EXPORT_TEST)
   else
+    if [[ "${WHOPRRR_QA:-0}" == 1 ]]; then DEFINES+=(-DWHOPRRR_QA); fi
     FRAMEWORKS+=(-framework Security -framework SystemConfiguration)
     TEAM="${WHOPRRR_TEAM_ID:-}"
     TEAM_SUFFIX='\(([A-Z0-9]{10})\)$'

@@ -60,12 +60,16 @@ static bool ExportCallerAllowed(pid_t pid) {
     // With no Team ID (local/ad hoc), another process of the console user can
     // sign itself with one of these identifiers. PID checks also lack audit-token binding.
     CFStringRef expression = CFSTR(
+#ifdef WHOPRRR_QA
         "(identifier \"gg.tico.whopper\" or identifier \"gg.tico.whopper.qa.beta\" or "
         "identifier \"gg.tico.whopper.qa.sound\" or identifier \"gg.tico.whopper.qa.call\" or "
         "identifier \"gg.tico.whopper.qa.notify2\" or identifier \"gg.tico.whopper.qa.rebuild\" or "
         "identifier \"gg.tico.whopper.sound-guard\" or identifier \"gg.tico.whopper.qa.beta.sound-guard\" or "
         "identifier \"gg.tico.whopper.qa.sound.sound-guard\" or identifier \"gg.tico.whopper.qa.call.sound-guard\" or "
         "identifier \"gg.tico.whopper.qa.notify2.sound-guard\" or identifier \"gg.tico.whopper.qa.rebuild.sound-guard\")"
+#else
+        "(identifier \"gg.tico.whopper\" or identifier \"gg.tico.whopper.sound-guard\")"
+#endif
 #ifdef WHOPRRR_TEAM_ID
         " and anchor apple generic and certificate leaf[subject.OU] = \"" WHOPRRR_TEAM_ID "\""
 #endif
