@@ -16,6 +16,20 @@ extension UNUserNotificationCenter: BluetoothMicNotificationCenter {
     }
 }
 
+enum PlaybackPause {
+    static let warning = "Whoprrr couldn’t keep your saved app levels. Pause your apps before continuing. Muted apps may play at Mac volume."
+    static let action = "Continue at Mac volume"
+
+    static func request(from previous: OutputEQEngine.SoundState, to next: OutputEQEngine.SoundState) -> UNNotificationRequest? {
+        guard next == .paused, previous != .paused else { return nil }
+        let content = UNMutableNotificationContent()
+        content.title = "Playback paused"
+        content.body = warning
+        content.userInfo["openPlayback"] = true
+        return UNNotificationRequest(identifier: "playback-paused", content: content, trigger: nil)
+    }
+}
+
 @MainActor
 enum BluetoothMicNotification {
     private static let logger = Logger(subsystem: "gg.tico.whoprrr", category: "audio")
@@ -44,7 +58,8 @@ enum BluetoothMicNotification {
     ) async {
         var status = await center.authorizationStatus()
         guard isEnabled() else { return }
-        if status == .notDetermined {
+        // Only the existing Bluetooth microphone warning may prompt.
+        if status == .notDetermined, request.content.userInfo["appBundleID"] != nil {
             let granted: Bool
             do { granted = try await center.requestAuthorization(options: [.alert]) }
             catch {
@@ -69,7 +84,7 @@ enum BluetoothMicNotification {
         do { try await center.add(request) }
         catch {
             let error = error as NSError
-            logger.error("Bluetooth microphone warning could not be posted: \(error.domain, privacy: .public) (\(error.code))")
+            logger.error("Audio warning could not be posted: \(error.domain, privacy: .public) (\(error.code))")
         }
     }
 
@@ -83,11 +98,16 @@ enum BluetoothMicNotification {
     static func handleResponse(
         action: String,
         userInfo: [AnyHashable: Any],
+        openPlayback: @MainActor () -> Void = {
+            Shared.nav.audioSection = .sound
+            Shared.openSection(.feature(.audio))
+        },
         activate: @MainActor (String, pid_t?) -> Bool = { activateCallApp(bundleID: $0, pid: $1) },
         open: @MainActor (String) -> Void = { openCallApp(bundleID: $0) }
     ) {
-        guard action == UNNotificationDefaultActionIdentifier,
-              let bundleID = userInfo["appBundleID"] as? String, !bundleID.isEmpty else { return }
+        guard action == UNNotificationDefaultActionIdentifier else { return }
+        if userInfo["openPlayback"] as? Bool == true { openPlayback(); return }
+        guard let bundleID = userInfo["appBundleID"] as? String, !bundleID.isEmpty else { return }
         if !activate(bundleID, userInfo["appPID"] as? pid_t) { open(bundleID) }
     }
 

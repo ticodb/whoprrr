@@ -13,11 +13,15 @@ jobs:
         run: swift build
       - name: Test
         run: swift test
-      - name: Virtual mic driver
+      - name: Offline HAL driver tests
         run: |
           ./Driver/build-driver.sh
+          ./Driver/build-driver.sh sound
+          ./Driver/build-driver.sh sound-export-test
           clang -o Driver/build/driver_test Driver/test/driver_test.c -framework CoreAudio -framework CoreFoundation
           Driver/build/driver_test Driver/build/WhopperMic.driver
+          Driver/build/driver_test Driver/build/WhopperSound.driver --sound
+          Driver/build/driver_test Driver/build/WhopperSoundExportTest.driver --export
       - name: App bundle (ad-hoc)
         run: SIGN_IDENTITY="-" ./scripts/build-app.sh
       - uses: actions/upload-artifact@v4

@@ -49,9 +49,11 @@ On the first launch of a new build, Whoprrr checks quietly while your features r
 
 ### Optional playback route
 
-Open **Audio → Whoprrr Sound** to try a beta route for Mac playback. Install the driver, turn on the equalizer, and choose **Try Whoprrr Sound**. Installation requires administrator approval and briefly interrupts playback. The route processes apps that use your Mac’s default output.
+Pause playback. In **Audio → Playback → Driver settings**, choose **Install driver** or **Update driver**. Beta 28 requires Sound driver v7. macOS asks for administrator approval and briefly interrupts audio. The Mic driver is unchanged from beta 27.
 
-Close other copies of Whoprrr before starting Sound. Choose **Return to standard playback** to restore the previous output. Apps routed directly to a device keep playing there. Some browser audio may appear under a helper process in the mixer.
+Turn on **Equalizer**. In **Playback**, choose **Try Whoprrr Sound** for one session or turn on **Use Whoprrr Sound by default**. Both are optional. Allow the Whoprrr background item if macOS asks. If Sound stays off after updating, choose **Retry Whoprrr Sound**. If needed, quit and reopen Whoprrr and try again.
+
+Close other copies of Whoprrr before starting Sound. Choose **Return to standard playback** to switch back and turn off automatic startup. Apps routed directly to a device keep playing there. Some browser audio may appear under a helper process in the mixer.
 
 ## Add a TV
 

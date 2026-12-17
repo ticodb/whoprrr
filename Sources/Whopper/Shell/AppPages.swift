@@ -70,7 +70,7 @@ final class WindowNav: ObservableObject {
     @Published var userSheet: UserSheet?
     @Published var showsSettingsFinder = false
     @Published var finderAnchor: String?
-    @Published var audioSection: AudioSection = AppInfo.soundEnabled ? .sound : .equalizer
+    @Published var audioSection: AudioSection = .sound
     @Published var selectedRecipe: UUID?
     /// Questions that belong to the main window wait until it is on screen.
     @Published var windowOpen = false

@@ -43,11 +43,13 @@ enum Shared {
 
     static func openSection(_ page: AppPage) {
         guard let placement = drawer.visiblePlacement else { showWindow(page: page); return }
+        AudioModel.logger.notice("audio drawer action=open-section")
         if nav.drawerPage == nil { drawer.resizeForSection(placement.sectionSize) }
         nav.openDrawerSection(page)
     }
 
     static func closeDrawerSection() {
+        AudioModel.logger.notice("audio drawer action=return-to-overview")
         drawer.resizeForOverview()
         nav.returnToOverview()
     }
@@ -465,7 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let didStart = ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1"
         LicenseController.shared.refreshTrial(persist: true)
         Shared.audio.flushMixerSettings()
-        if didStart { Shared.audio.stopEQ() }
+        if didStart { Shared.audio.eqEngine.stopForQuit() }
         Shared.saveBar.noteLeaving()
         Shared.backups.endEditingVisit()
         UpdateController.shared.backUpBeforeQuit()
@@ -506,6 +508,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // WHOPPER_RENDER_ICON=/dir writes the brand artwork (iconset, icns, PNGs) and exits. See docs/brand.
         if let dir = ProcessInfo.processInfo.environment["WHOPPER_RENDER_ICON"] { BrandAssets.render(to: dir); NSApp.terminate(nil); return }
         // WHOPPER_NO_START=1 renders the UI without starting any background feature (used for screenshots).
+        if ProcessInfo.processInfo.environment["WHOPPER_NO_START"] != "1" { Shared.audio.startSleepPolicy() }
         Shared.startRecipes()
         Shared.startPermissionRefresh()
         UpdateController.shared.start()
@@ -631,6 +634,7 @@ struct WhopperApp: App {
             let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             let profile: String
             switch Bundle.main.bundleIdentifier {
+            case "gg.tico.whopper.qa.sound": profile = "Whoprrr Sound QA"
             case "gg.tico.whopper.qa.call": profile = "Whopper Call QA"
             case "gg.tico.whopper.qa.notify2": profile = "Whopper Notify QA 2"
             case "gg.tico.whopper.qa.rebuild": profile = "Whopper Rebuild QA"

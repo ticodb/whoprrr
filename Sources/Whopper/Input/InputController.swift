@@ -75,7 +75,13 @@ final class InputController: ObservableObject {
     /// The system actions, in the same shape as `commands`, for menus.
     var systemActions: [SystemActions.Action] { SystemActions.all }
 
+    private var firstActivation = true
+
     func setActive(_ on: Bool) {
+        // The launch subscription also fires when Keys and mouse is off or the rule was removed.
+        // No-start screenshot runs never enter this path.
+        if firstActivation && !on { HIDUtil.shared.restore() }
+        firstActivation = false
         guard on != active else { return }
         active = on
         if on { applySettings() } else { stopAll() }

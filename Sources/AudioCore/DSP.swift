@@ -1,4 +1,5 @@
 import Foundation
+import CMixerDSP
 
 /// Second-order IIR section (RBJ cookbook), direct form II transposed. One instance per channel.
 public struct BiquadCoefficients: Equatable, Sendable {
@@ -88,12 +89,37 @@ public struct EQProfile: Codable, Equatable, Sendable {
 /// Stereo EQ + preamp + soft limiter. `process` is real-time safe; `update` may be called from any thread.
 public final class EQProcessor: @unchecked Sendable {
     private let sampleRate: Double
-    private var sections: [BiquadCoefficients] = []
-    private var stateL: [BiquadState] = [], stateR: [BiquadState] = []
-    private var gain: Float = 1
-    private var bypass = true
-    private var pending: (sections: [BiquadCoefficients], gain: Float, bypass: Bool)?
-    private var lock = os_unfair_lock()
+    private struct Section {
+        let coefficients: BiquadCoefficients
+        var left = BiquadState()
+        var right = BiquadState()
+    }
+
+    private final class Configuration {
+        let sections: UnsafeMutableBufferPointer<Section>
+        let gain: Float
+        let bypass: Bool
+
+        init(_ profile: EQProfile, sampleRate: Double) {
+            let bands = profile.bands.filter { abs($0.gainDB) >= 0.05 || $0.kind == .highPass || $0.kind == .lowPass }
+            sections = .allocate(capacity: bands.count)
+            for (index, band) in bands.enumerated() {
+                sections.baseAddress!.advanced(by: index).initialize(to: Section(
+                    coefficients: BiquadCoefficients(band.kind, freq: band.freq, gainDB: band.gainDB,
+                                                     q: band.q, sampleRate: sampleRate)))
+            }
+            gain = Float(pow(10, profile.preampDB / 20))
+            bypass = !profile.enabled || (bands.isEmpty && abs(profile.preampDB) < 0.01)
+        }
+
+        deinit {
+            sections.deinitialize()
+            sections.deallocate()
+        }
+    }
+
+    private let mailbox = whoprrr_render_mailbox_create { Unmanaged<Configuration>.fromOpaque($0!).release() }!
+    private var active: OpaquePointer?
     private let measuresPeak: Bool
     /// Highest absolute sample seen since the last read when standalone metering is enabled.
     public private(set) var peak: Float = 0
@@ -104,44 +130,56 @@ public final class EQProcessor: @unchecked Sendable {
     }
 
     public func update(_ p: EQProfile) {
-        let active = p.bands.filter { abs($0.gainDB) >= 0.05 || $0.kind == .highPass || $0.kind == .lowPass }
-        let secs = active.map { BiquadCoefficients($0.kind, freq: $0.freq, gainDB: $0.gainDB, q: $0.q, sampleRate: sampleRate) }
-        let g = Float(pow(10, p.preampDB / 20))
-        let byp = !p.enabled || (secs.isEmpty && abs(p.preampDB) < 0.01)
-        os_unfair_lock_lock(&lock); pending = (secs, g, byp); os_unfair_lock_unlock(&lock)
+        let configuration = Configuration(p, sampleRate: sampleRate)
+        whoprrr_render_publish(mailbox, Unmanaged.passRetained(configuration).toOpaque())
     }
 
-    /// Takes any new settings if the lock is free (never blocks the audio thread).
-    private func adopt() {
-        guard os_unfair_lock_trylock(&lock) else { return }
-        defer { os_unfair_lock_unlock(&lock) }
-        guard let p = pending else { return }
-        pending = nil
-        if p.sections.count != sections.count { stateL = Array(repeating: BiquadState(), count: p.sections.count); stateR = stateL }
-        sections = p.sections; gain = p.gain; bypass = p.bypass
+    deinit {
+        whoprrr_render_retire(mailbox, active)
+        whoprrr_render_mailbox_destroy(mailbox)
+    }
+
+    private func configuration() -> Configuration? {
+        if let next = whoprrr_render_take(mailbox) {
+            if let active {
+                let old = Unmanaged<Configuration>.fromOpaque(whoprrr_render_value(active)).takeUnretainedValue().sections
+                let new = Unmanaged<Configuration>.fromOpaque(whoprrr_render_value(next)).takeUnretainedValue().sections
+                if old.count == new.count {
+                    for i in new.indices {
+                        new[i].left = old[i].left
+                        new[i].right = old[i].right
+                    }
+                }
+                whoprrr_render_retire(mailbox, active)
+            }
+            active = next
+        }
+        return active.map { Unmanaged<Configuration>.fromOpaque(whoprrr_render_value($0)).takeUnretainedValue() }
     }
 
     public func takePeak() -> Float { let p = peak; peak = 0; return p }
 
     /// In-place on two channel buffers.
     public func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
-        adopt()
-        if bypass {
+        guard let configuration = configuration(), !configuration.bypass else {
             if measuresPeak { recordPeak(left, right, frames: frames) }
             return
         }
-        for (k, c) in sections.enumerated() {
-            var sl = stateL[k], sr = stateR[k]
+        let sections = configuration.sections
+        for k in sections.indices {
+            let c = sections[k].coefficients
+            var sl = sections[k].left, sr = sections[k].right
             for i in 0..<frames {
                 let xl = Double(left[i]), yl = c.b0 * xl + sl.z1
                 sl.z1 = c.b1 * xl - c.a1 * yl + sl.z2; sl.z2 = c.b2 * xl - c.a2 * yl; left[i] = Float(yl)
                 let xr = Double(right[i]), yr = c.b0 * xr + sr.z1
                 sr.z1 = c.b1 * xr - c.a1 * yr + sr.z2; sr.z2 = c.b2 * xr - c.a2 * yr; right[i] = Float(yr)
             }
-            stateL[k] = sl; stateR[k] = sr
+            sections[k].left = sl; sections[k].right = sr
         }
         for i in 0..<frames {
-            left[i] = Self.softLimit(left[i] * gain); right[i] = Self.softLimit(right[i] * gain)
+            left[i] = Self.softLimit(left[i] * configuration.gain)
+            right[i] = Self.softLimit(right[i] * configuration.gain)
         }
         if measuresPeak { recordPeak(left, right, frames: frames) }
     }
@@ -246,7 +284,7 @@ public struct OutputDynamicsSettings: Codable, Equatable, Sendable {
 
 /// Stereo-linked compressor followed by a peak limiter. One gain for both channels, so the stereo image does not move.
 public final class StereoDynamics: @unchecked Sendable {
-    private struct Coefficients {
+    private final class Coefficients {
         let compressor: CompressorSettings
         let limiterEnabled: Bool
         let attack: Double
@@ -277,29 +315,31 @@ public final class StereoDynamics: @unchecked Sendable {
     }
 
     private let sampleRate: Double
-    private var coefficients: Coefficients
+    private let mailbox = whoprrr_render_mailbox_create { Unmanaged<Coefficients>.fromOpaque($0!).release() }!
+    private var active: OpaquePointer?
     private var cEnv = 0.0, limGain = 1.0
-    private var lock = os_unfair_lock()
-    private var pending: Coefficients?
 
     public init(sampleRate: Double) {
         self.sampleRate = sampleRate
-        coefficients = Coefficients(OutputDynamicsSettings(), sampleRate: sampleRate)
     }
 
     public func update(_ settings: OutputDynamicsSettings) {
         let next = Coefficients(settings, sampleRate: sampleRate)
-        os_unfair_lock_lock(&lock)
-        pending = next
-        os_unfair_lock_unlock(&lock)
+        whoprrr_render_publish(mailbox, Unmanaged.passRetained(next).toOpaque())
+    }
+
+    deinit {
+        whoprrr_render_retire(mailbox, active)
+        whoprrr_render_mailbox_destroy(mailbox)
     }
 
     public func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
-        if os_unfair_lock_trylock(&lock) {
-            if let next = pending { coefficients = next; pending = nil }
-            os_unfair_lock_unlock(&lock)
+        if let next = whoprrr_render_take(mailbox) {
+            whoprrr_render_retire(mailbox, active)
+            active = next
         }
-        let c = coefficients
+        guard let active else { return }
+        let c = Unmanaged<Coefficients>.fromOpaque(whoprrr_render_value(active)).takeUnretainedValue()
         guard c.isActive else { cEnv = 0; limGain = 1; return }
         for i in 0..<frames {
             var l = Double(left[i]), r = Double(right[i])

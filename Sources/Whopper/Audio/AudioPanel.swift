@@ -17,14 +17,19 @@ struct AudioPanel: View {
             }
             if !isMainWindow {
                 Picker("Audio section", selection: $nav.audioSection) {
-                    ForEach(AudioSection.allCases.filter { ($0 != .sound || AppInfo.soundEnabled) && ($0 != .mixer || AppInfo.mixerEnabled) }) {
+                    ForEach(AudioSection.allCases.filter { $0 != .mixer || AppInfo.mixerEnabled }) {
                         Text($0.title).tag($0)
                     }
                 }
                 .pickerStyle(.menu)
             }
             switch nav.audioSection {
-            case .sound: if AppInfo.soundEnabled { soundSection } else { eqSection }
+            case .sound:
+                if AppInfo.soundEnabled { soundSection }
+                else {
+                    PlaybackReadout()
+                    sleepControl
+                }
             case .mixer:
                 if AppInfo.mixerEnabled { MixerSection() }
                 else { Text("This build keeps per-app levels for a later build.").font(Brand.caption) }
@@ -55,15 +60,27 @@ struct AudioPanel: View {
         }
     }
 
+    private var soundStartTitle: String {
+        if case .failed = m.soundState { return "Retry Whoprrr Sound" }
+        return m.settings.useSoundByDefault ? "Start Whoprrr Sound" : "Try Whoprrr Sound"
+    }
+
     private var soundSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             PlaybackReadout(showPrivacy: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Use Whoprrr Sound by default", isOn: Binding(
+                    get: { m.settings.useSoundByDefault }, set: m.setSoundByDefault
+                ))
+                Text("macOS shows Whoprrr Sound as the output while the equalizer is on.")
+                    .font(Brand.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            sleepControl
             ViewThatFits(in: .horizontal) {
                 HStack { playbackActions }
                 VStack(alignment: .leading, spacing: 7) { playbackActions }
             }
-            Text("Use your Mac volume keys for listening level. App volumes balances individual apps before the mix.")
-                .font(Brand.caption).foregroundStyle(.secondary)
             if let transition = m.lastSoundTransition {
                 DisclosureRow("Last playback change") {
                     Text(transition).font(Brand.caption).fixedSize(horizontal: false, vertical: true).padding(.top, 4)
@@ -79,11 +96,11 @@ struct AudioPanel: View {
                         Text(message).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
                     }
                     switch m.soundState {
-                    case .running, .reconnecting, .starting:
+                    case .running, .reconnecting, .starting, .waitingToReturn, .paused:
                         Text("Return to standard playback to change the driver.").font(Brand.caption).foregroundStyle(.secondary)
                     case .off, .failed:
                         HStack {
-                            if m.soundDriver != .ready {
+                            if m.soundDriver != .ready || m.soundDriverUpdateAvailable {
                                 Button(m.soundDriver == .missing ? "Install driver" : "Update driver") {
                                     changeSoundDriver(install: true)
                                 }.buttonStyle(.brandQuiet)
@@ -102,13 +119,17 @@ struct AudioPanel: View {
         switch m.soundState {
         case .starting, .running, .reconnecting:
             Button("Return to standard playback") { m.stopSound() }.buttonStyle(.brandQuiet)
+        case .paused:
+            Button(PlaybackPause.action) { m.eqEngine.continueAtMacVolume() }.buttonStyle(.brandQuiet)
+        case .waitingToReturn:
+            EmptyView()
         case .off, .failed:
             if m.soundDriver != .ready {
                 Button("Open driver settings") { soundDetails = true }.buttonStyle(.brandQuiet)
             } else if !m.settings.eq.enabled {
                 Button("Open Equalizer") { nav.audioSection = .equalizer }.buttonStyle(.brandQuiet)
             } else {
-                Button(m.lastSoundTransition == nil ? "Try Whoprrr Sound" : "Retry Whoprrr Sound") { m.startSound() }
+                Button(soundStartTitle) { m.startSound() }
                     .buttonStyle(.brandQuiet).disabled(!m.canStartSound)
             }
         }
@@ -119,13 +140,13 @@ struct AudioPanel: View {
     private var driverStatus: String {
         switch m.soundDriver {
         case .missing: return "Whoprrr Sound driver is not installed."
-        case .needsUpdate: return "Whoprrr Sound driver update available."
+        case .needsUpdate: return "Whoprrr Sound needs driver v\(SoundOutput.minimumDriverVersion). Update it here to use Whoprrr Sound."
         case .ready: return "Whoprrr Sound driver installed."
         }
     }
 
     private func changeSoundDriver(install: Bool) {
-        let action = install ? (m.soundDriver == .needsUpdate ? "Update" : "Install") : "Remove"
+        let action = install ? (m.soundDriver == .missing ? "Install" : "Update") : "Remove"
         Shared.confirm("\(action) the Whoprrr Sound driver?",
                        message: install
                         ? "macOS asks for administrator approval. Playback briefly stops while macOS loads the driver."
@@ -183,6 +204,15 @@ struct AudioPanel: View {
         }
     }
 
+    private var sleepControl: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Keep this Mac awake", isOn: Binding(get: { m.keepMacAwake }, set: m.setKeepMacAwake))
+            Text("Stops idle sleep while Whoprrr’s audio is on. Apps that are playing keep the Mac awake either way.")
+                .font(Brand.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     // MARK: Keep-alive
 
     private var keepAliveSection: some View {
@@ -204,6 +234,11 @@ struct AudioPanel: View {
                 }
                 ForEach(offline, id: \.self) { uid in
                     KeepAliveRow(uid: uid, name: m.name(for: uid), connected: false, bluetooth: false)
+                }
+                if !m.keepMacAwake, !offline.isEmpty || outputs.contains(where: { m.keepAliveSettings($0.uid).enabled }) {
+                    Text("The tone stops while your Mac sleeps.")
+                        .font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -241,16 +276,24 @@ struct PlaybackReadout: View {
         BrandCard {
             Label(audio.playbackRoute, systemImage: "speaker.wave.2").font(Brand.headline)
             Text("Physical output: \(audio.playbackOutputName)").font(Brand.callout)
+            if case .paused = audio.soundState {
+                Text(PlaybackPause.warning)
+                    .font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text).fixedSize(horizontal: false, vertical: true)
+            }
             if case .failed(let reason) = audio.soundState {
                 Text(reason).font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if case .waitingToReturn(_, _, let failure) = audio.soundState {
+                Text(failure ?? "Whoprrr Sound is waiting to switch so your apps stay at their saved levels.")
+                    .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if audio.settings.eq.enabled && AppInfo.mixerEnabled {
                 Text(audio.appLevelsAreActive ? "App levels are active for captured audio." : "App levels are saved. They’ll apply when audio processing resumes.")
                     .font(Brand.caption).foregroundStyle(.secondary)
             }
-            if showPrivacy, case .running = audio.soundState {
-                Divider()
-                Text("macOS may show the orange microphone indicator while Sound uses its virtual playback input. This route does not open your physical microphone. Whoprrr processes playback on this Mac.")
+            if showPrivacy, audio.soundUsesBackup {
+                Text("macOS shows the microphone light while Sound uses its backup path. Whoprrr isn't recording.")
                     .font(Brand.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }

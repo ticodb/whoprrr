@@ -26,6 +26,9 @@ All in `~/Library/Application Support/Whopper/` (the folder keeps the project's 
 
 | File | Contents |
 |---|---|
+| `audio-power.json` | Keep this Mac awake, saved only on this Mac |
+| `hid-recovery.json` | Key replacements before and during a remap, so Whoprrr can undo its changes after a crash |
+| `~/Library/Application Support/Whoprrr Sound Recovery/` | Playback recovery state, including the output, volume limits, app path and session identifiers |
 | `input.json` | Your key and mouse rules and key replacements |
 | `audio.json` | Equalizer, app volumes and mutes, effects, plugin chains and their saved plugin settings, mic and routing settings, device names last seen |
 | `windows.json`, `clipboard.json` | Settings for those modules |
@@ -46,13 +49,18 @@ These are plain, unencrypted files readable by your user account. Anyone with ac
 - You can ignore specific apps, turn off images and files, cap the number of items, set an expiry, and clear history at any time.
 - If you copy a secret from an app that does not mark it as concealed, Whoprrr will store it until it expires or you clear it. Turn history off, or add the app to the ignore list, if that matters to you.
 
+## Whoprrr Sound in this beta
+
+While Whoprrr Sound is running, another program already running in your Mac account could pose as Whoprrr and listen to what’s playing without macOS asking you. Sound is optional and off by default. This gap will close when Whoprrr is signed with an Apple Developer ID.
+
 ## Permissions
 
 Whoprrr asks only for what your enabled features need and explains each one on the Permissions page and in [docs/permissions.md](docs/permissions.md). Granting a permission lets the app do the thing; it does not send anything anywhere.
 
 ## System changes it can make
 
-- Installs `Whoprrr Mic` into `/Library/Audio/Plug-Ins/HAL/` only when you press Install (administrator password; audio restarts briefly). Remove it from the same page or with `scripts/uninstall.sh`.
+- Installs the optional Whoprrr Mic and Whoprrr Sound drivers in `/Library/Audio/Plug-Ins/HAL/` with administrator approval. Audio restarts briefly. Remove each driver from its settings page.
+- Starting Whoprrr Sound sets up a background item in `~/Library/LaunchAgents/` and a per-user copy of the recovery program in `/Users/Shared/`. It can play audio and reopen Whoprrr after a crash. See [uninstall instructions](docs/uninstall.md).
 - Sets key replacements with `hidutil` while running (Caps Lock etc.) and removes them on quit.
 - Temporarily takes over Logitech buttons that have a rule, and releases them on quit.
 - Creates private audio devices while the equalizer or microphone engine runs.
