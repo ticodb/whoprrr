@@ -3,6 +3,7 @@ import AVFoundation
 import AudioToolbox
 import CoreAudioKit
 import AppKit
+import CMixerDSP
 
 /// One effect plugin in a chain, as saved in settings: which Audio Unit, whether it is on, and its state (the plugin's
 /// own settings and preset, so the chain comes back exactly as it was).
@@ -36,6 +37,14 @@ public struct PluginSlot: Codable, Equatable, Sendable, Identifiable {
 
     public init(name: String, manufacturer: String, type: UInt32, subtype: UInt32, manufacturerCode: UInt32) {
         self.name = name; self.manufacturer = manufacturer; self.type = type; self.subtype = subtype; self.manufacturerCode = manufacturerCode
+    }
+
+    static func sameRenderOrder(_ previous: [PluginSlot], _ next: [PluginSlot]) -> Bool {
+        previous.filter(\.enabled).elementsEqual(next.filter(\.enabled), by: { $0.matchesInstance($1) })
+    }
+
+    fileprivate func matchesInstance(_ other: PluginSlot) -> Bool {
+        id == other.id && sameComponent(as: other) && inProcess == other.inProcess
     }
 
     var description: AudioComponentDescription {
@@ -132,27 +141,33 @@ public struct PluginControls: Equatable, Sendable {
 final class HostedPlugin {
     let slot: PluginSlot
     let node: AVAudioUnit
-    var enabled: Bool
     var appliedState: Data?
     var au: AUAudioUnit { node.auAudioUnit }
-    init(slot: PluginSlot, node: AVAudioUnit) { self.slot = slot; self.node = node; enabled = slot.enabled }
+    init(slot: PluginSlot, node: AVAudioUnit) { self.slot = slot; self.node = node }
+
+    deinit {
+        MixerTrace.logger.notice("audio AU uninstantiate slot=\(self.slot.id, privacy: .public)")
+    }
 }
 
 /// One running engine wired as input -> plugins -> output, driven by hand from the audio thread.
 final class RackSession {
     static let maxFrames = 4096
     let engine = AVAudioEngine()
-    let rate: Double
-    let order: [UUID]
-    private let inL = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames), inR = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames)
+    private let plugins: [HostedPlugin]
+    private let inL: UnsafeMutablePointer<Float>, inR: UnsafeMutablePointer<Float>
     private let inList: UnsafeMutablePointer<AudioBufferList>
     private let outBuf: AVAudioPCMBuffer
     private let render: AVAudioEngineManualRenderingBlock
 
     init(plugins: [HostedPlugin], rate: Double) throws {
-        self.rate = rate; order = plugins.map(\.slot.id)
+        self.plugins = plugins
         let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 2, interleaved: false)!
         try engine.enableManualRenderingMode(.realtime, format: fmt, maximumFrameCount: AVAudioFrameCount(Self.maxFrames))
+        inL = .allocate(capacity: Self.maxFrames)
+        inR = .allocate(capacity: Self.maxFrames)
+        inL.initialize(repeating: 0, count: Self.maxFrames)
+        inR.initialize(repeating: 0, count: Self.maxFrames)
         let raw = UnsafeMutableRawPointer.allocate(byteCount: MemoryLayout<AudioBufferList>.size + MemoryLayout<AudioBuffer>.size, alignment: 16)
         inList = raw.bindMemory(to: AudioBufferList.self, capacity: 1)
         outBuf = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: AVAudioFrameCount(Self.maxFrames))!
@@ -171,11 +186,16 @@ final class RackSession {
         }
         engine.connect(prev, to: engine.mainMixerNode, format: fmt)
         render = engine.manualRenderingBlock
-        try engine.start()
+        do { try engine.start() }
+        catch {
+            stop()
+            throw error
+        }
     }
 
     /// Real-time: runs `frames` of planar stereo through the plugins, in place.
-    func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
+    func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) -> UInt32 {
+        var failures: UInt32 = 0
         var done = 0
         while done < frames {
             let n = min(frames - done, Self.maxFrames)
@@ -185,12 +205,15 @@ final class RackSession {
             let st = render(AVAudioFrameCount(n), outBuf.mutableAudioBufferList, &err)
             if st == .success, let ch = outBuf.floatChannelData {
                 (left + done).update(from: ch[0], count: n); (right + done).update(from: ch[1], count: n)
+            } else {
+                failures += 1
             }
             done += n
         }
+        return failures
     }
 
-    func stop(detaching plugins: [HostedPlugin]) {
+    func stop() {
         engine.stop()
         for p in plugins where p.node.engine === engine { engine.detach(p.node) }
     }
@@ -201,6 +224,8 @@ final class RackSession {
 /// An ordered chain of effect plugins. Loads them off the audio thread, runs them on it, and keeps their state.
 public final class PluginRack: @unchecked Sendable {
     private var lock = os_unfair_lock()
+    private let renderSession = whoprrr_render_session_create()!
+    // Owned by queue and kept alive until the C reader has left the render callback.
     private var session: RackSession?
     private var statuses: [UUID: PluginStatus] = [:]
     private let queue = DispatchQueue(label: "gg.tico.whopper.pluginrack")
@@ -208,73 +233,108 @@ public final class PluginRack: @unchecked Sendable {
     private var hosted: [UUID: HostedPlugin] = [:]
     private var desired: [PluginSlot] = []
     private var rate: Double = 48000
-    private var generation = 0
+    private var loading: [UUID: UUID] = [:]
+    private var needsRebuild = false
     private var windows: [UUID: NSWindow] = [:]
     public var onStatus: (@Sendable ([UUID: PluginStatus]) -> Void)?
 
     public init() {}
 
     public var status: [UUID: PluginStatus] { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return statuses }
-    public var isEmpty: Bool { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return session == nil }
+    public var isEmpty: Bool { !whoprrr_render_session_available(renderSession) }
 
-    /// Makes the rack match `slots`: loads new plugins, drops removed ones, reorders, and applies on/off and state.
+    deinit {
+        install(nil)
+        whoprrr_render_session_destroy(renderSession)
+    }
+
+    /// Makes the rack match the saved slots. Parameter state alone keeps the running graph.
     public func apply(slots: [PluginSlot], sampleRate: Double) {
-        queue.async { [self] in
-            desired = slots; rate = sampleRate
-            generation += 1; let gen = generation
+        queue.async { [self] in applyOnQueue(slots, sampleRate: sampleRate) }
+    }
 
-            // Drop plugins that are gone or whose component or loading mode changed.
-            for (id, h) in hosted where !slots.contains(where: { $0.id == id && $0.sameComponent(as: h.slot) && $0.inProcess == h.slot.inProcess }) {
-                closeEditor(id); hosted[id] = nil; _ = h
-            }
-            // Apply state and on/off to the ones we keep.
-            for s in slots {
-                guard let h = hosted[s.id] else { continue }
-                h.enabled = s.enabled
-                if let st = s.state, st != h.appliedState { restore(st, into: h.au); h.appliedState = st }
-            }
-            let missing = slots.filter { hosted[$0.id] == nil }
-            os_unfair_lock_lock(&lock)
-            statuses = statuses.filter { id, _ in slots.contains { $0.id == id } }
-            for s in missing { statuses[s.id] = .loading }
-            os_unfair_lock_unlock(&lock)
-            publish()
+    private func applyOnQueue(_ slots: [PluginSlot], sampleRate: Double) {
+        let previous = desired
+        let graphChanged = rate != sampleRate || !PluginSlot.sameRenderOrder(previous, slots)
+        needsRebuild = needsRebuild || graphChanged
+        desired = slots
+        rate = sampleRate
 
-            guard !missing.isEmpty else { rebuild(gen); return }
-            let group = DispatchGroup()
-            for s in missing {
-                group.enter()
-                instantiate(s) { [self] result in
-                    self.queue.async {
-                        switch result {
-                        case .success(let h): self.hosted[s.id] = h
-                        case .failure(let e): self.setStatus(s.id, .failed(Self.explain(e, inProcess: s.inProcess)))
+        for old in previous where !slots.contains(where: { $0.matchesInstance(old) }) {
+            loading[old.id] = nil
+            if hosted.removeValue(forKey: old.id) != nil { closeEditor(old.id) }
+            os_unfair_lock_lock(&lock); statuses[old.id] = nil; os_unfair_lock_unlock(&lock)
+        }
+        for slot in slots {
+            if let h = hosted[slot.id] {
+                if let state = slot.state, state != h.appliedState,
+                   state != previous.first(where: { $0.matchesInstance(slot) })?.state {
+                    restore(state, into: h.au)
+                    h.appliedState = state
+                }
+                continue
+            }
+            guard loading[slot.id] == nil else { continue }
+            // A state snapshot should not retry a failed load. A topology edit or explicit reapply can.
+            let alreadyRequested = previous.contains { $0.matchesInstance(slot) }
+            guard !alreadyRequested || graphChanged || previous == slots else { continue }
+            let token = UUID()
+            loading[slot.id] = token
+            setStatus(slot.id, .loading, publishNow: false)
+            instantiate(slot) { [self] result in
+                queue.async { [self] in
+                    guard loading[slot.id] == token,
+                          let latest = desired.first(where: { $0.matchesInstance(slot) }) else { return }
+                    loading[slot.id] = nil
+                    switch result {
+                    case .success(let h):
+                        if let state = latest.state, h.appliedState != state {
+                            restore(state, into: h.au)
+                            h.appliedState = state
                         }
-                        group.leave()
+                        hosted[slot.id] = h
+                        needsRebuild = needsRebuild || latest.enabled
+                        if !latest.enabled { setStatus(slot.id, .ready, publishNow: false) }
+                    case .failure(let error):
+                        setStatus(slot.id, .failed(Self.explain(error, inProcess: slot.inProcess)), publishNow: false)
                     }
+                    finishApply()
                 }
             }
-            group.notify(queue: queue) { [self] in if gen == generation { rebuild(gen) } }
         }
+        finishApply()
     }
 
-    /// Stops and releases every plugin (used when the chain this rack serves is switched off).
-    public func clear() { apply(slots: [], sampleRate: rate) }
+    private func finishApply() {
+        if needsRebuild, !desired.contains(where: { $0.enabled && loading[$0.id] != nil }) {
+            needsRebuild = false
+            rebuild()
+        }
+        publish()
+    }
 
-    /// Real-time: run the chain on planar stereo audio. If the chain is being changed this instant, audio passes through.
+    public func clear() { queue.async { [self] in applyOnQueue([], sampleRate: rate) } }
+
+    /// Runs only a published engine. The control queue waits for any render to finish before stopping it.
     public func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
-        guard os_unfair_lock_trylock(&lock) else { return }
-        let s = session
-        os_unfair_lock_unlock(&lock)
-        s?.process(left: left, right: right, frames: frames)
+        _ = render(left: left, right: right, frames: frames)
     }
 
-    // MARK: Engine
+    func render(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) -> UInt32 {
+        guard let value = whoprrr_render_session_begin(renderSession) else { return 0 }
+        defer { whoprrr_render_session_end(renderSession) }
+        return Unmanaged<RackSession>.fromOpaque(value).takeUnretainedValue().process(left: left, right: right, frames: frames)
+    }
 
-    /// Builds a fresh engine for the enabled, loaded plugins and swaps it in. Audio passes through while it is built.
-    private func rebuild(_ gen: Int) {
-        os_unfair_lock_lock(&lock); let old = session; session = nil; os_unfair_lock_unlock(&lock)
-        old?.stop(detaching: Array(hosted.values))
+    private func install(_ next: RackSession?) {
+        whoprrr_render_session_replace(renderSession, next.map { Unmanaged.passUnretained($0).toOpaque() })
+        session?.stop()
+        session = next
+    }
+
+    private func rebuild() {
+        MixerTrace.logger.notice("audio rack rebuild slots=\(self.desired.count) rate=\(self.rate)")
+        install(nil)
         var chain = desired.filter(\.enabled).compactMap { hosted[$0.id] }
         for s in desired { if hosted[s.id] != nil { setStatus(s.id, .ready, publishNow: false) } }
         // AVAudioEngine raises an uncatchable exception when a node cannot take the format, so check first.
@@ -282,20 +342,19 @@ public final class PluginRack: @unchecked Sendable {
             if let why = Self.incompatibility(p, rate: rate) { setStatus(p.slot.id, .failed(why), publishNow: false); return false }
             return true
         }
-        defer { publish() }
         guard !chain.isEmpty else { return }
         do {
             let new = try RackSession(plugins: chain, rate: rate)
-            os_unfair_lock_lock(&lock); session = new; os_unfair_lock_unlock(&lock)
+            install(new)
         } catch {
             // Find the plugin that will not run, mark it, and build without it.
             var good: [HostedPlugin] = []
             for p in chain {
-                if let probe = try? RackSession(plugins: [p], rate: rate) { probe.stop(detaching: [p]); good.append(p) }
+                if let probe = try? RackSession(plugins: [p], rate: rate) { probe.stop(); good.append(p) }
                 else { setStatus(p.slot.id, .failed("It would not start (\(error.localizedDescription)). Try “Run inside Whoprrr”."), publishNow: false) }
             }
             if !good.isEmpty, let new = try? RackSession(plugins: good, rate: rate) {
-                os_unfair_lock_lock(&lock); session = new; os_unfair_lock_unlock(&lock)
+                install(new)
             }
         }
     }
@@ -367,6 +426,7 @@ public final class PluginRack: @unchecked Sendable {
         queue.async { [self] in
             guard value.isFinite, let parameter = hosted[id]?.au.parameterTree?.parameter(withAddress: address),
                   parameter.flags.contains(.flag_IsWritable), parameter.minValue <= parameter.maxValue else { return }
+            MixerTrace.logger.notice("audio effects change kind=AU-parameter slot=\(id, privacy: .public) address=\(address)")
             parameter.setValue(min(max(value, parameter.minValue), parameter.maxValue), originator: nil)
         }
     }
@@ -374,6 +434,7 @@ public final class PluginRack: @unchecked Sendable {
     public func setFactoryPreset(_ number: Int, in id: UUID) {
         queue.async { [self] in
             guard let au = hosted[id]?.au, let preset = au.factoryPresets?.first(where: { $0.number == number }) else { return }
+            MixerTrace.logger.notice("audio effects change kind=AU-preset slot=\(id, privacy: .public) preset=\(number)")
             au.currentPreset = preset
         }
     }
@@ -384,6 +445,7 @@ public final class PluginRack: @unchecked Sendable {
     public func openEditor(_ id: UUID, onClose: @escaping @Sendable () -> Void) {
         if let w = windows[id] { w.makeKeyAndOrderFront(nil); return }
         guard let h = queue.sync(execute: { hosted[id] }) else { return }
+        MixerTrace.logger.notice("audio AU editor open slot=\(id, privacy: .public)")
         h.au.requestViewController { [self] vc in
             DispatchQueue.main.async {
                 let controller: NSViewController
@@ -396,6 +458,7 @@ public final class PluginRack: @unchecked Sendable {
                 let w = NSWindow(contentViewController: controller)
                 w.title = h.slot.name; w.styleMask.insert(.closable); w.isReleasedWhenClosed = false
                 NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+                    MixerTrace.logger.notice("audio AU editor close slot=\(id, privacy: .public)")
                     self?.windows[id] = nil; onClose()
                 }
                 self.windows[id] = w
@@ -448,11 +511,10 @@ public final class PluginRack: @unchecked Sendable {
 
     private func instantiate(_ slot: PluginSlot, completion: @escaping (Result<HostedPlugin, Error>) -> Void) {
         let options: AudioComponentInstantiationOptions = slot.inProcess ? [.loadInProcess] : [.loadOutOfProcess]
-        AVAudioUnit.instantiate(with: slot.description, options: options) { [self] node, error in
+        MixerTrace.logger.notice("audio AU instantiate slot=\(slot.id, privacy: .public) in_process=\(slot.inProcess)")
+        AVAudioUnit.instantiate(with: slot.description, options: options) { node, error in
             guard let node else { completion(.failure(error ?? NSError(domain: "Whoprrr", code: 2))); return }
-            let h = HostedPlugin(slot: slot, node: node)
-            if let st = slot.state { restore(st, into: node.auAudioUnit); h.appliedState = st }
-            completion(.success(h))
+            completion(.success(HostedPlugin(slot: slot, node: node)))
         }
     }
 }

@@ -2,9 +2,9 @@
 
 ## Beta build (ad-hoc signed, what the first public beta uses)
 
-1. Update `VERSION`, `CHANGELOG.md` and (for a beta) `RELEASE_LABEL`, e.g. `RELEASE_LABEL="beta 2"`.
-2. `swift test` and the driver self-test must pass. Run the manual checklist in `docs/dev/manual-checklist.md` on real hardware.
-3. `scripts/release.sh` creates `dist/Whoprrr-<version>-<label>.dmg`, `.zip` and `SHA256SUMS`.
+1. Update `VERSION`, `CHANGELOG.md` and the `RELEASE_LABEL` defaults in `scripts/build-app.sh`, `scripts/release.sh` and `scripts/publish-mac-update.sh`. Set `BUILD_NUMBER` explicitly for a reserved build such as beta 28 (297).
+2. Run `swift test` and all three offline driver tests (Mic, Sound and Sound export) from `.github/workflows/ci.yml`. Run `docs/dev/manual-checklist.md` on real hardware and check Sound upgrades using `docs/dev/sound-main-route-qa.md`.
+3. `scripts/release.sh` replaces `dist/` with `Whoprrr-<version>-<label>.dmg`, `.zip` and `SHA256SUMS`. Extract the ZIP with `ditto -x -k` and check the app with `codesign --verify --deep --strict`. Verify the build, label, public feed and driver versions before staging.
 4. Tag (`git tag v0.9.0-beta1 && git push --tags`) and create a GitHub release marked **pre-release**; attach the three files and paste the changelog section. The release workflow does this for tags.
 5. Smoke-test the downloaded dmg on a Mac that is not your build machine: first launch (Gatekeeper path), Permissions page, one feature per module.
 
@@ -23,7 +23,7 @@ cd ~/whoprrr-updates && vercel deploy --prod   # goes live; the script only prin
                                                # the script refuses to stage otherwise
 ```
 
-`publish-mac-update.sh` never deploys. Re-running it for the same build replaces its item. The zip must be the one users download (Sparkle checks the signature of exactly those bytes), so publish the zip you released, do not rebuild in between.
+`publish-mac-update.sh` never deploys. Re-running it for the same build replaces its item. Add the matching Mac note to `site/releases.json` before deploying. The script updates the download metadata only. The zip must be the one users download (Sparkle checks the signature of exactly those bytes), so publish the zip you released, do not rebuild in between.
 
 Sparkle.framework is embedded by `build-app.sh` and signed inside-out (XPC services, Autoupdate, Updater.app, framework, then the app) with the same identity; with a Developer ID the runtime hardening and timestamp apply to all of them, and notarization covers them.
 

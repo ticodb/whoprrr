@@ -2,7 +2,74 @@
 
 All notable changes to Whoprrr. Versions follow [Semantic Versioning](https://semver.org); betas are labelled `0.9.0 beta N`.
 
-## Unreleased
+## 0.9.0 beta 28
+
+You can adjust your Mac’s volume alongside individual apps and choose Whoprrr Sound for everyday playback.
+
+### Sound
+
+- Pause playback, then open Audio → Playback → Driver settings and choose Update driver. Sound needs driver v7, and audio stops briefly during the update.
+- With Equalizer on, turn on Use Whoprrr Sound by default to start Sound each time you open Whoprrr. Leave it off and choose Try Whoprrr Sound for one session.
+- If Sound stops, Whoprrr may turn down your Mac until it can restore your app levels. If playback pauses, stop audio in your apps. Choose Continue at Mac volume in the menu bar or in Audio → Playback. Muted apps may play again.
+- When you quit Whoprrr, it stays closed and playback returns to your Mac volume. Pause muted or quiet apps before quitting or updating.
+
+### Playback
+
+- Sound normally plays without lighting the microphone indicator. If it needs another way to play, Playback explains why the light is on.
+- Keep this Mac awake prevents idle sleep while Whoprrr’s audio is on. It starts off and applies only to this Mac.
+
+### Mixer
+
+- In App volumes, use Mac volume to adjust or mute your speakers. With Sound on, the volume keys and Control Center work on supported outputs too.
+- If your display controls its own volume, choose Open display volume when available.
+
+### Windows
+
+- Drag a snapped window to restore its original size. You can turn this off in Windows.
+- Windows warns you when Rectangle or Magnet is also running and tells you when an app won’t let you move or resize a window.
+
+### Keys and mouse
+
+- After a crash, reopen Whoprrr to undo key replacements it left behind. Rules that are still on apply again.
+
+### Known issues
+
+- While Sound is on, another program in your Mac account could pose as Whoprrr and listen without macOS asking you.
+- On a busy Mac, Sound tries again up to three times if startup takes too long. If it stays off, wait until your Mac is less busy, then choose Retry Whoprrr Sound in Audio → Playback.
+- Opening an app you turned down can still cause a brief dip in other audio.
+- If you go back to beta 27, restore its Sound driver too.
+
+## 0.9.0 beta 27
+
+Sound no longer cuts out when an app quits.
+
+### Sound
+
+- Apps playing at full volume no longer interrupt other sound when they start.
+
+### Known issue
+
+- Opening an app you've turned down can still cause a short dip in all sound. This keeps it from playing too loud.
+
+## 0.9.0 beta 26
+
+The Bluetooth speaker microphone warning opens the app using that mic.
+
+### Call audio
+
+- Click the Bluetooth speaker microphone warning to open the app using that mic so you can switch microphones.
+- The first warning now appears as soon as you allow Whoprrr to send notifications.
+
+## 0.9.0 beta 25
+
+Bluetooth speakers switch to call mode without freezing, and Whoprrr warns you when a call uses the speaker’s mic.
+
+### Call audio
+
+- Whoprrr leaves WhatsApp, FaceTime and Zoom call audio alone and keeps other apps at the lower volumes you set.
+- Fixed a sound freeze when a Bluetooth speaker switches to call mode.
+- Whoprrr now tells you when a call uses your Bluetooth speaker’s built-in microphone, which lowers sound quality.
+- The Whoprrr Mic driver now reports its input source to macOS.
 
 ## 0.9.0 beta 24
 

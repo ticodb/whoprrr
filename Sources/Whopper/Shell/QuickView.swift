@@ -41,7 +41,7 @@ struct QuickView: View {
                          opens: .feature(.clipboard)) { EmptyView() }
             }
             if runtime.contains(.windows) { windowsRow }
-            if runtime.contains(.audio) { outputRow }
+            if runtime.contains(.audio) || audio.soundState == .paused { outputRow }
             if runtime.contains(.audio) || runtime.contains(.microphone) { inputRow }
             if runtime.contains(.microphone) { micRow }
             if runtime.contains(.display) { displayRow }
@@ -223,6 +223,14 @@ struct QuickView: View {
                      value: audio.playbackRoute + reason, opens: .feature(.audio)) {
                 Toggle("Equalizer", isOn: Binding(get: { audio.settings.eq.enabled }, set: { audio.settings.eq.enabled = $0 })).toggleStyle(.switch).labelsHidden()
             }
+            if audio.soundState == .paused {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(PlaybackPause.warning)
+                        .font(Brand.caption).foregroundStyle(StatusChip.Tone.warn.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button(PlaybackPause.action) { audio.eqEngine.continueAtMacVolume() }.buttonStyle(.brandQuiet)
+                }.padding(.horizontal, 8)
+            }
             HStack {
                 if AppInfo.soundEnabled {
                     Button("Open Sound") { Shared.nav.audioSection = .sound; Shared.openSection(.feature(.audio)) }.buttonStyle(.brandPlain)
@@ -389,7 +397,7 @@ struct QuickSettingsView: View {
         case .playback:
             shortcut("Playback", detail: features.isEnabled(.audio) ? "\(audio.playbackRoute) · \(audio.playbackOutputName)" : "Audio is off",
                      action: "Open playback") {
-                nav.audioSection = AppInfo.soundEnabled ? .sound : .equalizer
+                nav.audioSection = .sound
                 nav.page = .feature(.audio)
             }
         case .microphone:
